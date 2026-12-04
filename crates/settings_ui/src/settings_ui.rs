@@ -6453,7 +6453,7 @@ pub mod test {
         let project1 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6479,7 +6479,7 @@ pub mod test {
         let project2 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6624,7 +6624,7 @@ pub mod test {
         let project1 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6674,7 +6674,7 @@ pub mod test {
         let project2 = cx.update(|_, cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
