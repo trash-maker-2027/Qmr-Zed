@@ -20,7 +20,7 @@ use windows::{
     UI::ViewManagement::UISettings,
     Win32::{
         Foundation::*,
-        Graphics::{Direct3D11::ID3D11Device, Gdi::*},
+        Graphics::Gdi::*,
         Security::Credentials::*,
         System::{
             Com::*,
@@ -461,7 +461,7 @@ impl WindowsPlatform {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    if check_device_lost(&directx_device.device)
+                    if directx_device.is_lost()
                         || invalidate_devices.fetch_and(false, Ordering::Acquire)
                     {
                         if let Err(err) = handle_gpu_device_lost(
@@ -1671,17 +1671,6 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
     Ok(ui_settings.AutoHideScrollBars()?)
 }
 
-fn check_device_lost(device: &ID3D11Device) -> bool {
-    let device_state = unsafe { device.GetDeviceRemovedReason() };
-    match device_state {
-        Ok(_) => false,
-        Err(err) => {
-            log::error!("DirectX device lost detected: {:?}", err);
-            true
-        }
-    }
-}
-
 /// Checks that this process can show windows in the session `environment` names.
 fn check_can_show_windows(environment: &GraphicalEnvironment) -> Result<()> {
     let current = GraphicalEnvironment::detect().session_id;
@@ -1731,15 +1720,7 @@ fn handle_gpu_device_lost(
     validation_number: usize,
     text_system: &std::sync::Weak<DirectWriteTextSystem>,
 ) -> Result<()> {
-    // Here we wait a bit to ensure the system has time to recover from the device lost state.
-    // If we don't wait, the final drawing result will be blank.
-    std::thread::sleep(std::time::Duration::from_millis(350));
-
-    *directx_devices = try_to_recover_from_device_lost(|| {
-        DirectXDevices::new().context("Failed to recreate new DirectX devices after device lost")
-    })?;
-    log::info!("DirectX devices successfully recreated.");
-
+    directx_devices.recover()?;
     if let Some(text_system) = text_system.upgrade() {
         text_system.handle_gpu_lost(directx_devices)?;
     }

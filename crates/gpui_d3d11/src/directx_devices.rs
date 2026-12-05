@@ -36,15 +36,15 @@ pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T
 }
 
 #[derive(Clone)]
-pub(crate) struct DirectXDevices {
+pub struct DirectXDevices {
     pub(crate) adapter: IDXGIAdapter1,
     pub(crate) dxgi_factory: IDXGIFactory6,
-    pub(crate) device: ID3D11Device,
-    pub(crate) device_context: ID3D11DeviceContext,
+    pub device: ID3D11Device,
+    pub device_context: ID3D11DeviceContext,
 }
 
 impl DirectXDevices {
-    pub(crate) fn new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =
             get_dxgi_factory(debug_layer_available).context("Creating DXGI factory")?;
@@ -190,5 +190,32 @@ fn get_device(
         Err(anyhow::anyhow!(
             "Required feature StructuredBuffer is not supported by GPU/driver"
         ))
+    }
+}
+
+impl DirectXDevices {
+    pub fn is_lost(&self) -> bool {
+        let device_state = unsafe { self.device.GetDeviceRemovedReason() };
+        match device_state {
+            Ok(_) => false,
+            Err(err) => {
+                log::error!("DirectX device lost detected: {:?}", err);
+                true
+            }
+        }
+    }
+
+    pub fn recover(&mut self) -> Result<()> {
+        // Here we wait a bit to ensure the system has time to recover from the device lost state.
+        // If we don't wait, the final drawing result will be blank.
+        std::thread::sleep(std::time::Duration::from_millis(350));
+
+        *self = try_to_recover_from_device_lost(|| {
+            DirectXDevices::new()
+                .context("Failed to recreate new DirectX devices after device lost")
+        })?;
+        log::info!("DirectX devices successfully recreated.");
+
+        Ok(())
     }
 }

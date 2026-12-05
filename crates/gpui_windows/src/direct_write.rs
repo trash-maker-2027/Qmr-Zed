@@ -2127,12 +2127,12 @@ fn is_line_separator(character: char) -> bool {
 mod tests {
     use super::{DirectWriteState, DirectWriteTextSystem, GPUState, GlyphLayerTexture};
     use crate::direct_write::ClusterAnalyzer;
-    use crate::directx_devices::DirectXDevices;
     use anyhow::Result;
     use gpui::{
         DevicePixels, Font, FontRun, FontWeight, PlatformTextSystem, RenderGlyphParams, Rgba,
         TextRun, TextSystem, WindowTextSystem, bounds, point, px, size,
     };
+    use gpui_d3d11::DirectXDevices;
     use std::{ffi::c_void, sync::Arc};
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_BIND_RENDER_TARGET, D3D11_RENDER_TARGET_VIEW_DESC, D3D11_RENDER_TARGET_VIEW_DESC_0,

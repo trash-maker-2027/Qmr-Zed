@@ -6454,6 +6454,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_d3d11"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "etagere",
+ "gpui",
+ "gpui_util",
+ "image",
+ "itertools 0.14.0",
+ "log",
+ "parking_lot",
+ "windows 0.62.2",
+ "windows-registry 0.6.1",
+]
+
+[[package]]
 name = "gpui_linux"
 version = "0.1.0"
 dependencies = [
@@ -6658,9 +6674,9 @@ dependencies = [
  "anyhow",
  "collections",
  "dunce",
- "etagere",
  "futures 0.3.34",
  "gpui",
+ "gpui_d3d11",
  "gpui_util",
  "image",
  "itertools 0.14.0",

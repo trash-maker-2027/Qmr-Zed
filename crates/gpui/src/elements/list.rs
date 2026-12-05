@@ -424,24 +424,26 @@ impl ListState {
                         // store a fractional offset so the layout can restore the
                         // proportional scroll position after the item is re-rendered
                         // at its new height.
-                        let (_, _, item) = state.items.find::<Count, _>((), &Count(scroll_top.item_ix), Bias::Right);
-                        item
-                            .and_then(|item| {
-                                item.size().map(|size| {
-                                    let fraction = if size.height.0 > 0.0 {
-                                        (scroll_top.offset_in_item.0 / size.height.0)
-                                            .clamp(0.0, 1.0)
-                                    } else {
-                                        0.0
-                                    };
+                        let (_, _, item) = state.items.find::<Count, _>(
+                            (),
+                            &Count(scroll_top.item_ix),
+                            Bias::Right,
+                        );
+                        item.and_then(|item| {
+                            item.size().map(|size| {
+                                let fraction = if size.height.0 > 0.0 {
+                                    (scroll_top.offset_in_item.0 / size.height.0).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
 
-                                    PendingScroll::Proportional(PendingScrollFraction {
-                                        item_ix: scroll_top.item_ix,
-                                        fraction,
-                                    })
+                                PendingScroll::Proportional(PendingScrollFraction {
+                                    item_ix: scroll_top.item_ix,
+                                    fraction,
                                 })
                             })
-                            .or_else(|| state.pending_scroll.clone())
+                        })
+                        .or_else(|| state.pending_scroll.clone())
                     }
                 };
             }
@@ -1005,7 +1007,10 @@ impl StateInner {
                 element.layout_as_root(available_item_space, window, cx)
             });
 
-            ListItem::Measured { size, focus_handle: item.focus_handle() }
+            ListItem::Measured {
+                size,
+                focus_handle: item.focus_handle(),
+            }
         });
 
         self.items = SumTree::from_iter(measured_items, ());
