@@ -1282,11 +1282,12 @@ impl WorkspaceTerminalPanel {
         let panel = cx.weak_entity();
         let request = Rc::new(());
         let pending_request = Rc::downgrade(&request);
+        let creation_request = pending_request.clone();
         let open_window = cx.open_window(options, move |new_window, cx| {
             let popup = cx
                 .new(|_| TerminalNotification::new(title, None, IconName::Terminal, project_name));
             let handle = new_window.window_handle();
-            let attached = pending_request.upgrade().is_some()
+            let attached = creation_request.upgrade().is_some()
                 && owner_window
                     .update(cx, |_, window, cx| {
                         panel
@@ -1323,8 +1324,17 @@ impl WorkspaceTerminalPanel {
         if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
             terminal.notification_requests.push((
                 request,
-                cx.spawn(async move |_, _| {
+                cx.spawn(async move |panel, cx| {
                     open_window.await.log_err();
+                    panel
+                        .update(cx, |panel, _| {
+                            if let Some(terminal) = panel.terminals.get_mut(&terminal_id) {
+                                terminal.notification_requests.retain(|(token, _)| {
+                                    Rc::as_ptr(token) != pending_request.as_ptr()
+                                });
+                            }
+                        })
+                        .log_err();
                 }),
             ));
         }
@@ -2620,6 +2630,13 @@ mod tests {
             .await;
     }
 
+    #[gpui::test]
+    async fn focusing_terminal_acknowledges_bells_on_all_screens(cx: &mut TestAppContext) {
+        cx.simulate_display_added(gpui::DisplayId::new(2), None);
+        assert_focusing_terminal_acknowledges_bells(TerminalNotificationDisplay::AllScreens, cx)
+            .await;
+    }
+
     async fn assert_focusing_terminal_acknowledges_bells(
         notification_display: TerminalNotificationDisplay,
         cx: &mut TestAppContext,
@@ -2669,17 +2686,25 @@ mod tests {
         });
         cx.run_until_parked();
 
+        let expected_popups = match notification_display {
+            TerminalNotificationDisplay::PrimaryScreen => 1,
+            TerminalNotificationDisplay::AllScreens => 2,
+            TerminalNotificationDisplay::Never => 0,
+        };
         for _ in 0..2 {
             panel.update(cx, |_, cx| cx.emit(PanelEvent::Close));
             cx.run_until_parked();
             cx.update(|window, cx| workspace.focus_handle(cx).focus(window, cx));
             cx.run_until_parked();
-            if notification_display == TerminalNotificationDisplay::PrimaryScreen {
+            if expected_popups > 0 {
                 let original_windows = cx.update(|_, cx| cx.windows());
                 panel.update_in(cx, |panel, window, cx| {
                     panel.mark_terminal_notification(terminal_id, window, cx);
                     panel.show_terminal_notification(terminal_id, window, cx);
-                    assert_eq!(panel.terminals[&terminal_id].notification_requests.len(), 1);
+                    assert_eq!(
+                        panel.terminals[&terminal_id].notification_requests.len(),
+                        expected_popups
+                    );
                     panel.acknowledge_terminal_notification(terminal_id, cx);
                 });
                 cx.run_until_parked();
@@ -2690,10 +2715,8 @@ mod tests {
             let popups = panel.read_with(cx, |panel, _| {
                 let terminal = panel.terminals.get(&terminal_id).unwrap();
                 assert!(terminal.has_notification);
-                assert_eq!(
-                    terminal.notification_windows.len(),
-                    usize::from(notification_display == TerminalNotificationDisplay::PrimaryScreen)
-                );
+                assert_eq!(terminal.notification_windows.len(), expected_popups);
+                assert!(terminal.notification_requests.is_empty());
                 terminal.notification_windows.clone()
             });
             let focus_count = focused.get();
