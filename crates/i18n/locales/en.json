@@ -5657,5 +5657,14 @@
   "npm registry version lookups": "npm registry version lookups",
   "Node.js executable path lookups": "Node.js executable path lookups",
   "bundled npm version checks (npm --version)": "bundled npm version checks (npm --version)",
-  "other npm subcommands": "other npm subcommands"
+  "other npm subcommands": "other npm subcommands",
+  "Permissions for acquiring and executing managed resources.": "Permissions for acquiring and executing managed resources.",
+  "Policies for managing binaries and executing commands.": "Policies for managing binaries and executing commands.",
+  "Permission for commands without an explicit override.": "Permission for commands without an explicit override.",
+  "Policy for management attempts, including network checks, downloads and updates.": "Policy for management attempts, including network checks, downloads and updates.",
+  "Ordered resource rules. The first matching entry wins.": "Ordered resource rules. The first matching entry wins.",
+  "Ordered command rules. The first matching command wins.": "Ordered command rules. The first matching command wins.",
+  "Zed may check for, install, and update its managed binaries.": "Zed may check for, install, and update its managed binaries.",
+  "Ask before each management attempt, including network checks.": "Ask before each management attempt, including network checks.",
+  "Only use existing binaries; never check for downloads or updates.": "Only use existing binaries; never check for downloads or updates."
 }

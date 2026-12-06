@@ -5657,5 +5657,14 @@
   "npm registry version lookups": "npm 注册表版本查询",
   "Node.js executable path lookups": "Node.js 可执行文件路径查询",
   "bundled npm version checks (npm --version)": "内置 npm 版本检查（npm --version）",
-  "other npm subcommands": "其他 npm 子命令"
+  "other npm subcommands": "其他 npm 子命令",
+  "Permissions for acquiring and executing managed resources.": "获取和执行受管理资源的权限。",
+  "Policies for managing binaries and executing commands.": "管理可执行文件和执行命令的策略。",
+  "Permission for commands without an explicit override.": "未单独指定权限时，命令使用的默认权限。",
+  "Policy for management attempts, including network checks, downloads and updates.": "资源管理策略，适用于联网检查、下载和更新。",
+  "Ordered resource rules. The first matching entry wins.": "按顺序匹配资源规则，采用第一条匹配的规则。",
+  "Ordered command rules. The first matching command wins.": "按顺序匹配命令规则，采用第一条匹配的规则。",
+  "Zed may check for, install, and update its managed binaries.": "QMR Zed 可检查、安装和更新受管理的可执行文件。",
+  "Ask before each management attempt, including network checks.": "执行每次管理操作（包括联网检查）前询问。",
+  "Only use existing binaries; never check for downloads or updates.": "只使用已有可执行文件，不检查下载或更新。"
 }

@@ -732,7 +732,10 @@ esac
             })
         });
 
-        let adapter = Arc::new(VtslsLspAdapter::new(cx.new(|_| ManagedResourceStore::default()), fs));
+        let adapter = Arc::new(VtslsLspAdapter::new(
+            cx.new(|_| ManagedResourceStore::default()),
+            fs,
+        ));
         for scope in [
             None,
             Some(lsp::Uri::from_file_path(root).expect("worktree URI")),
