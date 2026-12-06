@@ -5240,6 +5240,12 @@ impl Window {
         Ok(())
     }
 
+    /// Returns whether one image frame is present in the sprite atlas.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_image_frame_atlas_entry(&self, image_id: crate::ImageId, frame_index: usize) -> bool {
+        self.sprite_atlas.contains(&RenderImageParams { image_id, frame_index }.into())
+    }
+
     /// Returns whether every frame of an image is present in the sprite atlas.
     #[cfg(any(test, feature = "test-support"))]
     pub fn has_image_atlas_entry(&self, data: &RenderImage) -> bool {
