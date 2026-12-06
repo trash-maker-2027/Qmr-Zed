@@ -697,6 +697,10 @@ const TRACE_SETTING_ENABLED: u64 = 1 << 63;
 const TRACE_SCOPE_COUNT_MASK: u64 = TRACE_SETTING_ENABLED - 1;
 static TRACE_STATE: AtomicU64 = AtomicU64::new(0);
 
+// Tests that disable process-wide tracing require every overlapping benchmark scope to finish.
+#[cfg(all(test, feature = "profiler"))]
+pub(crate) static TEST_TRACE_SETTING: parking_lot::RwLock<()> = parking_lot::RwLock::new(());
+
 /// Enables or disables profiler trace collection at runtime.
 ///
 /// When transitioning from enabled to disabled, `add_task_timing` becomes
@@ -1577,11 +1581,12 @@ impl Drop for WindowProfiler {
 
 // Allow 16MiB of frame event entries.
 #[cfg(feature = "profiler")]
-const MAX_FRAME_TIMINGS: usize = (16 * 1024 * 1024) / core::mem::size_of::<FrameEvent>();
+const MAX_FRAME_TIMINGS: usize =
+    (16 * 1024 * 1024) / core::mem::size_of::<(ThreadId, FrameEvent)>();
 
 #[cfg(feature = "profiler")]
 struct FrameTimings {
-    timings: VecDeque<FrameEvent>,
+    timings: VecDeque<(ThreadId, FrameEvent)>,
     total_pushed: u64,
 }
 
@@ -1605,7 +1610,9 @@ pub fn record_frame_event(event: FrameEvent) {
     if frames.timings.len() >= MAX_FRAME_TIMINGS {
         frames.timings.pop_front();
     }
-    frames.timings.push_back(event);
+    frames
+        .timings
+        .push_back((std::thread::current().id(), event));
     frames.total_pushed += 1;
 }
 
@@ -1614,6 +1621,7 @@ pub fn record_frame_event(event: FrameEvent) {
 #[cfg(feature = "profiler")]
 pub struct FrameTimingCollector {
     cursor: u64,
+    thread: Option<ThreadId>,
 }
 
 #[cfg(feature = "profiler")]
@@ -1629,6 +1637,15 @@ impl FrameTimingCollector {
     pub fn new() -> Self {
         Self {
             cursor: FRAME_TIMINGS.lock().total_pushed,
+            thread: None,
+        }
+    }
+
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn for_current_thread() -> Self {
+        Self {
+            thread: Some(std::thread::current().id()),
+            ..Self::new()
         }
     }
 
@@ -1644,7 +1661,8 @@ impl FrameTimingCollector {
             .timings
             .iter()
             .skip(skip.min(frames.timings.len()))
-            .copied()
+            .filter(|(thread, _)| self.thread.is_none_or(|wanted| wanted == *thread))
+            .map(|(_, event)| *event)
             .collect();
         self.cursor = frames.total_pushed;
         unseen
@@ -1654,7 +1672,6 @@ impl FrameTimingCollector {
 #[cfg(all(test, feature = "profiler"))]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
 
     #[test]
     fn interruptions_drop_latency_samples_but_hiding_keeps_draw_work() {
@@ -1881,6 +1898,23 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "bench-support")]
+    #[test]
+    fn benchmark_frames_belong_to_the_current_foreground_thread() {
+        let _setting = TEST_TRACE_SETTING.read();
+        let _trace = trace_scope();
+        let mut collector = FrameTimingCollector::for_current_thread();
+        let draw = || {
+            let mut profiler = WindowProfiler::new(WindowId::from(1)).expect("valid histograms");
+            record_test_draw(&mut profiler, Instant::now());
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(draw);
+            draw();
+        });
+        assert_eq!(collector.collect_unseen().len(), 1);
+    }
+
     #[test]
     fn records_draw_events_only_while_tracing() {
         let _trace_test_guard = TraceTestGuard::new();
@@ -1981,8 +2015,7 @@ mod tests {
                 .lock()
                 .timings
                 .iter()
-                .copied()
-                .any(|event| event_matches_window(event, window_id))
+                .any(|(_, event)| event_matches_window(*event, window_id))
         );
 
         set_trace_enabled(false);
@@ -2148,18 +2181,15 @@ mod tests {
     }
 
     const FRAME: Duration = Duration::from_millis(16);
-    static TRACE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     struct TraceTestGuard {
         was_enabled: bool,
-        _lock: MutexGuard<'static, ()>,
+        _lock: parking_lot::RwLockWriteGuard<'static, ()>,
     }
 
     impl TraceTestGuard {
         fn new() -> Self {
-            let lock = TRACE_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let lock = TEST_TRACE_SETTING.write();
             let was_enabled = trace_enabled();
             set_trace_enabled(false);
             Self {
