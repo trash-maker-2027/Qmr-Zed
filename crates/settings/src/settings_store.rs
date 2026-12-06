@@ -46,21 +46,40 @@ use crate::{
 
 use settings_json::{infer_json_indent_size, update_value_in_json_text};
 
-fn update_single_resource_rule(
+fn update_single_rule_in_array(
     text: &mut String,
+    path: &[&str],
     tab_size: usize,
     old: &[Value],
     new: &[Value],
     edits: &mut Vec<(Range<usize>, String)>,
 ) -> bool {
     let index = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let path = ["experimental", "permissions", "resources"];
     let index_key = format!("#{index}");
     let mut item_path = path.to_vec();
     item_path.push(&index_key);
     let (range, replacement) = match (&old[index..], &new[index..]) {
         ([before, old_tail @ ..], [after, new_tail @ ..]) if old_tail == new_tail => {
-            update_value_in_json_text(text, &mut item_path, tab_size, before, after, edits);
+            let mut before = before.clone();
+            if let Some(commands) = before.get_mut("commands")
+                && let Some(old_items) = commands.as_array()
+                && let Some(new_items) = after.get("commands").and_then(Value::as_array)
+                && old_items != new_items
+            {
+                let mut command_path = item_path.clone();
+                command_path.push("commands");
+                if update_single_rule_in_array(
+                    text,
+                    &command_path,
+                    tab_size,
+                    old_items,
+                    new_items,
+                    edits,
+                ) {
+                    *commands = Value::Array(new_items.clone());
+                }
+            }
+            update_value_in_json_text(text, &mut item_path, tab_size, &before, after, edits);
             return true;
         }
         (old_tail, [added, new_tail @ ..]) if old_tail == new_tail => {
@@ -1068,7 +1087,14 @@ impl SettingsStore {
             && let Some(new_rules) = new_value.pointer(rules_path)
             && let Some(new_items) = new_rules.as_array()
             && old_items != new_items
-            && update_single_resource_rule(&mut text, tab_size, old_items, new_items, &mut edits)
+            && update_single_rule_in_array(
+                &mut text,
+                &["experimental", "permissions", "resources"],
+                tab_size,
+                old_items,
+                new_items,
+                &mut edits,
+            )
         {
             *old_rules = new_rules.clone();
         }
@@ -2179,6 +2205,65 @@ mod tests {
                 rules.resource(&id).unwrap().management,
                 permission.map(Into::into)
             );
+        }
+    }
+
+    #[gpui::test]
+    fn updating_commands_keeps_other_commands_and_resource_rules(cx: &mut App) {
+        use settings_content::{
+            CommandPermissionRule, NpmCommandKind, ResourcePermission, ResourcePermissionContent,
+        };
+        fn rules(settings: &mut SettingsContent) -> &mut Vec<ResourcePermissionContent> {
+            settings
+                .experimental
+                .permissions
+                .as_mut()
+                .unwrap()
+                .resources
+                .as_mut()
+                .unwrap()
+        }
+        let store = SettingsStore::new(cx, &test_settings());
+        let other_command =
+            r#"{ "command": "install", /* do not discard */ "permission": "denied", "extra": 1 }"#;
+        let other_resource = r#"{ "resource": "npm", /* preserve this too */ "extra": 2 }"#;
+        let text = format!(
+            r#"{{"experimental":{{"permissions":{{"resources":[{{"resource":"npm","commands":[{other_command}]}}, {other_resource}]}}}}}}"#
+        );
+        let text = store
+            .new_text_for_update(text, |settings| {
+                rules(settings)[0].commands.push(CommandPermissionRule {
+                    command: NpmCommandKind::BinaryPath,
+                    permission: ResourcePermission::Prompt,
+                });
+            })
+            .unwrap();
+        let text = store
+            .new_text_for_update(text, |settings| {
+                rules(settings)[0].commands[1].permission = ResourcePermission::Allowed;
+            })
+            .unwrap();
+        assert!(text.contains(other_command), "{text}");
+        assert!(text.contains(other_resource), "{text}");
+        let mut parsed = settings_json::parse_json_with_comments(&text).unwrap();
+        assert_eq!(
+            rules(&mut parsed)[0].commands[1].permission,
+            ResourcePermission::Allowed
+        );
+
+        for (existing, expected_len) in [("", 1), (other_resource, 2)] {
+            let text =
+                format!(r#"{{"experimental":{{"permissions":{{"resources":[{existing}]}}}}}}"#);
+            let text = store
+                .new_text_for_update(text, |settings| {
+                    rules(settings).push(
+                        serde_json::from_str(r#"{"resource":"npm","management":"never"}"#).unwrap(),
+                    );
+                })
+                .unwrap();
+            let mut parsed = settings_json::parse_json_with_comments(&text).unwrap();
+            assert_eq!(rules(&mut parsed).len(), expected_len);
+            assert!(text.contains(existing));
         }
     }
 
