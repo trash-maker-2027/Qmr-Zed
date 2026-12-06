@@ -742,28 +742,32 @@ impl SettingsObserver {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut user_settings_watcher = None;
-        if cx.try_global::<SettingsStore>().is_some() {
-            if let Some(upstream_client) = upstream_client {
-                let mut user_settings = None;
-                user_settings_watcher = Some(cx.observe_global::<SettingsStore>(move |_, cx| {
-                    if let Some(new_settings) = cx.global::<SettingsStore>().raw_user_settings() {
-                        if Some(new_settings) != user_settings.as_ref() {
-                            if let Some(new_settings_string) =
-                                serde_json::to_string(new_settings).ok()
-                            {
-                                user_settings = Some(new_settings.clone());
-                                upstream_client
-                                    .send(proto::UpdateUserSettings {
-                                        project_id: REMOTE_SERVER_PROJECT_ID,
-                                        contents: new_settings_string,
-                                    })
-                                    .log_err();
-                            }
-                        }
-                    }
-                }));
-            }
-        };
+        if let Some(settings) = cx.try_global::<SettingsStore>()
+            && let Some(upstream_client) = upstream_client
+        {
+            let mut previous_settings = None;
+            let mut previous_unavailable = None;
+            let mut sync = move |store: &SettingsStore| {
+                let settings = store.raw_user_settings();
+                let unavailable = store.resource_policy_unavailable();
+                if previous_settings.as_ref() == settings
+                    && previous_unavailable == Some(unavailable)
+                {
+                    return;
+                }
+                if Self::send_user_settings(&upstream_client, store)
+                    .log_err()
+                    .is_some()
+                {
+                    previous_settings = settings.cloned();
+                    previous_unavailable = Some(unavailable);
+                }
+            };
+            sync(settings);
+            user_settings_watcher = Some(cx.observe_global::<SettingsStore>(move |_, cx| {
+                sync(cx.global::<SettingsStore>());
+            }));
+        }
 
         Self {
             worktree_store,
@@ -775,6 +779,21 @@ impl SettingsObserver {
             _user_settings_watcher: user_settings_watcher,
             _editorconfig_watcher: None,
         }
+    }
+
+    pub(crate) fn send_user_settings(
+        client: &AnyProtoClient,
+        store: &SettingsStore,
+    ) -> anyhow::Result<()> {
+        let contents = match store.raw_user_settings() {
+            Some(settings) => serde_json::to_string(settings)?,
+            None => "{}".to_owned(),
+        };
+        client.send(proto::UpdateUserSettings {
+            project_id: REMOTE_SERVER_PROJECT_ID,
+            contents,
+            resource_policy_unavailable: store.resource_policy_unavailable(),
+        })
     }
 
     pub fn shared(
@@ -881,6 +900,10 @@ impl SettingsObserver {
         cx: AsyncApp,
     ) -> anyhow::Result<()> {
         cx.update_global(|settings_store: &mut SettingsStore, cx| {
+            settings_store.set_client_resource_policy_unavailable(
+                envelope.payload.resource_policy_unavailable,
+                cx,
+            );
             settings_store
                 .set_user_settings(&envelope.payload.contents, cx)
                 .result()

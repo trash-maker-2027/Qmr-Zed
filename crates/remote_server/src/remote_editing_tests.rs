@@ -1076,6 +1076,45 @@ async fn test_remote_project_search_reports_untitled_buffer_once(
 }
 
 #[gpui::test]
+async fn cold_desktop_policy_blocks_remote_resources_until_repaired(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    use settings::{ResourceManagement, ResourcePermission};
+
+    let fs = FakeFs::new(server_cx.executor());
+    let (_project, headless) = init_test_with_connection_config(&fs, cx, server_cx, |_, cx| {
+        let mut settings = SettingsStore::test(cx);
+        let invalid = r#"{"experimental":{"permissions":{"resources":[{"resource":"npm","commands":[{"command":"unknown","permission":"denied"}]}]}}}"#;
+        assert!(settings.set_user_settings(invalid, cx).result().is_err());
+        cx.set_global(settings);
+    }).await;
+    let store = headless.read_with(server_cx, |project, _| project.managed_resources.clone());
+    let explicit_host_rule = r#"{"experimental":{"permissions":{"management":"automatic","default":"allowed","resources":[{"resource":"npm","management":"automatic","commands":[{"command":"install","permission":"allowed"}]}]}}}"#;
+    server_cx.update_global(|settings: &mut SettingsStore, cx| {
+        settings
+            .set_server_settings(explicit_host_rule, cx)
+            .unwrap();
+    });
+    cx.run_until_parked();
+    let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
+    assert_eq!(policy.default, Some(ResourcePermission::Denied));
+    assert_eq!(policy.management, Some(ResourceManagement::Never));
+    assert_eq!(policy.resources, Some(Vec::new()));
+
+    cx.update_global(|settings: &mut SettingsStore, cx| {
+        settings
+            .set_user_settings("{}", cx)
+            .expect("repaired desktop policy");
+    });
+    cx.run_until_parked();
+    let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
+    assert_eq!(policy.default, Some(ResourcePermission::Allowed));
+    assert_eq!(policy.management, Some(ResourceManagement::Automatic));
+    assert_eq!(policy.resources.unwrap().len(), 1);
+}
+
+#[gpui::test]
 async fn test_remote_settings(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
     let fs = FakeFs::new(server_cx.executor());
     fs.insert_tree(

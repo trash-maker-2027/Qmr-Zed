@@ -116,6 +116,10 @@ struct SearchBufferBatch {
 impl HeadlessProject {
     pub fn init(cx: &mut App) {
         settings::init(cx);
+        // Wait for the desktop's first settings snapshot before running controlled operations.
+        SettingsStore::update(cx, |store, cx| {
+            store.set_client_resource_policy_unavailable(true, cx);
+        });
         log_store::init(true, cx);
     }
 

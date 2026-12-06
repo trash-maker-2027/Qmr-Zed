@@ -609,7 +609,8 @@ fallible_options::flattened_deserialize!(SettingsContent {
         instrumentation,
     },
     // A malformed permission policy must not be dropped in favor of default allowances.
-    defaults: { experimental },
+    defaults: {},
+    strict: { experimental },
 });
 
 fallible_options::flattened_deserialize!(UserSettingsContent {

@@ -18,6 +18,7 @@ where
 
     let mut deserializer = serde_json_lenient::Deserializer::from_str(json);
     let value = serde_path_to_error::deserialize::<_, T>(&mut deserializer);
+    let errors = ERRORS.with_borrow_mut(Option::take);
     let value = match value {
         Ok(value) => value,
         Err(error) => {
@@ -30,7 +31,7 @@ where
         }
     };
 
-    if let Some(errors) = ERRORS.with_borrow_mut(|errors| errors.take().filter(|e| !e.is_empty())) {
+    if let Some(errors) = errors.filter(|errors| !errors.is_empty()) {
         let error = errors
             .into_iter()
             .map(|e| e.to_string())
@@ -79,12 +80,14 @@ macro_rules! flattened_deserialize {
         sections: { $($section:ident),* $(,)? },
         options: { $($option_field:ident $(: $option_key:literal)?),* $(,)? },
         defaults: { $($default_field:ident $(: $default_key:literal)?),* $(,)? } $(,)?
+        $(strict: { $($strict_field:ident),* $(,)? } $(,)?)?
     }) => {
         impl $type_name {
             #[doc(hidden)]
             pub const NAMED_DESERIALIZE_KEYS: &'static [&'static str] = &[
                 $($crate::fallible_options::flattened_deserialize!(@key $option_field $(, $option_key)?),)*
                 $($crate::fallible_options::flattened_deserialize!(@key $default_field $(, $default_key)?),)*
+                $($(stringify!($strict_field),)*)?
             ];
         }
 
@@ -109,11 +112,17 @@ macro_rules! flattened_deserialize {
                                 $crate::fallible_options::flattened_deserialize!(@key $default_field $(, $default_key)?),
                             )?;
                     )*
+                    $($(
+                        let $strict_field = $crate::fallible_options::take_strict_field(
+                            &mut object, stringify!($strict_field),
+                        )?;
+                    )*)?
                     let rest = serde_json::Value::Object(object);
                     Ok(Self {
                         $($section: $crate::fallible_options::section(&rest)?,)*
                         $($option_field,)*
                         $($default_field,)*
+                        $($($strict_field,)*)?
                     })
                 })()
                 .map_err(serde::de::Error::custom)
@@ -154,6 +163,21 @@ where
     T: serde::de::DeserializeOwned,
 {
     T::deserialize(rest)
+}
+
+pub(crate) fn take_strict_field<T>(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<T, serde_json::Error>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    take_default_field(object, key).inspect_err(|_| {
+        // A surrounding fallible platform or channel override must not swallow this error.
+        ERRORS.with_borrow_mut(|errors| {
+            errors.take();
+        });
+    })
 }
 
 #[inline(never)]

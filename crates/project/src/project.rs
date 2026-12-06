@@ -3657,7 +3657,7 @@ impl Project {
 
     fn on_remote_client_event(
         &mut self,
-        _: Entity<RemoteClient>,
+        remote: Entity<RemoteClient>,
         event: &remote::RemoteClientEvent,
         cx: &mut Context<Self>,
     ) {
@@ -3674,7 +3674,12 @@ impl Project {
                 });
                 cx.emit(Event::DisconnectedFromRemote { server_not_running });
             }
-            &remote::RemoteClientEvent::Reconnected => {}
+            &remote::RemoteClientEvent::Reconnected => {
+                if let Some(store) = cx.try_global::<SettingsStore>() {
+                    SettingsObserver::send_user_settings(&remote.read(cx).proto_client(), store)
+                        .log_err();
+                }
+            }
         }
     }
 

@@ -13,7 +13,10 @@ use gpui::{
 use paths::local_settings_file_relative_path;
 use schemars::{JsonSchema, json_schema};
 use serde_json::Value;
-use settings_content::{CommandAliasTarget, ParseStatus};
+use settings_content::{
+    CommandAliasTarget, ParseStatus, ResourceManagement, ResourcePermission,
+    ResourcePermissionsContent,
+};
 use std::{
     any::{Any, TypeId, type_name},
     fmt::Debug,
@@ -159,6 +162,10 @@ pub struct SettingsStore {
 
     extension_settings: Option<Box<SettingsContent>>,
     server_settings: Option<Box<SettingsContent>>,
+    // An input that failed to load must not inherit permissive defaults until it has a
+    // valid snapshot. A later bad edit keeps that input's last valid settings.
+    resource_policy_loaded: BTreeMap<SettingsFile, bool>,
+    client_resource_policy_unavailable: bool,
 
     language_semantic_token_rules: HashMap<SharedString, SemanticTokenRules>,
 
@@ -320,6 +327,8 @@ impl SettingsStore {
             default_settings: default_settings.clone(),
             global_settings: None,
             server_settings: None,
+            resource_policy_loaded: BTreeMap::default(),
+            client_resource_policy_unavailable: false,
             user_settings: None,
             extension_settings: None,
             language_semantic_token_rules: HashMap::default(),
@@ -538,6 +547,26 @@ impl SettingsStore {
             .as_ref()
             .and_then(|permissions| permissions.resources.as_ref())
             .is_none_or(Vec::is_empty)
+    }
+
+    pub fn resource_policy_unavailable(&self) -> bool {
+        self.client_resource_policy_unavailable
+            || self.resource_policy_loaded.values().any(|loaded| !loaded)
+    }
+
+    pub fn set_client_resource_policy_unavailable(&mut self, unavailable: bool, cx: &mut App) {
+        if self.client_resource_policy_unavailable != unavailable {
+            self.client_resource_policy_unavailable = unavailable;
+            self.recompute_values(None, cx);
+        }
+    }
+
+    fn note_resource_policy_load(&mut self, file: SettingsFile, parsed: bool) {
+        if parsed {
+            self.resource_policy_loaded.insert(file, true);
+        } else {
+            self.resource_policy_loaded.entry(file).or_insert(false);
+        }
     }
 
     /// Get the default settings content as a raw JSON value.
@@ -1040,10 +1069,11 @@ impl SettingsStore {
             SettingsFile::User,
         );
 
+        self.note_resource_policy_load(SettingsFile::User, settings.is_some());
         if let Some(settings) = settings {
             self.user_settings = Some(settings);
-            self.recompute_values(None, cx);
         }
+        self.recompute_values(None, cx);
         return parse_result;
     }
 
@@ -1067,10 +1097,11 @@ impl SettingsStore {
             SettingsFile::Global,
         );
 
+        self.note_resource_policy_load(SettingsFile::Global, settings.is_some());
         if let Some(settings) = settings {
             self.global_settings = Some(Box::new(settings));
-            self.recompute_values(None, cx);
         }
+        self.recompute_values(None, cx);
         return parse_result;
     }
 
@@ -1079,17 +1110,16 @@ impl SettingsStore {
         server_settings_content: &str,
         cx: &mut App,
     ) -> Result<()> {
-        let settings = if server_settings_content.is_empty() {
-            None
+        let parsed = if server_settings_content.is_empty() {
+            Ok(None)
         } else {
-            Option::<SettingsContent>::parse_json_with_comments(server_settings_content)?
+            Option::<SettingsContent>::parse_json_with_comments(server_settings_content)
         };
 
-        // Rewrite the server settings into a content type
-        self.server_settings = settings.map(|settings| Box::new(settings));
-
+        self.note_resource_policy_load(SettingsFile::Server, parsed.is_ok());
+        let result = parsed.map(|settings| self.server_settings = settings.map(Box::new));
         self.recompute_values(None, cx);
-        Ok(())
+        result
     }
 
     /// Sets language-specific semantic token rules.
@@ -1442,6 +1472,13 @@ impl SettingsStore {
                 }
             }
             merged.merge_from_option(self.server_settings.as_deref());
+            if self.resource_policy_unavailable() {
+                merged.experimental.permissions = Some(ResourcePermissionsContent {
+                    default: Some(ResourcePermission::Denied),
+                    management: Some(ResourceManagement::Never),
+                    resources: Some(Vec::new()),
+                });
+            }
 
             // Merge `disable_ai` from all project/local settings into the global value.
             // Since `SaturatingBool` uses OR logic, if any project has `disable_ai: true`,
@@ -2158,6 +2195,65 @@ mod tests {
                 .expect("permissions")
                 .resources,
             Some(Vec::new())
+        );
+    }
+
+    #[gpui::test]
+    fn malformed_command_policy_on_startup_suspends_operations_until_repaired(cx: &mut App) {
+        let invalid = serde_json::json!({"experimental":{"permissions":{"resources":[
+            {"resource":"npm","commands":[{"command":"unknown","permission":"denied"}]}
+        ]}}});
+        for content in [invalid.clone(), serde_json::json!({"windows": invalid})] {
+            let mut store = SettingsStore::new(cx, &test_settings());
+            assert!(
+                store
+                    .set_user_settings(&content.to_string(), cx)
+                    .result()
+                    .is_err()
+            );
+            let permissions = store
+                .merged_settings()
+                .experimental
+                .permissions
+                .as_ref()
+                .unwrap();
+            assert_eq!(permissions.default, Some(ResourcePermission::Denied));
+            assert_eq!(permissions.management, Some(ResourceManagement::Never));
+            assert_eq!(permissions.resources, Some(Vec::new()));
+            assert!(store.raw_user_settings().is_none());
+
+            store
+                .set_user_settings("", cx)
+                .expect("removed invalid policy");
+            assert!(!store.resource_policy_unavailable());
+            let permissions = store
+                .merged_settings()
+                .experimental
+                .permissions
+                .as_ref()
+                .unwrap();
+            assert_eq!(permissions.default, Some(ResourcePermission::Allowed));
+            assert_eq!(permissions.management, Some(ResourceManagement::Automatic));
+        }
+    }
+
+    #[gpui::test]
+    fn cold_server_and_global_settings_fail_independently(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        assert!(store.set_server_settings("{", cx).is_err());
+        assert!(store.set_global_settings("{", cx).result().is_err());
+        store
+            .set_server_settings("", cx)
+            .expect("empty server policy");
+        assert!(store.resource_policy_unavailable());
+        store
+            .set_global_settings("{}", cx)
+            .expect("repaired global policy");
+        assert!(!store.resource_policy_unavailable());
+        assert!(store.set_server_settings("{", cx).is_err());
+        assert!(
+            !store.resource_policy_unavailable(),
+            "keep last valid empty server policy"
         );
     }
 
