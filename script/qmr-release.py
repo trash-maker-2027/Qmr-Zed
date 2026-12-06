@@ -16,7 +16,7 @@ import tomllib
 import zipfile
 
 
-REPOSITORY = "Sanstoolow0513/qmr-zed"
+REPOSITORY = "trash-maker-2027/Qmr-Zed"
 RELEASE_VERSION_PATTERN = re.compile(r"([1-9][0-9]{3})\.([1-9][0-9]?)\.([1-9][0-9]?)")
 CLIENT_ASSETS = (
     "QMRZed-x86_64.exe",

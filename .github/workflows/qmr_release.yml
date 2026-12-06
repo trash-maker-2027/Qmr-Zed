@@ -23,11 +23,11 @@ env:
   CARGO_INCREMENTAL: '0'
   ZED_RELEASE_CHANNEL: stable
   RELEASE_CHANNEL: stable
-  ZED_UPDATE_EXPLANATION: QMR Zed is an independent fork. Download updates from https://github.com/Sanstoolow0513/qmr-zed/releases.
+  ZED_UPDATE_EXPLANATION: QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases.
 
 jobs:
   prepare:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
@@ -47,7 +47,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 script/qmr-release.py check-tag --tag "$RELEASE_TAG"
-          if gh release view "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed >/dev/null 2>&1; then
             echo 'Refusing to replace an existing release.' >&2
             exit 1
           fi
@@ -66,7 +66,7 @@ jobs:
         run: python3 script/test-qmr-release.py
 
   bundle:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: prepare
     strategy:
       fail-fast: false
@@ -170,7 +170,7 @@ jobs:
           if-no-files-found: error
 
   bwrap:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -194,7 +194,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: [prepare, bundle, bwrap]
     runs-on: ubuntu-24.04
     permissions:
@@ -234,13 +234,13 @@ jobs:
           }
           verify_remote_tag
           gh release create "$RELEASE_TAG" target/qmr-release/* \
-            --repo Sanstoolow0513/qmr-zed --verify-tag --draft \
+            --repo trash-maker-2027/Qmr-Zed --verify-tag --draft \
             --title "QMR Zed $RELEASE_TAG" --notes-file "$RELEASE_NOTES_FILE"
           verify_remote_tag
-          gh release edit "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed --draft=false
+          gh release edit "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed --draft=false
 
   sync-dev:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: [prepare, publish]
     runs-on: ubuntu-24.04
     permissions:

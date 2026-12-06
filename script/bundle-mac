@@ -65,7 +65,7 @@ fi
 export RELEASE_CHANNEL="${channel}"
 popd
 if [[ -z "${ZED_UPDATE_EXPLANATION:-}" ]]; then
-    export ZED_UPDATE_EXPLANATION="QMR Zed is an independent fork. Download updates from https://github.com/Sanstoolow0513/qmr-zed/releases."
+    export ZED_UPDATE_EXPLANATION="QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases."
 fi
 
 export ZED_BUNDLE=true

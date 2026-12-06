@@ -985,7 +985,7 @@ fn remote_server_release_asset(mut version: Version, os: &str, arch: &str) -> Re
     let extension = remote_server_archive_extension(os);
     Ok(ReleaseAsset {
         url: format!(
-            "https://github.com/Sanstoolow0513/qmr-zed/releases/download/v{version}/zed-remote-server-{os}-{arch}.{extension}"
+            "https://github.com/trash-maker-2027/Qmr-Zed/releases/download/v{version}/zed-remote-server-{os}-{arch}.{extension}"
         ),
         version: version.to_string(),
     })
@@ -1420,7 +1420,7 @@ mod tests {
                 assert_eq!(
                     release.url,
                     format!(
-                        "https://github.com/Sanstoolow0513/qmr-zed/releases/download/v{version}/zed-remote-server-{os}-x86_64.{extension}"
+                        "https://github.com/trash-maker-2027/Qmr-Zed/releases/download/v{version}/zed-remote-server-{os}-x86_64.{extension}"
                     )
                 );
             }
@@ -1458,7 +1458,7 @@ mod tests {
         assert_eq!(
             url.as_deref(),
             Some(
-                "https://github.com/Sanstoolow0513/qmr-zed/releases/download/v2026.10.13-qmr.2/zed-remote-server-linux-x86_64.gz"
+                "https://github.com/trash-maker-2027/Qmr-Zed/releases/download/v2026.10.13-qmr.2/zed-remote-server-linux-x86_64.gz"
             )
         );
     }
@@ -1526,7 +1526,7 @@ mod tests {
                 .unwrap_err();
             if status == 404 {
                 assert!(error.to_string().contains("404"));
-                assert!(error.to_string().contains("Sanstoolow0513/qmr-zed"));
+                assert!(error.to_string().contains("trash-maker-2027/Qmr-Zed"));
             } else {
                 assert!(
                     error

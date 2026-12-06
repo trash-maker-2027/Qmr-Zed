@@ -72,7 +72,7 @@ if ($env:ZED_RELEASE_CHANNEL -match '^(stable|preview|nightly|dev)$') {
 $env:RELEASE_CHANNEL = $channel
 Pop-Location
 if ([string]::IsNullOrWhiteSpace($env:ZED_UPDATE_EXPLANATION)) {
-    $env:ZED_UPDATE_EXPLANATION = "QMR Zed is an independent fork. Download updates from https://github.com/Sanstoolow0513/qmr-zed/releases."
+    $env:ZED_UPDATE_EXPLANATION = "QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases."
 }
 
 function CheckEnvironmentVariables {
