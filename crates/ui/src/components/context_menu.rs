@@ -2532,16 +2532,16 @@ mod tests {
 
         let open_window = cx.update(|cx| {
             cx.open_window(Default::default(), move |window, cx| {
-                let build_menu = |menu: ContextMenu,
-                                  _: &mut Window,
-                                  _: &mut Context<ContextMenu>| {
-                    menu.header("Options")
-                        .entry("First", None, |_, _| {})
-                        .separator()
-                        .item(
-                            ContextMenuEntry::localized("Checked").toggleable(IconPosition::Start, true),
-                        )
-                };
+                let build_menu =
+                    |menu: ContextMenu, _: &mut Window, _: &mut Context<ContextMenu>| {
+                        menu.header("Options")
+                            .entry("First", None, |_, _| {})
+                            .separator()
+                            .item(
+                                ContextMenuEntry::localized("Checked")
+                                    .toggleable(IconPosition::Start, true),
+                            )
+                    };
                 if persistent {
                     ContextMenu::build_persistent(window, cx, build_menu)
                 } else {

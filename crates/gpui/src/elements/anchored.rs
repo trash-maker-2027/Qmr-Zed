@@ -287,8 +287,8 @@ impl AnchoredPositionMode {
 #[cfg(test)]
 mod tests {
     use crate::{
-        Anchor, Context, Pixels, PlatformInput, Point, TestAppContext, Window, deferred, div, point,
-        prelude::*, px, size,
+        Anchor, Context, Pixels, PlatformInput, Point, TestAppContext, Window, deferred, div,
+        point, prelude::*, px, size,
     };
 
     struct AnchoredTestView {
@@ -446,5 +446,4 @@ mod tests {
             );
         }
     }
-
 }
