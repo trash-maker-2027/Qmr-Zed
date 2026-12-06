@@ -1292,12 +1292,106 @@ impl AnyWindowHandle {
 #[cfg(test)]
 mod tests {
     use crate::{
-        PathPromptOptions, SystemNotification, SystemNotificationAction,
-        SystemNotificationResponse, TestAppContext,
+        AppContext as _, Empty, PathPromptOptions, QuitMode, SystemNotification,
+        SystemNotificationAction, SystemNotificationResponse, TestAppContext, WindowOptions,
     };
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
+
+    #[gpui::test]
+    fn last_window_close_waits_for_replacement(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Empty);
+        let _subscription = cx.update(|cx| {
+            cx.set_quit_mode(QuitMode::LastWindowClosed);
+            cx.on_window_closed(move |cx, id| {
+                if id == window.window_id() {
+                    drop(cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+                    cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty))
+                        .detach();
+                }
+            })
+        });
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        assert_eq!(cx.test_platform.quit_count.get(), 0);
+
+        cx.run_until_parked();
+        assert_eq!(cx.test_platform.quit_count.get(), 0);
+        let windows = cx.windows();
+        assert_eq!(windows.len(), 1);
+        windows[0]
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        assert_eq!(cx.test_platform.quit_count.get(), 1);
+    }
+
+    #[gpui::test]
+    async fn failed_window_open_quits_only_after_last_window_close(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(QuitMode::LastWindowClosed));
+        cx.test_platform.fail_next_window_open.set(true);
+        let request =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+        assert!(request.await.is_err());
+        assert_eq!(cx.test_platform.quit_count.get(), 0);
+
+        let window = cx.add_window(|_, _| Empty);
+        cx.test_platform.fail_next_window_open.set(true);
+        let request =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        assert_eq!(cx.test_platform.quit_count.get(), 0);
+        assert!(request.await.is_err());
+        cx.run_until_parked();
+        assert_eq!(cx.test_platform.quit_count.get(), 1);
+    }
+
+    #[gpui::test]
+    fn cancelled_window_open_rechecks_last_window_quit(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(QuitMode::LastWindowClosed));
+        let window = cx.add_window(|_, _| Empty);
+        let request =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        assert_eq!(cx.test_platform.quit_count.get(), 0);
+        drop(request);
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        assert_eq!(cx.test_platform.quit_count.get(), 1);
+    }
+
+    #[gpui::test]
+    fn explicit_quit_mode_keeps_app_alive_after_last_window_close(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_quit_mode(QuitMode::LastWindowClosed));
+        let window = cx.add_window(|_, _| Empty);
+        let request =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+        drop(request);
+        cx.run_until_parked();
+        assert_eq!(cx.test_platform.quit_count.get(), 0);
+
+        cx.update(|cx| cx.set_quit_mode(QuitMode::LastWindowClosed));
+        let window = cx.add_window(|_, _| Empty);
+        let request =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.update(|cx| cx.quit());
+        assert_eq!(cx.test_platform.quit_count.get(), 1);
+        drop(request);
+        cx.run_until_parked();
+        assert_eq!(cx.test_platform.quit_count.get(), 1);
+    }
 
     #[gpui::test]
     async fn test_open_with_system_and_register_url_scheme(cx: &mut TestAppContext) {
