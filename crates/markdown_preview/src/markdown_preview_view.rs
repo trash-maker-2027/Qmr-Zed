@@ -4348,9 +4348,13 @@ mod tests {
             let alert_border_colors = quads
                 .iter()
                 .filter(|quad| {
-                    !quad.border_color.is_transparent()
-                        && quad.bounds.intersect(&quad.content_mask.bounds).size.width
-                            == px(4.).scale(scale_factor)
+                    // A border-only quad can have separate masks for its antialiased edges.
+                    quad.border_widths.left == px(4.).scale(scale_factor)
+                        && !quad.border_color.is_transparent()
+                        && quad
+                            .content_mask
+                            .bounds
+                            .contains(&point(quad.bounds.left(), quad.bounds.center().y))
                 })
                 .map(|quad| quad.border_color)
                 .collect::<Vec<_>>();
@@ -4380,7 +4384,7 @@ mod tests {
                     let mask = quad.content_mask.bounds;
                     quad.bounds.is_contained_within(&scaled_code_block)
                         && mask.contains(&thumb.bounds.center())
-                        && mask.size.width > thumb.bounds.size.width
+                        && quad.bounds.size.width > thumb.bounds.size.width
                         && mask.size.height < scaled_code_block.size.height
                         && !quad.background.is_transparent()
                 })

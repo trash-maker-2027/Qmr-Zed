@@ -1977,12 +1977,13 @@ mod tests {
         cx.run_until_parked();
 
         cx.update(|window, _| {
-            let border_colors = window
+            let mut border_colors = window
                 .painted_quads()
                 .into_iter()
                 .filter(|quad| !quad.border_color.is_transparent())
                 .map(|quad| quad.border_color)
                 .collect::<Vec<_>>();
+            border_colors.dedup();
             assert_eq!(border_colors, [custom_border_variant.opacity(0.6)]);
         });
     }
