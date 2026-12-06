@@ -3174,9 +3174,16 @@ impl App {
         self.take_asset_entry::<A>(source);
     }
 
-    pub(crate) fn take_asset_entry<A: Asset>(&mut self, source: &A::Source) -> Option<Box<CachedLoad<A::Output>>> {
+    pub(crate) fn take_asset_entry<A: Asset>(
+        &mut self,
+        source: &A::Source,
+    ) -> Option<Box<CachedLoad<A::Output>>> {
         let asset_id = (TypeId::of::<A>(), hash(source));
-        let entry = self.loading_assets.remove(&asset_id)?.downcast::<CachedLoad<A::Output>>().ok()?;
+        let entry = self
+            .loading_assets
+            .remove(&asset_id)?
+            .downcast::<CachedLoad<A::Output>>()
+            .ok()?;
         let views = entry.take_waiting_views();
         if !views.is_empty() {
             // Deferred, because a notification during a draw does not schedule a frame.

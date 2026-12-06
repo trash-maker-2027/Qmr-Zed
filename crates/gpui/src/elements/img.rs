@@ -581,7 +581,10 @@ impl ImageSource {
             }
             ImageSource::Custom(_) | ImageSource::Render(_) => {}
             ImageSource::Image(data) => {
-                if let Some(Ok(image)) = cx.take_asset_entry::<AssetLogger<ImageDecoder>>(data).and_then(|entry| entry.get()) {
+                if let Some(Ok(image)) = cx
+                    .take_asset_entry::<AssetLogger<ImageDecoder>>(data)
+                    .and_then(|entry| entry.get())
+                {
                     // The current window is reinserted into the app before deferred effects run.
                     cx.defer(move |cx| cx.drop_image(image, None));
                 }

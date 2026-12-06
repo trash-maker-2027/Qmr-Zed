@@ -5,9 +5,9 @@ use std::{borrow::Cow, fmt, time::Duration};
 
 use gpui::{
     App, BenchAppContext, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    Modifiers, MouseMoveEvent, ParentElement as _, PlatformInput, Render, ScrollDelta, ScrollWheelEvent,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point,
-    prelude::FluentBuilder as _, px, rgb, size,
+    Modifiers, MouseMoveEvent, ParentElement as _, PlatformInput, Render, ScrollDelta,
+    ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    point, prelude::FluentBuilder as _, px, rgb, size,
 };
 
 const WINDOW_WIDTH: f32 = 1280.;
