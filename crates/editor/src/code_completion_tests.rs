@@ -515,5 +515,5 @@ async fn filter_and_sort_matches(
         background_executor,
     )
     .await;
-    CompletionsMenu::sort_string_matches(matches, Some(query), snippet_sort_order, completions)
+    CompletionsMenu::sort_string_matches(matches, |_| query, snippet_sort_order, completions)
 }
