@@ -246,10 +246,25 @@ mod tests {
         let (request_tx, request_rx) = ipc::channel::<CliRequest>().unwrap();
         let (response_tx, response_rx) = ipc::channel::<CliResponse>().unwrap();
         let forwarder = std::thread::spawn(move || {
-            forward_cli_request(CliRequest::DebugState, request_tx, response_rx)
+            let request = CliRequest::Open {
+                paths: vec!["project".into()],
+                urls: Vec::new(),
+                diff_paths: Vec::new(),
+                diff_all: false,
+                wsl: None,
+                wait: false,
+                open_behavior: Default::default(),
+                env: None,
+                user_data_dir: None,
+                dev_container: false,
+                cwd: None,
+            };
+            forward_cli_request(request, request_tx, response_rx)
         });
 
-        assert!(matches!(request_rx.recv(), Ok(CliRequest::DebugState)));
+        assert!(
+            matches!(request_rx.recv(), Ok(CliRequest::Open { paths, .. }) if paths == ["project"])
+        );
         response_tx.send(CliResponse::PromptOpenBehavior).unwrap();
         // An answer here would be saved to settings as if the user had chosen it.
         assert!(
