@@ -2759,22 +2759,41 @@ impl Element for MarkdownElement {
                                     } => *copy_button_visibility,
                                     _ => CopyButtonVisibility::VisibleOnHover,
                                 };
-                                builder.push_sourced_element(
-                                    mermaid_diagram.content_range.clone(),
-                                    render_mermaid_diagram(
-                                        mermaid_diagram,
-                                        &mermaid_state,
-                                        &self.style,
-                                        self.markdown.clone(),
-                                        range.start,
-                                        showing_code,
-                                        zoom,
-                                        copy_button_visibility,
-                                        self.on_mermaid_zoom.clone(),
-                                        window,
-                                        cx,
-                                    ),
+                                let code = &mermaid_diagram.contents.contents;
+                                let code_start = mermaid_diagram.content_range.start;
+                                let mut code_view_rendered = false;
+                                let diagram = render_mermaid_diagram(
+                                    mermaid_diagram,
+                                    &mermaid_state,
+                                    &self.style,
+                                    self.markdown.clone(),
+                                    range.start,
+                                    showing_code,
+                                    zoom,
+                                    copy_button_visibility,
+                                    self.on_mermaid_zoom.clone(),
+                                    &mut || {
+                                        code_view_rendered = true;
+                                        builder.render_detached_text(
+                                            code,
+                                            code_start..code_start + code.len(),
+                                            self.style.code_block.text.clone(),
+                                        )
+                                    },
+                                    window,
+                                    cx,
                                 );
+                                // The code view's lines already map the block's source, and an
+                                // anchor above them would take hit-tests meant for the code.
+                                if code_view_rendered {
+                                    builder.flush_text();
+                                    builder.append_child(diagram);
+                                } else {
+                                    builder.push_sourced_element(
+                                        mermaid_diagram.content_range.clone(),
+                                        diagram,
+                                    );
+                                }
                                 rendered_mermaid_block = true;
                                 continue;
                             }
@@ -4071,6 +4090,26 @@ impl MarkdownElementBuilder {
         self.append_child(div);
     }
 
+    // Renders text outside the current div, for elements that place it themselves, while still
+    // recording its rendered lines for selection.
+    fn render_detached_text(
+        &mut self,
+        text: &str,
+        source_range: Range<usize>,
+        style: TextStyleRefinement,
+    ) -> AnyElement {
+        self.flush_text();
+        self.div_stack.push(DivStackEntry::new(div().w_full()));
+        self.push_text_style(style);
+        self.push_text(text, source_range);
+        self.pop_text_style();
+        self.flush_text();
+        self.div_stack.pop().map_or_else(
+            || div().into_any_element(),
+            |entry| entry.div.into_any_element(),
+        )
+    }
+
     fn push_sourced_element(&mut self, source_range: Range<usize>, element: impl Into<AnyElement>) {
         self.flush_text();
         let anchor = self.render_source_anchor(source_range);
@@ -4292,6 +4331,7 @@ impl MarkdownElementBuilder {
             text_align: TextAlign::Left,
             highlights: SmallVec::new(),
             code_chips: SmallVec::new(),
+            is_source_anchor: true,
         }));
         div()
             .absolute()
@@ -4331,6 +4371,7 @@ impl MarkdownElementBuilder {
             text_align,
             highlights,
             code_chips: line.code_chips.into_iter().collect(),
+            is_source_anchor: false,
         });
         self.rendered_lines.push(rendered_line.clone());
         self.append_child(
@@ -4439,6 +4480,7 @@ struct RenderedLine {
     highlights: SmallVec<[(Range<usize>, Hsla); 1]>,
     /// Inline code chip ranges intersecting this line, in rendered indices
     code_chips: SmallVec<[(Range<usize>, Hsla); 1]>,
+    is_source_anchor: bool,
 }
 
 impl RenderedLine {
@@ -4865,7 +4907,7 @@ struct RenderedFootnoteRef {
 impl RenderedText {
     fn bounds_for_source_range(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         let mut all_bounds = Vec::new();
-        for line in self.lines.iter() {
+        for line in self.visible_lines() {
             let Some(first_mapping) = line.source_mappings.first() else {
                 continue;
             };
@@ -4886,6 +4928,12 @@ impl RenderedText {
         all_bounds
     }
 
+    /// Source anchors are invisible placeholders, such as a mermaid diagram's, so they are not
+    /// part of the text.
+    fn visible_lines(&self) -> impl Iterator<Item = &Rc<RenderedLine>> {
+        self.lines.iter().filter(|line| !line.is_source_anchor)
+    }
+
     fn utf16_index_for_source_index(&self, source_index: usize) -> usize {
         self.text_for_range(0..source_index).encode_utf16().count()
     }
@@ -4897,8 +4945,9 @@ impl RenderedText {
     fn source_index_for_utf16_index(&self, utf16_index: usize) -> usize {
         let mut line_start_utf16 = 0;
         let mut last_source_end = 0;
+        let line_count = self.visible_lines().count();
 
-        for (line_index, line) in self.lines.iter().enumerate() {
+        for (line_index, line) in self.visible_lines().enumerate() {
             let line_text = line.layout.text();
             let line_utf16_len = line_text.encode_utf16().count();
             let line_end_utf16 = line_start_utf16 + line_utf16_len;
@@ -4914,7 +4963,7 @@ impl RenderedText {
             }
 
             line_start_utf16 = line_end_utf16;
-            if line_index + 1 < self.lines.len() {
+            if line_index + 1 < line_count {
                 line_start_utf16 += 1;
             }
         }
@@ -4933,7 +4982,7 @@ impl RenderedText {
         adjusted_range: &mut Option<Range<usize>>,
     ) -> String {
         let mut rendered_text = String::new();
-        for (line_index, line) in self.lines.iter().enumerate() {
+        for (line_index, line) in self.visible_lines().enumerate() {
             if line_index > 0 {
                 rendered_text.push('\n');
             }
@@ -5105,7 +5154,7 @@ impl RenderedText {
     fn text_for_range(&self, range: Range<usize>) -> String {
         let mut accumulator = String::new();
 
-        for line in self.lines.iter() {
+        for line in self.visible_lines() {
             if range.start > line.source_end {
                 continue;
             }
