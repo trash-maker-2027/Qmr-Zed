@@ -1868,7 +1868,7 @@ mod tests {
         cx.run_until_parked();
         let row = source.find("A --> B").unwrap();
         let row = row..row + "A --> B".len();
-        let (rendered_text, _) = draw_markdown_element(markdown.clone(), cx);
+        let rendered_text = draw_markdown_element(markdown.clone(), cx);
         assert_eq!(rendered_text.text_for_range(0..source.len()), "é\n😀");
         let emoji = source.find('😀').unwrap();
         let emoji_bounds = rendered_text.bounds_for_source_range(emoji..source.len());
@@ -1883,7 +1883,7 @@ mod tests {
         markdown.update(cx, |markdown, _| {
             markdown.toggle_mermaid_tab(source.find("```").unwrap())
         });
-        let (rendered_text, _) = draw_markdown_element(markdown.clone(), cx);
+        let rendered_text = draw_markdown_element(markdown.clone(), cx);
         assert_eq!(rendered_text.text_for_range(row.clone()), "A --> B");
         let whole = rendered_text.text_for_range(0..source.len());
         assert!(whole.starts_with("é\ngraph TD\nA --> B"), "{whole:?}");
