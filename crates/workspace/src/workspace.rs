@@ -1828,7 +1828,8 @@ impl Workspace {
                         Some(RemoteConnectionOptions::Ssh(options)) => {
                             Some(options.connection_string().into())
                         }
-                        _ => None,
+                        Some(options) => Some(options.display_name().into()),
+                        None => None,
                     };
                     let answer = this.request_resource_approval(
                         request.request.clone(),
