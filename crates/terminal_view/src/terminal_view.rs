@@ -517,7 +517,7 @@ impl TerminalView {
     pub fn deploy_context_menu(
         &mut self,
         position: GpuiPoint<Pixels>,
-        _has_selection: bool,
+        has_selection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
