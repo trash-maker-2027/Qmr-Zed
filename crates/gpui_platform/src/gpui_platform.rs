@@ -104,7 +104,11 @@ pub fn bench_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
             {
                 std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"))
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
+            {
+                gpui_windows::bench_text_system().expect("initializing DirectWrite for GPUI benchmarks")
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
             {
                 current_platform(true).text_system()
             }

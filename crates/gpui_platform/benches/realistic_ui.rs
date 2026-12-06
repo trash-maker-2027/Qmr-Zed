@@ -887,7 +887,7 @@ impl Render for Editor {
             .cursor(gpui::CursorStyle::IBeam)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {})
             .on_mouse_move(|_, _, _| {})
-            .on_scroll(|_, _, _| {})
+            .on_scroll_wheel(|_, _, _| {})
             .on_action(|_: &gpui::NoAction, _, _| {})
             .child(
                 div()

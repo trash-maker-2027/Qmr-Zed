@@ -2540,7 +2540,7 @@ impl QueryPool {
             .recv_timeout(std::time::Duration::from_secs(30))
             .context("receiving GPU frame queries")?
             .context("mapping GPU frame queries")?;
-        let mapped = readback_buffer.slice(..).get_mapped_range()?;
+        let mapped = readback_buffer.slice(..).get_mapped_range();
         Ok(bytemuck::cast_slice(&mapped).to_vec())
     }
 }
@@ -3008,12 +3008,10 @@ mod tests {
         };
         let mut path_scene = Scene::default();
         path_scene.insert_primitive(solid_quad(0.0, 0.0, 32.0, 32.0, gpui::red()));
-        path_scene.insert_primitive(PaintedPath::new(
-            path,
-            1.,
-            content_mask,
-            gpui::blue().into(),
-        ));
+        let mut path = path;
+        path.content_mask = content_mask;
+        path.color = gpui::blue().into();
+        path_scene.insert_primitive(path.scale(1.));
         path_scene.finish();
 
         // More frames than one query set holds, to cover adding query sets.

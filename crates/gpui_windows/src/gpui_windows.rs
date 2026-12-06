@@ -24,7 +24,7 @@ pub(crate) use dispatcher::*;
 pub(crate) use display::*;
 pub(crate) use events::*;
 pub(crate) use gpui_d3d11::{
-    DISABLE_DIRECT_COMPOSITION, DirectXDevices, DirectXRenderer, FontInfo, shader_resources,
+    DISABLE_DIRECT_COMPOSITION, DirectXDevices, DirectXRenderer, FontInfo,
 };
 pub(crate) use keyboard::*;
 pub(crate) use platform::*;
@@ -38,3 +38,9 @@ pub(crate) use wrapper::*;
 pub use platform::WindowsPlatform;
 
 pub(crate) use windows::Win32::Foundation::HWND;
+
+/// Creates a DirectWrite text system for headless benchmark windows without a GPU device.
+#[cfg(feature = "bench-support")]
+pub fn bench_text_system() -> anyhow::Result<std::sync::Arc<dyn gpui::PlatformTextSystem>> {
+    Ok(std::sync::Arc::new(DirectWriteTextSystem::new(None)?))
+}

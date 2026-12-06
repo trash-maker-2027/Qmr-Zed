@@ -19,6 +19,7 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
+use crate::directx_devices::try_to_recover_from_device_lost;
 use crate::directx_renderer::shader_resources::{RawShaderBytes, ShaderModule, ShaderTarget};
 use crate::*;
 use gpui::*;
@@ -1698,7 +1699,18 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
 
 const BUFFER_COUNT: usize = 3;
 
-pub mod shader_resources {
+pub fn color_glyph_shaders(
+    device: &ID3D11Device,
+) -> Result<(ID3D11VertexShader, ID3D11PixelShader)> {
+    let vertex = RawShaderBytes::new(ShaderModule::EmojiRasterization, ShaderTarget::Vertex)?;
+    let pixel = RawShaderBytes::new(ShaderModule::EmojiRasterization, ShaderTarget::Fragment)?;
+    Ok((
+        create_vertex_shader(device, vertex.as_bytes())?,
+        create_fragment_shader(device, pixel.as_bytes())?,
+    ))
+}
+
+mod shader_resources {
     use anyhow::Result;
 
     #[cfg(debug_assertions)]
