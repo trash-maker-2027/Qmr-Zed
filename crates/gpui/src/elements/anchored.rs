@@ -287,7 +287,7 @@ impl AnchoredPositionMode {
 #[cfg(test)]
 mod tests {
     use crate::{
-        Context, Pixels, PlatformInput, Point, TestAppContext, Window, deferred, div, point,
+        Anchor, Context, Pixels, PlatformInput, Point, TestAppContext, Window, deferred, div, point,
         prelude::*, px, size,
     };
 
