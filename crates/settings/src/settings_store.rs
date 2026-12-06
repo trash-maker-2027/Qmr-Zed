@@ -46,6 +46,63 @@ use crate::{
 
 use settings_json::{infer_json_indent_size, update_value_in_json_text};
 
+fn update_single_resource_rule(
+    text: &mut String,
+    tab_size: usize,
+    old: &[Value],
+    new: &[Value],
+    edits: &mut Vec<(Range<usize>, String)>,
+) -> bool {
+    let index = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let path = ["experimental", "permissions", "resources"];
+    let index_key = format!("#{index}");
+    let mut item_path = path.to_vec();
+    item_path.push(&index_key);
+    let (range, replacement) = match (&old[index..], &new[index..]) {
+        ([before, old_tail @ ..], [after, new_tail @ ..]) if old_tail == new_tail => {
+            update_value_in_json_text(text, &mut item_path, tab_size, before, after, edits);
+            return true;
+        }
+        (old_tail, [added, new_tail @ ..]) if old_tail == new_tail => {
+            if old_tail.is_empty() {
+                settings_json::replace_value_in_json_text(
+                    text,
+                    &item_path,
+                    tab_size,
+                    Some(added),
+                    None,
+                )
+            } else {
+                // The indexed editor gives the exact byte range of the following rule.
+                let (next, _) = settings_json::replace_value_in_json_text(
+                    text,
+                    &item_path,
+                    tab_size,
+                    Some(&Value::Null),
+                    None,
+                );
+                let indent = text[..next.start].rsplit('\n').next().unwrap_or_default();
+                let insertion = if indent.trim().is_empty() {
+                    format!(
+                        "{},\n{indent}",
+                        settings_json::to_pretty_json(added, tab_size, indent.len())
+                    )
+                } else {
+                    format!("{added}, ")
+                };
+                (next.start..next.start, insertion)
+            }
+        }
+        ([_, old_tail @ ..], new_tail) if old_tail == new_tail => {
+            settings_json::replace_value_in_json_text(text, &item_path, tab_size, None, None)
+        }
+        _ => return false,
+    };
+    text.replace_range(range.clone(), &replacement);
+    edits.push((range, replacement));
+    true
+}
+
 pub const LSP_SETTINGS_SCHEMA_URL_PREFIX: &str = "zed://schemas/settings/lsp/";
 
 // GPUI resolves these aliases, but they are not part of the platform font inventory.
@@ -996,13 +1053,25 @@ impl SettingsStore {
         let mut new_content = old_content.clone();
         update(&mut new_content.content);
 
-        let old_value = serde_json::to_value(&old_content).unwrap();
+        let mut old_value = serde_json::to_value(&old_content).unwrap();
         let new_value = serde_json::to_value(new_content).unwrap();
 
         let mut key_path = Vec::new();
         let mut edits = Vec::new();
         let tab_size = infer_json_indent_size(&text);
         let mut text = text.to_string();
+        // Resource arrays are ordered policies. Keep untouched rules (including comments
+        // and fields this client doesn't recognize) in their original text.
+        let rules_path = "/experimental/permissions/resources";
+        if let Some(old_rules) = old_value.pointer_mut(rules_path)
+            && let Some(old_items) = old_rules.as_array()
+            && let Some(new_rules) = new_value.pointer(rules_path)
+            && let Some(new_items) = new_rules.as_array()
+            && old_items != new_items
+            && update_single_resource_rule(&mut text, tab_size, old_items, new_items, &mut edits)
+        {
+            *old_rules = new_rules.clone();
+        }
         update_value_in_json_text(
             &mut text,
             &mut key_path,
@@ -2073,6 +2142,44 @@ mod tests {
             store.get::<AutoUpdateSetting>(None),
             &AutoUpdateSetting { auto_update: false }
         );
+    }
+
+    #[gpui::test]
+    fn editing_resource_rules_preserves_unrelated_jsonc(cx: &mut App) {
+        use settings_content::{NpmResourceId, ResourceId, ResourcePermission};
+        let store = SettingsStore::new(cx, &test_settings());
+        let untouched =
+            r#"{ "resource": "npm", /* retain this explanation */ "future_field": 12 }"#;
+        let mut text =
+            format!(r#"{{"experimental":{{"permissions":{{"resources":[{untouched}]}}}}}}"#);
+        let id = ResourceId::Npm {
+            payload: NpmResourceId {
+                name: "node".into(),
+            },
+        };
+        for permission in [
+            Some(ResourcePermission::Denied),
+            Some(ResourcePermission::Allowed),
+            None,
+        ] {
+            text = store
+                .new_text_for_update(text, |settings| {
+                    settings
+                        .experimental
+                        .permissions
+                        .as_mut()
+                        .unwrap()
+                        .set_management_permission(id.clone(), permission);
+                })
+                .unwrap();
+            assert!(text.contains(untouched));
+            let parsed: SettingsContent = settings_json::parse_json_with_comments(&text).unwrap();
+            let rules = parsed.experimental.permissions.unwrap();
+            assert_eq!(
+                rules.resource(&id).unwrap().management,
+                permission.map(Into::into)
+            );
+        }
     }
 
     #[gpui::test]

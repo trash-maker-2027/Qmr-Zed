@@ -13273,7 +13273,7 @@ mod tests {
             "proxy": "http://localhost:1234",
             "experimental": {"permissions": {
                 "management": "automatic",
-                "resources": [{"resource": "npm","commands": [{"command":"install","permission":"denied"}]}]
+                "resources": [{"resource": "npm","unrelated_field": 42,"commands": [{"command":"install","permission":"denied"}]}]
             }},
             "profiles": {"review":{"settings":{"experimental":{"permissions":{"management":"ask"}}}}}
         });
