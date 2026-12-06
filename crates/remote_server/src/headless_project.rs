@@ -14,7 +14,7 @@ use gpui::{App, AppContext as _, AsyncApp, Context, Entity, PromptLevel, Task, T
 use http_client::HttpClient;
 use language::{Buffer, BufferEvent, LanguageRegistry, proto::serialize_operation};
 use managed_resources::{
-    ManagedResourceStore, ResourcePermission, ResourcePermissions, StateUpdated,
+    ManagedResourceStore, PermissionEdit, ResourcePermission, ResourcePermissions,
 };
 use project::{
     LspStore, LspStoreEvent, ManifestTree, PrettierStore, ProjectEnvironment, ProjectPath,
@@ -164,12 +164,12 @@ impl HeadlessProject {
         cx: &mut Context<Self>,
     ) -> Self {
         languages::init(languages.clone(), fs.clone(), managed_resources.clone(), cx);
-        let outgoing = cx.subscribe(&managed_resources, |this, _, event: &StateUpdated, cx| {
-            let snapshot = event.0.clone().into_content();
+        let outgoing = cx.subscribe(&managed_resources, |this, _, event: &PermissionEdit, cx| {
+            let edit = event.clone();
             let written = cx.global::<SettingsStore>().update_server_settings_file(
                 this.fs.clone(),
                 move |settings| {
-                    settings.experimental.permissions = Some(snapshot);
+                    edit.apply_to_file(&mut settings.experimental.permissions);
                 },
             );
             cx.spawn(async move |_, _| written.await?)

@@ -139,6 +139,10 @@ impl ResourcePermissionsContent {
         if permission.is_some() {
             let mut entry = if let Some(position) = position {
                 resources.remove(position)
+            } else if let Some(wildcard) = resources.get(insertion_position) {
+                let mut entry = wildcard.clone();
+                entry.resource = specifier;
+                entry
             } else {
                 ResourcePermissionContent {
                     resource: specifier,

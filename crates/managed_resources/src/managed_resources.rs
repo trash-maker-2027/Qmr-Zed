@@ -311,10 +311,6 @@ impl ResourcePermissions {
             .map(|rule| rule.permission)
             .or(self.content.default)
     }
-
-    fn set_permission(&mut self, id: ResourceId, permission: ResourcePermission) {
-        self.content.set_management_permission(id, Some(permission));
-    }
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -349,9 +345,95 @@ pub struct ManagedResourceStore {
     request_approval: Rc<RequestApproval>,
 }
 
-pub struct StateUpdated(pub ResourcePermissions);
+#[derive(Clone)]
+pub enum PermissionEdit {
+    SetManagement {
+        resource: ResourceId,
+        permission: Option<ResourcePermission>,
+    },
+    Remember {
+        resource: ResourceId,
+        command: Option<NpmCommandKind>,
+        permission: ResourcePermission,
+    },
+}
 
-impl EventEmitter<StateUpdated> for ManagedResourceStore {}
+impl PermissionEdit {
+    pub fn apply_to_file(&self, permissions: &mut Option<ResourcePermissionsContent>) {
+        if permissions.is_none()
+            && matches!(
+                self,
+                Self::SetManagement {
+                    permission: None,
+                    ..
+                }
+            )
+        {
+            return;
+        }
+        self.apply(permissions.get_or_insert_default());
+    }
+
+    fn apply(&self, content: &mut ResourcePermissionsContent) {
+        let (id, command, permission) = match self {
+            Self::SetManagement {
+                resource,
+                permission,
+            } => {
+                content.set_management_permission(resource.clone(), *permission);
+                return;
+            }
+            Self::Remember {
+                resource,
+                command,
+                permission,
+            } => (resource, command, *permission),
+        };
+        use settings_content::{ResourcePermissionContent, ResourceSpecifier};
+
+        let resources = content.resources.get_or_insert_default();
+        let position = resources
+            .iter()
+            .position(|rule| rule.resource.matches(id))
+            .unwrap_or(resources.len());
+        let specifier = ResourceSpecifier::Specific(id.clone());
+        if resources
+            .get(position)
+            .is_none_or(|rule| rule.resource != specifier)
+        {
+            // A new specific entry shadows the whole wildcard, including its other restrictions.
+            let mut entry = resources
+                .get(position)
+                .cloned()
+                .unwrap_or(ResourcePermissionContent {
+                    resource: specifier.clone(),
+                    management: None,
+                    commands: Vec::new(),
+                });
+            entry.resource = specifier;
+            resources.insert(position, entry);
+        }
+        let entry = &mut resources[position];
+        match command {
+            None => entry.management = Some(permission.into()),
+            Some(kind) => {
+                if let Some(rule) = entry.commands.iter_mut().find(|rule| rule.command == *kind) {
+                    rule.permission = permission;
+                } else {
+                    entry.commands.insert(
+                        0,
+                        CommandPermissionRule {
+                            permission,
+                            command: *kind,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl EventEmitter<PermissionEdit> for ManagedResourceStore {}
 
 impl Default for ManagedResourceStore {
     fn default() -> Self {
@@ -448,23 +530,23 @@ impl ManagedResourceStore {
         permission: ResourcePermission,
         cx: &mut Context<Self>,
     ) {
-        if let Some(resource) = self.resources.get_mut(&id) {
-            resource.permission_revision = resource.permission_revision.wrapping_add(1);
-        }
-        self.permissions.set_permission(id.clone(), permission);
-        cx.emit(StateUpdated(self.permissions()));
-        cx.notify();
+        self.edit_permission(
+            PermissionEdit::SetManagement {
+                resource: id,
+                permission: Some(permission),
+            },
+            cx,
+        );
     }
 
     pub fn clear_permission(&mut self, id: &ResourceId, cx: &mut Context<Self>) {
-        if let Some(resource) = self.resources.get_mut(id) {
-            resource.permission_revision = resource.permission_revision.wrapping_add(1);
-        }
-        self.permissions
-            .content
-            .set_management_permission(id.clone(), None);
-        cx.emit(StateUpdated(self.permissions()));
-        cx.notify();
+        self.edit_permission(
+            PermissionEdit::SetManagement {
+                resource: id.clone(),
+                permission: None,
+            },
+            cx,
+        );
     }
 
     pub fn remember_permission(
@@ -473,50 +555,32 @@ impl ManagedResourceStore {
         permission: ResourcePermission,
         cx: &mut Context<Self>,
     ) {
-        use settings_content::{ResourcePermissionContent, ResourceSpecifier};
-
-        let id = match request {
-            ResourcePermissionRequest::Manage { resource, .. }
-            | ResourcePermissionRequest::ExecuteCommand { resource, .. } => resource,
+        let (id, command) = match request {
+            ResourcePermissionRequest::Manage { resource, .. } => (resource, None),
+            ResourcePermissionRequest::ExecuteCommand {
+                resource, command, ..
+            } => (resource, Some(command.kind())),
         };
-        let content = &mut self.permissions.content;
-        // Preserve the effective rule's other restrictions when specializing a wildcard.
-        let mut entry = content
-            .resource(id)
-            .cloned()
-            .unwrap_or(ResourcePermissionContent {
-                resource: ResourceSpecifier::Specific(id.clone()),
-                management: None,
-                commands: Vec::new(),
-            });
-        entry.resource = ResourceSpecifier::Specific(id.clone());
-        match request {
-            ResourcePermissionRequest::Manage { .. } => {
-                entry.management = Some(permission.into());
-            }
-            ResourcePermissionRequest::ExecuteCommand { command, .. } => {
-                let kind = command.kind();
-                entry.commands.retain(|rule| rule.command != kind);
-                entry.commands.insert(
-                    0,
-                    CommandPermissionRule {
-                        permission,
-                        command: kind,
-                    },
-                );
-            }
-        }
-        let resources = content.resources.get_or_insert_default();
-        resources.retain(|rule| rule.resource != entry.resource);
-        let position = resources
-            .iter()
-            .position(|rule| rule.resource.matches(id))
-            .unwrap_or(resources.len());
-        resources.insert(position, entry);
+        self.edit_permission(
+            PermissionEdit::Remember {
+                resource: id.clone(),
+                command,
+                permission,
+            },
+            cx,
+        );
+    }
+
+    fn edit_permission(&mut self, edit: PermissionEdit, cx: &mut Context<Self>) {
+        let id = match &edit {
+            PermissionEdit::SetManagement { resource, .. }
+            | PermissionEdit::Remember { resource, .. } => resource,
+        };
         if let Some(resource) = self.resources.get_mut(id) {
             resource.permission_revision = resource.permission_revision.wrapping_add(1);
         }
-        cx.emit(StateUpdated(self.permissions()));
+        edit.apply(&mut self.permissions.content);
+        cx.emit(edit);
         cx.notify();
     }
 
@@ -1764,7 +1828,9 @@ mod tests {
         let _subscription = cx.update(|cx| {
             cx.subscribe(&store, {
                 let snapshots = snapshots.clone();
-                move |_, event: &StateUpdated, _| snapshots.borrow_mut().push(event.0.clone())
+                move |store, _: &PermissionEdit, cx| {
+                    snapshots.borrow_mut().push(store.read(cx).permissions())
+                }
             })
         });
         let context = Rc::new(TestContext::default());

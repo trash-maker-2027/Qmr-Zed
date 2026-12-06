@@ -79,7 +79,7 @@ pub use item::{
 use itertools::Itertools;
 use language::{LanguageRegistry, Rope};
 use managed_resources::ResourcePermission;
-use managed_resources::{ManagedResourceStore, ResourcePermissions, StateUpdated};
+use managed_resources::{ManagedResourceStore, PermissionEdit, ResourcePermissions};
 pub use modal_layer::*;
 use notifications::{
     DetachAndPromptErr, Notifications, dismiss_app_notification,
@@ -1346,12 +1346,12 @@ impl AppState {
         cx: &mut App,
     ) -> Entity<ManagedResourceStore> {
         cx.new(|cx: &mut Context<ManagedResourceStore>| {
-            cx.subscribe_self(move |_, event: &StateUpdated, cx| {
-                let snapshot = event.0.clone().into_content();
+            cx.subscribe_self(move |_, event: &PermissionEdit, cx| {
+                let edit = event.clone();
                 cx.global::<SettingsStore>().update_settings_file(
                     fs.clone(),
                     move |settings, _| {
-                        settings.experimental.permissions = Some(snapshot);
+                        edit.apply_to_file(&mut settings.experimental.permissions);
                     },
                 );
             })
@@ -13256,21 +13256,34 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn managed_resource_snapshots_persist_in_user_settings(cx: &mut TestAppContext) {
+    async fn managed_resource_edits_preserve_settings_layers(cx: &mut TestAppContext) {
         use fs::Fs as _;
-        use managed_resources::{NpmResourceId, ResourceId};
+        use managed_resources::{
+            ExecutionBillRoot, NodeBinaryPath, NpmResourceId, ResourceCommand,
+            ResourceExecutionBill, ResourceId, ResourcePermissionRequest,
+        };
 
         let fs = FakeFs::new(cx.background_executor.clone());
         fs.create_dir(paths::settings_file().parent().expect("settings directory"))
             .await
             .expect("create settings directory");
-        fs.insert_file(
-            paths::settings_file(),
-            br#"{"proxy":"http://localhost:1234"}"#.to_vec(),
-        )
-        .await;
+        let initial = json!({
+            "proxy": "http://localhost:1234",
+            "experimental": {"permissions": {
+                "management": "automatic",
+                "resources": [{"resource": "npm","commands": [{"command":"install","permission":"denied"}]}]
+            }},
+            "profiles": {"review":{"settings":{"experimental":{"permissions":{"management":"ask"}}}}}
+        });
+        let contents = initial.to_string();
+        fs.insert_file(paths::settings_file(), contents.as_bytes().to_vec())
+            .await;
         cx.update(|cx| {
-            let settings = SettingsStore::test(cx);
+            cx.set_global(settings::ActiveSettingsProfileName("review".into()));
+            let mut settings = SettingsStore::test(cx);
+            settings
+                .set_user_settings(&contents, cx)
+                .expect("valid user settings");
             cx.set_global(settings);
         });
         let store = cx.update(|cx| AppState::create_managed_resources(fs.clone(), cx));
@@ -13281,11 +13294,29 @@ mod tests {
         };
         assert_eq!(
             store.read_with(cx, |store, _| store.permission(&id)),
-            Some(ResourcePermission::Allowed),
-            "missing user settings must allow resource access"
+            Some(ResourcePermission::Prompt),
+            "the active profile should supply the management policy"
         );
+        let other_id = ResourceId::Npm {
+            payload: NpmResourceId {
+                name: "second-runtime".into(),
+            },
+        };
         store.update(cx, |store, cx| {
-            store.set_permission(id.clone(), ResourcePermission::Denied, cx)
+            store.remember_permission(
+                &ResourcePermissionRequest::ExecuteCommand {
+                    resource: id.clone(),
+                    bill: ResourceExecutionBill {
+                        root: ExecutionBillRoot::Extension { id: "test".into() },
+                        reasoning: vec![],
+                        source: None,
+                    },
+                    command: ResourceCommand::NodeBinaryPath(NodeBinaryPath),
+                },
+                ResourcePermission::Allowed,
+                cx,
+            );
+            store.set_permission(other_id.clone(), ResourcePermission::Denied, cx);
         });
         cx.run_until_parked();
         let persisted = fs
@@ -13295,17 +13326,54 @@ mod tests {
         let persisted: serde_json::Value =
             serde_json::from_str(&persisted).expect("valid settings");
         assert_eq!(persisted["proxy"], "http://localhost:1234");
+        assert_eq!(persisted["profiles"], initial["profiles"]);
+        let permissions = &persisted["experimental"]["permissions"];
+        assert_eq!(permissions["management"], "automatic");
+        assert!(permissions.get("default").is_none());
+        let rules = permissions["resources"].as_array().expect("resource rules");
+        assert_eq!(rules.len(), 3);
         assert_eq!(
-            persisted["experimental"]["permissions"],
-            serde_json::to_value(store.read_with(cx, |store, _| store.permissions()))
-                .expect("snapshot")
+            rules.last(),
+            Some(&initial["experimental"]["permissions"]["resources"][0])
+        );
+        assert_eq!(rules[0]["resource"], json!(id));
+        assert_eq!(
+            rules[0]["commands"],
+            json!([
+                {"command":"binary_path","permission":"allowed"},
+                {"command":"install","permission":"denied"}
+            ])
+        );
+        assert_eq!(rules[1]["resource"], json!(other_id));
+        assert_eq!(rules[1]["management"], "never");
+        assert_eq!(
+            rules[1]["commands"],
+            initial["experimental"]["permissions"]["resources"][0]["commands"]
+        );
+
+        cx.update(|cx| {
+            cx.set_global(settings::ActiveSettingsProfileName(String::new()));
+            let mut reopened = SettingsStore::test(cx);
+            reopened
+                .set_user_settings(&persisted.to_string(), cx)
+                .expect("reload saved settings");
+            cx.set_global(reopened);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            store.read_with(cx, |store, _| store.permission(&id)),
+            Some(ResourcePermission::Allowed)
+        );
+        assert_eq!(
+            store.read_with(cx, |store, _| store.permission(&other_id)),
+            Some(ResourcePermission::Denied)
         );
 
         let updates = Rc::new(RefCell::new(0));
         let _subscription = cx.update(|cx| {
             cx.subscribe(&store, {
                 let updates = updates.clone();
-                move |_, _: &StateUpdated, _| *updates.borrow_mut() += 1
+                move |_, _: &PermissionEdit, _| *updates.borrow_mut() += 1
             })
         });
         let written = cx.update(|cx| {

@@ -6603,11 +6603,11 @@ async fn ssh_always_approvals_use_desktop_user_settings(
 }
 
 #[gpui::test]
-async fn managed_resource_snapshots_use_server_settings(
+async fn managed_resource_edits_preserve_server_settings(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
-    use managed_resources::{NpmResourceId, ResourceId, ResourcePermission, StateUpdated};
+    use managed_resources::{NpmResourceId, PermissionEdit, ResourceId, ResourcePermission};
 
     let fs = FakeFs::new(server_cx.executor());
     let (_project, headless) = init_test(&fs, cx, server_cx).await;
@@ -6650,8 +6650,7 @@ async fn managed_resource_snapshots_use_server_settings(
     assert_eq!(persisted["proxy"], "http://remote:1234");
     assert_eq!(
         persisted["experimental"]["permissions"],
-        serde_json::to_value(store.read_with(server_cx, |store, _| store.permissions()))
-            .expect("snapshot")
+        serde_json::json!({"default":"allowed","resources":[{"resource":id,"management":"never"}]})
     );
     server_cx.read(|cx| {
         assert_eq!(
@@ -6666,7 +6665,7 @@ async fn managed_resource_snapshots_use_server_settings(
     let _subscription = server_cx.update(|cx| {
         cx.subscribe(&store, {
             let updates = updates.clone();
-            move |_, _: &StateUpdated, _| *updates.borrow_mut() += 1
+            move |_, _: &PermissionEdit, _| *updates.borrow_mut() += 1
         })
     });
     server_cx.update_global(|settings: &mut SettingsStore, cx| {
