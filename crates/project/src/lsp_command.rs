@@ -6379,6 +6379,39 @@ mod tests {
     use super::*;
     use gpui::AppContext as _;
 
+    #[test]
+    fn test_parse_completion_text_edit_summary() {
+        let mut summary = OutOfRangeCompletionSummary::default();
+        let server = lsp::LanguageServerName("test-server".into());
+        let server_id = LanguageServerId(7);
+        let range_error = |kind| OutOfRangeCompletionEdit {
+            kind,
+            start: PointUtf16::new(1, 2),
+            end: PointUtf16::new(1, 2),
+            range: Unclipped(PointUtf16::new(1, 3))..Unclipped(PointUtf16::new(1, 3)),
+        };
+        assert!(summary.format_message(4, &server, server_id).is_none());
+
+        let first = range_error(CompletionEditRangeKind::Inferred);
+        let sample = first.to_string();
+        summary.record(first);
+        summary.record(range_error(CompletionEditRangeKind::Inferred));
+        assert_eq!(
+            summary.format_message(4, &server, server_id),
+            Some(format!(
+                "skipped 2/4 completions from {server} (server {server_id}) out of expected range: {sample}"
+            ))
+        );
+
+        summary.record(range_error(CompletionEditRangeKind::Insert));
+        assert_eq!(
+            summary.format_message(4, &server, server_id),
+            Some(format!(
+                "skipped 3/4 completions from {server} (server {server_id}) out of expected range, first: {sample}"
+            ))
+        );
+    }
+
     #[gpui::test]
     fn test_parse_completion_text_edit(cx: &mut gpui::TestAppContext) {
         let buffer = cx.new(|cx| Buffer::local("foo\na😀b", cx));
