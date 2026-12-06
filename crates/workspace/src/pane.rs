@@ -1918,14 +1918,14 @@ impl Pane {
             }
         });
         if dirty_project_item_ids.is_empty() {
-            return !(item.buffer_kind(cx) == ItemBufferKind::Singleton && item.is_dirty(cx));
+            return !(item.has_single_file_save_target(cx) && item.is_dirty(cx));
         }
 
         for open_item in workspace.items(cx) {
             if open_item.item_id() == item.item_id() {
                 continue;
             }
-            if open_item.buffer_kind(cx) != ItemBufferKind::Singleton {
+            if !open_item.has_single_file_save_target(cx) {
                 continue;
             }
             let other_project_item_ids = open_item.project_item_model_ids(cx);
@@ -2307,7 +2307,7 @@ impl Pane {
             mut is_dirty,
             mut can_save,
             can_save_as,
-            is_singleton,
+            has_single_file_save_target,
             has_deleted_file,
         ) = cx.update(|_window, cx| {
             (
@@ -2315,7 +2315,7 @@ impl Pane {
                 item.is_dirty(cx),
                 item.can_save(cx),
                 item.can_save_as(cx),
-                item.buffer_kind(cx) == ItemBufferKind::Singleton,
+                item.has_single_file_save_target(cx),
                 item.has_deleted_file(cx),
             )
         })?;
@@ -2342,7 +2342,7 @@ impl Pane {
         let force_format = save_intent == SaveIntent::FormatAndSave;
 
         if has_conflict && can_save {
-            if has_deleted_file && is_singleton {
+            if has_deleted_file && has_single_file_save_target {
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
                     window.prompt(
@@ -2465,7 +2465,7 @@ impl Pane {
                                     }
                                 })
                                 .log_err();
-                                if can_save && is_singleton {
+                                if can_save && has_single_file_save_target {
                                     pane.update_in(cx, |_, window, cx| {
                                         item.reload(project.clone(), window, cx)
                                     })?
@@ -2497,7 +2497,7 @@ impl Pane {
                     )
                 })?
                 .await?;
-            } else if can_save_as && is_singleton {
+            } else if can_save_as && has_single_file_save_target {
                 let suggested_name =
                     cx.update(|_window, cx| item.suggested_filename(cx).to_string())?;
                 let new_path = pane.update_in(cx, |pane, window, cx| {
