@@ -1567,6 +1567,52 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn invalid_startup_policy_blocks_management_and_cached_commands(cx: &mut TestAppContext) {
+        let mut settings =
+            cx.update(|cx| settings::SettingsStore::new(cx, &settings::default_settings()));
+        cx.update(|cx| {
+            let invalid = r#"{"experimental":{"permissions":{"resources":[{"resource":"npm","commands":[{"command":"unknown","permission":"denied"}]}]}}}"#;
+            assert!(settings.set_user_settings(invalid, cx).result().is_err());
+        });
+        let store = cx.new(|_| {
+            ManagedResourceStore::new(
+                ResourcePermissions::from_settings(settings.merged_settings()),
+                |_, _| panic!("unavailable policy must never prompt"),
+            )
+        });
+        let missing = Rc::new(TestContext::default());
+        assert!(matches!(
+            execute::<0>(&store, "missing", &missing, TestCommand::Unexpected, cx).await,
+            Err(ResourceAccessError::Denied)
+        ));
+        assert_eq!(missing.obtain_count.get(), 0);
+        let installed = Rc::new(TestContext {
+            available_value: Some(7),
+            ..Default::default()
+        });
+        assert!(matches!(
+            execute::<0>(&store, "installed", &installed, TestCommand::Unexpected, cx).await,
+            Err(ResourceAccessError::CommandDenied(_))
+        ));
+
+        store.update(cx, |store, cx| {
+            settings
+                .set_user_settings("{}", cx)
+                .expect("repaired settings");
+            store.replace_state(
+                ResourcePermissions::from_settings(settings.merged_settings()),
+                cx,
+            );
+        });
+        assert_eq!(
+            execute::<0>(&store, "installed", &installed, TestCommand::Read, cx)
+                .await
+                .unwrap(),
+            Ok(7)
+        );
+    }
+
+    #[gpui::test]
     async fn settings_defaults_and_action_overrides(cx: &mut TestAppContext) {
         let context = Rc::new(TestContext::default());
         for (settings, allowed, acquired) in [
