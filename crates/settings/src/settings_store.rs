@@ -518,6 +518,9 @@ impl SettingsStore {
 
     /// Whether editing resource rules in the base user file can affect this settings store.
     pub fn can_persist_user_resource_rule(&self, cx: &App) -> bool {
+        if self.resource_policy_unavailable() {
+            return false;
+        }
         let has_rules = |settings: &SettingsContent| {
             settings
                 .experimental
@@ -2221,11 +2224,13 @@ mod tests {
             assert_eq!(permissions.management, Some(ResourceManagement::Never));
             assert_eq!(permissions.resources, Some(Vec::new()));
             assert!(store.raw_user_settings().is_none());
+            assert!(!store.can_persist_user_resource_rule(cx));
 
             store
                 .set_user_settings("", cx)
                 .expect("removed invalid policy");
             assert!(!store.resource_policy_unavailable());
+            assert!(store.can_persist_user_resource_rule(cx));
             let permissions = store
                 .merged_settings()
                 .experimental
