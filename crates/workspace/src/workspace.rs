@@ -4010,13 +4010,10 @@ impl Workspace {
             };
 
             for (pane, item) in dirty_items {
-                let (singleton, project_entry_ids) = cx.update(|_, cx| {
-                    (
-                        item.buffer_kind(cx) == ItemBufferKind::Singleton,
-                        item.project_entry_ids(cx),
-                    )
+                let has_save_target = cx.update(|_, cx| {
+                    item.has_single_file_save_target(cx) || !item.project_entry_ids(cx).is_empty()
                 })?;
-                if (singleton || !project_entry_ids.is_empty())
+                if has_save_target
                     && !Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await?
                 {
                     return Ok(false);

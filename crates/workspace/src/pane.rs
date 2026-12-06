@@ -2280,10 +2280,7 @@ impl Pane {
 
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
         if save_intent == SaveIntent::Skip {
-            let is_saveable_singleton = cx.update(|_window, cx| {
-                item.can_save(cx) && item.buffer_kind(cx) == ItemBufferKind::Singleton
-            })?;
-            if is_saveable_singleton {
+            if cx.update(|_, cx| item.can_save(cx) && item.has_single_file_save_target(cx))? {
                 pane.update_in(cx, |_, window, cx| item.reload(project, window, cx))?
                     .await
                     .log_err();

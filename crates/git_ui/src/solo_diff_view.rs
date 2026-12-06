@@ -1326,16 +1326,18 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    async fn test_file_editor_and_diff_share_the_worktree_save_target(cx: &mut TestAppContext) {
-        use util::path;
-        use workspace::SaveIntent;
-
+    async fn setup_staged_view(
+        cx: &mut TestAppContext,
+    ) -> (
+        Arc<project::FakeFs>,
+        Entity<Workspace>,
+        Entity<SoloDiffView>,
+        &mut gpui::VisualTestContext,
+    ) {
         let (fs, workspace, entry, cx) = setup_partial_file(cx).await;
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         let repository =
             project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
-        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
         let view = cx
             .update(|window, cx| {
                 SoloDiffView::open_or_focus(
@@ -1349,6 +1351,72 @@ mod tests {
             })
             .await
             .unwrap();
+        (fs, workspace, view, cx)
+    }
+
+    #[gpui::test]
+    async fn test_workspace_close_checks_deleted_diff_save_target(cx: &mut TestAppContext) {
+        use fs::Fs as _;
+        use std::path::Path;
+        use util::path;
+        use workspace::CloseIntent;
+
+        let (fs, workspace, view, cx) = setup_staged_view(cx).await;
+        let buffer = view.read_with(cx, |view, _| view.loaded_diff_buffer.main_buffer.clone());
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "modified ")], None, cx)
+        });
+        let path = Path::new(path!("/project/partial.rs"));
+        fs.remove_file(path, Default::default()).await.unwrap();
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, cx| view.has_deleted_file(cx)));
+        assert!(view.read_with(cx, |view, cx| view.is_dirty(cx)));
+
+        for (answer, should_close) in [("Cancel", false), ("Save", true)] {
+            let close = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.prepare_to_close(CloseIntent::CloseWindow, window, cx)
+            });
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+            assert_eq!(close.await.unwrap(), should_close);
+        }
+        assert_eq!(
+            fs.read_file_sync(path).unwrap(),
+            b"modified worktree one\nworktree two\nworktree three\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_skipping_save_reloads_staged_diff_worktree(cx: &mut TestAppContext) {
+        use workspace::SaveIntent;
+
+        let (_, workspace, view, cx) = setup_staged_view(cx).await;
+        let buffer = view.read_with(cx, |view, _| view.loaded_diff_buffer.main_buffer.clone());
+        let original = buffer.read_with(cx, |buffer, _| buffer.text());
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..0, "modified ")], None, cx)
+        });
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(view.entity_id(), SaveIntent::Skip, window, cx)
+        })
+        .await
+        .unwrap();
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), original);
+            assert!(!buffer.is_dirty());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_file_editor_and_diff_share_the_worktree_save_target(cx: &mut TestAppContext) {
+        use util::path;
+        use workspace::SaveIntent;
+
+        let (fs, workspace, view, cx) = setup_staged_view(cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
         let path = project.read_with(cx, |project, cx| {
             project
                 .find_project_path(path!("/project/partial.rs"), cx)
