@@ -5,7 +5,7 @@ description: 跟进 Zed 上游（QMR Zed）。逐项核对上游有哪些改进�
 
 # 跟进 Zed 上游（QMR Zed）
 
-先读 `AGENTS.md` 和 `.rules`。`upstream`（zed-industries/zed）只用于 fetch。获授权推送或开 PR 时只用 `origin`（Sanstoolow0513/qmr-zed），PR 目标为 `dev`。
+先读 `AGENTS.md` 和 `.rules`。`upstream`（zed-industries/zed）只用于 fetch。获授权推送或开 PR 时只用 `origin`（trash-maker-2027/Qmr-Zed），PR 目标为 `dev`。
 
 ## 1. 固定核对范围
 

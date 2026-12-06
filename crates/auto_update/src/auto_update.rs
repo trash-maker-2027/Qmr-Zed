@@ -978,14 +978,14 @@ fn remote_server_archive_extension(os: &str) -> &'static str {
 
 fn remote_server_release_asset(mut version: Version, os: &str, arch: &str) -> Result<ReleaseAsset> {
     anyhow::ensure!(
-        matches!(os, "linux" | "macos" | "windows") && matches!(arch, "x86_64" | "aarch64"),
+        matches!(os, "linux" | "windows") && arch == "x86_64",
         "QMR Zed remote servers are not available for {os}-{arch}"
     );
     version.build = semver::BuildMetadata::EMPTY;
     let extension = remote_server_archive_extension(os);
     Ok(ReleaseAsset {
         url: format!(
-            "https://github.com/Sanstoolow0513/qmr-zed/releases/download/v{version}/zed-remote-server-{os}-{arch}.{extension}"
+            "https://github.com/trash-maker-2027/Qmr-Zed/releases/download/v{version}/zed-remote-server-{os}-{arch}.{extension}"
         ),
         version: version.to_string(),
     })
@@ -1408,27 +1408,31 @@ mod tests {
 
     #[test]
     fn test_remote_server_release_assets() {
-        for os in ["linux", "macos", "windows"] {
-            for arch in ["x86_64", "aarch64"] {
-                for version in ["2026.10.13", "2026.10.13-qmr.2"] {
-                    let release = remote_server_release_asset(
-                        format!("{version}+stable.123.abcdef").parse().unwrap(),
-                        os,
-                        arch,
+        for (os, extension) in [("linux", "gz"), ("windows", "zip")] {
+            for version in ["2026.10.13", "2026.10.13-qmr.2"] {
+                let release = remote_server_release_asset(
+                    format!("{version}+stable.123.abcdef").parse().unwrap(),
+                    os,
+                    "x86_64",
+                )
+                .unwrap();
+                assert_eq!(release.version, version);
+                assert_eq!(
+                    release.url,
+                    format!(
+                        "https://github.com/trash-maker-2027/Qmr-Zed/releases/download/v{version}/zed-remote-server-{os}-x86_64.{extension}"
                     )
-                    .unwrap();
-                    let extension = if os == "windows" { "zip" } else { "gz" };
-                    assert_eq!(release.version, version);
-                    assert_eq!(
-                        release.url,
-                        format!(
-                            "https://github.com/Sanstoolow0513/qmr-zed/releases/download/v{version}/zed-remote-server-{os}-{arch}.{extension}"
-                        )
-                    );
-                }
+                );
             }
         }
-        for (os, arch) in [("freebsd", "x86_64"), ("linux", "armv7")] {
+        for (os, arch) in [
+            ("linux", "aarch64"),
+            ("windows", "aarch64"),
+            ("macos", "x86_64"),
+            ("macos", "aarch64"),
+            ("freebsd", "x86_64"),
+            ("linux", "armv7"),
+        ] {
             assert!(remote_server_release_asset(Version::new(2026, 10, 13), os, arch).is_err());
         }
     }
@@ -1454,7 +1458,7 @@ mod tests {
         assert_eq!(
             url.as_deref(),
             Some(
-                "https://github.com/Sanstoolow0513/qmr-zed/releases/download/v2026.10.13-qmr.2/zed-remote-server-linux-x86_64.gz"
+                "https://github.com/trash-maker-2027/Qmr-Zed/releases/download/v2026.10.13-qmr.2/zed-remote-server-linux-x86_64.gz"
             )
         );
     }
@@ -1522,7 +1526,7 @@ mod tests {
                 .unwrap_err();
             if status == 404 {
                 assert!(error.to_string().contains("404"));
-                assert!(error.to_string().contains("Sanstoolow0513/qmr-zed"));
+                assert!(error.to_string().contains("trash-maker-2027/Qmr-Zed"));
             } else {
                 assert!(
                     error

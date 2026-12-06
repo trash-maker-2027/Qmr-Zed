@@ -23,11 +23,11 @@ env:
   CARGO_INCREMENTAL: '0'
   ZED_RELEASE_CHANNEL: stable
   RELEASE_CHANNEL: stable
-  ZED_UPDATE_EXPLANATION: QMR Zed is an independent fork. Download updates from https://github.com/Sanstoolow0513/qmr-zed/releases.
+  ZED_UPDATE_EXPLANATION: QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases.
 
 jobs:
   prepare:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
@@ -47,7 +47,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 script/qmr-release.py check-tag --tag "$RELEASE_TAG"
-          if gh release view "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed >/dev/null 2>&1; then
             echo 'Refusing to replace an existing release.' >&2
             exit 1
           fi
@@ -66,7 +66,7 @@ jobs:
         run: python3 script/test-qmr-release.py
 
   bundle:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: prepare
     strategy:
       fail-fast: false
@@ -77,31 +77,11 @@ jobs:
             arch: x86_64
             target: x86_64-pc-windows-msvc
             client: QMRZed-x86_64.exe
-          - runner: windows-11-arm
-            os: windows
-            arch: aarch64
-            target: aarch64-pc-windows-msvc
-            client: QMRZed-aarch64.exe
-          - runner: macos-15-intel
-            os: macos
-            arch: x86_64
-            target: x86_64-apple-darwin
-            client: Zed-x86_64.dmg
-          - runner: macos-15
-            os: macos
-            arch: aarch64
-            target: aarch64-apple-darwin
-            client: Zed-aarch64.dmg
           - runner: ubuntu-24.04
             os: linux
             arch: x86_64
             target: x86_64-unknown-linux-musl
             client: zed-linux-x86_64.tar.gz
-          - runner: ubuntu-24.04-arm
-            os: linux
-            arch: aarch64
-            target: aarch64-unknown-linux-musl
-            client: zed-linux-aarch64.tar.gz
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     env:
@@ -160,9 +140,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./script/bundle-windows.ps1 -Architecture $env:ARCHITECTURE
-      - name: Build macOS disk image and remote server
-        if: runner.os == 'macOS'
-        run: ./script/bundle-mac "$TARGET"
       - name: Build Linux archive and remote server
         if: runner.os == 'Linux'
         run: ./script/bundle-linux --skip-sentry
@@ -182,7 +159,6 @@ jobs:
           python script/qmr-release.py package-server --target "$TARGET" --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT"
           case "$CLIENT_OS" in
             windows) client="target/$CLIENT_ASSET" ;;
-            macos) client="target/$TARGET/release/$CLIENT_ASSET" ;;
             linux) client="target/release/$CLIENT_ASSET" ;;
           esac
           test -f "$client"
@@ -194,20 +170,12 @@ jobs:
           if-no-files-found: error
 
   bwrap:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      ARCHITECTURE: ${{ matrix.arch }}
+      ARCHITECTURE: x86_64
     steps:
       - uses: cachix/install-nix-action@02a151ada4993995686f9ed4f1be7cfbb229e56f
         with:
@@ -221,12 +189,12 @@ jobs:
           gzip -f --stdout --best "bwrap-linux-$ARCHITECTURE" > "target/qmr-release/bwrap-linux-$ARCHITECTURE.gz"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: qmr-bwrap-${{ matrix.arch }}
+          name: qmr-bwrap-${{ env.ARCHITECTURE }}
           path: target/qmr-release/*
           if-no-files-found: error
 
   publish:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: [prepare, bundle, bwrap]
     runs-on: ubuntu-24.04
     permissions:
@@ -266,13 +234,13 @@ jobs:
           }
           verify_remote_tag
           gh release create "$RELEASE_TAG" target/qmr-release/* \
-            --repo Sanstoolow0513/qmr-zed --verify-tag --draft \
+            --repo trash-maker-2027/Qmr-Zed --verify-tag --draft \
             --title "QMR Zed $RELEASE_TAG" --notes-file "$RELEASE_NOTES_FILE"
           verify_remote_tag
-          gh release edit "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed --draft=false
+          gh release edit "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed --draft=false
 
   sync-dev:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: [prepare, publish]
     runs-on: ubuntu-24.04
     permissions:
