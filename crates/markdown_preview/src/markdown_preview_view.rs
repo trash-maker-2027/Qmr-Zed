@@ -4292,12 +4292,11 @@ mod tests {
         let preview_status = preview_theme.status();
 
         visual_cx.simulate_mouse_move(code_block_center, None, Modifiers::default());
-        visual_cx.simulate_event(gpui::ScrollEvent {
+        visual_cx.simulate_event(gpui::ScrollWheelEvent {
             position: code_block_center,
             delta: gpui::ScrollDelta::Pixels(point(px(-100.), px(0.))),
             modifiers: Modifiers::default(),
             touch_phase: gpui::TouchPhase::Moved,
-            source: gpui::ScrollSource::Pointer,
         });
         let thumb_bounds = visual_cx.update(|window, _| {
             let scale_factor = window.scale_factor();
@@ -4425,12 +4424,11 @@ mod tests {
 
         let md_table_center = md_table_bounds.center();
         visual_cx.simulate_mouse_move(md_table_center, None, Modifiers::default());
-        visual_cx.simulate_event(gpui::ScrollEvent {
+        visual_cx.simulate_event(gpui::ScrollWheelEvent {
             position: md_table_center,
             delta: gpui::ScrollDelta::Pixels(point(px(-100.), px(0.))),
             modifiers: Modifiers::default(),
             touch_phase: gpui::TouchPhase::Moved,
-            source: gpui::ScrollSource::Pointer,
         });
         let table_thumb_bounds = visual_cx.update(|window, _| {
             let scale_factor = window.scale_factor();
