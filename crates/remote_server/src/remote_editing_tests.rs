@@ -53,8 +53,8 @@ use remote::{MOCK_STDIO_FRAME_HEX, command::RemoteCommand};
 use rpc::{ErrorCode, ErrorExt as _, proto};
 use serde_json::json;
 use settings::{
-    LocalSettingsKind, LocalSettingsPath, Settings, SettingsLocation, SettingsStore, SplicingVec,
-    WorktreeId, initial_server_settings_content,
+    LocalSettingsKind, LocalSettingsPath, Settings, SettingsLocation, SettingsStore, WorktreeId,
+    initial_server_settings_content,
 };
 use smol::stream::StreamExt;
 use std::{
@@ -955,14 +955,11 @@ async fn test_remote_project_search_reports_open_excluded_file_once(
     .await;
 
     let (project, _headless) = init_test(&fs, cx, server_cx).await;
-    server_cx.update(|cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.project.worktree.file_scan_exclusions =
-                    Some(SplicingVec::from(vec!["**/mmm.rs".to_string()]));
-            });
-        });
-    });
+    server_cx
+        .update_global(|store: &mut SettingsStore, cx| {
+            store.set_server_settings(r#"{"file_scan_exclusions":["**/mmm.rs"]}"#, cx)
+        })
+        .expect("configure file exclusions on the host");
 
     let (worktree, _) = project
         .update(cx, |project, cx| {
