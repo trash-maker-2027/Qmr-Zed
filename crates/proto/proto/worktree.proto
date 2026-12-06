@@ -199,6 +199,7 @@ enum LocalSettingsKind {
 message UpdateUserSettings {
   uint64 project_id = 1;
   string contents = 2;
+  // Overrides all resource allowances on the host until the desktop settings are repaired.
   bool resource_policy_unavailable = 3;
 }
 

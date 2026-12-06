@@ -604,7 +604,10 @@ message FlushBufferedMessages {}
 
 message FlushBufferedMessagesResponse {}
 
-message RemoteStarted {}
+message RemoteStarted {
+  // The host suspends managed operations until it receives the desktop's policy status.
+  bool supports_resource_policy_status = 1;
+}
 
 message SpawnKernel {
   string kernel_name = 1;

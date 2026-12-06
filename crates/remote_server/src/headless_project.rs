@@ -344,7 +344,7 @@ impl HeadlessProject {
 
         BufferStore::init(&session);
         WorktreeStore::init(&session);
-        SettingsObserver::init(&session);
+        SettingsObserver::init_headless(&session);
         LspStore::init(&session);
         ToolchainStore::init(&session);
         GitStore::init(&session);

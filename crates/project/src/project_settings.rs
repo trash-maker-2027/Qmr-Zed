@@ -642,6 +642,10 @@ pub struct SettingsObserver {
 impl SettingsObserver {
     pub fn init(client: &AnyProtoClient) {
         client.add_entity_message_handler(Self::handle_update_worktree_settings);
+    }
+
+    pub fn init_headless(client: &AnyProtoClient) {
+        Self::init(client);
         client.add_entity_message_handler(Self::handle_update_user_settings);
     }
 

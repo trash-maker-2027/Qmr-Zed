@@ -13516,6 +13516,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "settings",
  "settings_content",
  "smol",
  "telemetry",

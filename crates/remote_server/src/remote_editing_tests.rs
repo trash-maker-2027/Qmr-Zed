@@ -1097,6 +1097,14 @@ async fn cold_desktop_policy_blocks_remote_resources_until_repaired(
             .unwrap();
     });
     cx.run_until_parked();
+    server_cx.read(|cx| {
+        let settings = cx.global::<SettingsStore>();
+        assert!(
+            settings.raw_user_settings().is_some(),
+            "received initial desktop snapshot"
+        );
+        assert!(settings.resource_policy_unavailable());
+    });
     let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
     assert_eq!(policy.default, Some(ResourcePermission::Denied));
     assert_eq!(policy.management, Some(ResourceManagement::Never));
