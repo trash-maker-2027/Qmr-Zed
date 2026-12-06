@@ -20,21 +20,12 @@ REPOSITORY = "Sanstoolow0513/qmr-zed"
 RELEASE_VERSION_PATTERN = re.compile(r"([1-9][0-9]{3})\.([1-9][0-9]?)\.([1-9][0-9]?)")
 CLIENT_ASSETS = (
     "QMRZed-x86_64.exe",
-    "QMRZed-aarch64.exe",
-    "Zed-x86_64.dmg",
-    "Zed-aarch64.dmg",
     "zed-linux-x86_64.tar.gz",
-    "zed-linux-aarch64.tar.gz",
     "bwrap-linux-x86_64.gz",
-    "bwrap-linux-aarch64.gz",
 )
 TARGETS = {
     "x86_64-unknown-linux-musl": ("linux", "x86_64", "gz"),
-    "aarch64-unknown-linux-musl": ("linux", "aarch64", "gz"),
-    "x86_64-apple-darwin": ("macos", "x86_64", "gz"),
-    "aarch64-apple-darwin": ("macos", "aarch64", "gz"),
     "x86_64-pc-windows-msvc": ("windows", "x86_64", "zip"),
-    "aarch64-pc-windows-msvc": ("windows", "aarch64", "zip"),
 }
 
 
@@ -193,10 +184,12 @@ def validate_assets(directory, version, commit):
         elif name.endswith(".gz"):
             with gzip.open(path, "rb") as archive:
                 require(bool(archive.read(1)), f"Empty binary: {name}")
-        elif name.endswith(".dmg"):
-            require(path.stat().st_size >= 512, f"{name}: DMG is too small")
         expected_files.append(path)
-    (directory / "SHA256SUMS.txt").write_text(
+    checksums_path = directory / "SHA256SUMS.txt"
+    unexpected_files = set(directory.iterdir()).difference(expected_files, [checksums_path])
+    require(not unexpected_files,
+            f"Unexpected release assets: {', '.join(sorted(path.name for path in unexpected_files))}")
+    checksums_path.write_text(
         "".join(f"{sha256(path)}  {path.name}\n" for path in sorted(expected_files)),
         encoding="ascii",
     )

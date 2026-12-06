@@ -25,13 +25,15 @@ original [font license](assets/fonts/maple-mono-nf-cn/LICENSE.txt) is included.
 
 ### QMR Zed releases
 
-Release assets use these names and package types:
+QMR Zed publishes x86_64 builds for Linux and Windows.
 
-- Windows: `QMRZed-x86_64.exe` and `QMRZed-aarch64.exe` (Inno Setup installers)
-- macOS: `Zed-x86_64.dmg` and `Zed-aarch64.dmg`
-- Linux: `zed-linux-x86_64.tar.gz` and `zed-linux-aarch64.tar.gz`
-- Linux sandbox: `bwrap-linux-x86_64.gz` and `bwrap-linux-aarch64.gz`
-- Remote servers for Linux, macOS, and Windows on x86_64 and aarch64
+| Platform | Editor package | Remote server |
+| --- | --- | --- |
+| Linux x86_64 | `zed-linux-x86_64.tar.gz` | `zed-remote-server-linux-x86_64.gz` |
+| Windows x86_64 | `QMRZed-x86_64.exe` (Inno Setup) | `zed-remote-server-windows-x86_64.zip` |
+
+Each release also includes the Linux sandbox binary (`bwrap-linux-x86_64.gz`),
+a JSON metadata file for each remote server, and `SHA256SUMS.txt`.
 
 The Windows editor is installed as `QMRZed.exe`, with the `qmrzed` command in
 its `bin` directory. The installed application uses its own install location, file
@@ -40,30 +42,28 @@ separate from official Zed. Automatic updates to official Zed builds are
 disabled. Download updates from this fork's
 [releases](https://github.com/Sanstoolow0513/qmr-zed/releases).
 
-These packages are unsigned: the fork does not have Apple or Azure signing
-certificates. Windows SmartScreen and macOS Gatekeeper show a warning. The
-Windows installer enables "Open with QMR Zed" for files, folders, folder
+Windows SmartScreen may display a warning for the unsigned installer. The
+installer enables "Open with QMR Zed" for files, folders, folder
 backgrounds, and drives by default. On Windows 11, these entries are available
 under **Show more options** even when the unsigned Explorer package cannot
 register. File and folder context menus can be disabled separately during setup.
 
-Build one platform locally with the upstream bundlers. Set
-`ZED_RELEASE_CHANNEL` to `stable`, `preview`, `nightly`, or `dev` first; when
-it is unset, the scripts use `crates/zed/RELEASE_CHANNEL`.
+To build a release package locally, run the bundler on an x86_64 host for that
+platform. Set `ZED_RELEASE_CHANNEL` to `stable`, `preview`, `nightly`, or
+`dev`. By default, the scripts use `crates/zed/RELEASE_CHANNEL`.
 
 ```powershell
 $env:ZED_RELEASE_CHANNEL = 'stable'
-pwsh -File script/bundle-windows.ps1
+pwsh -File script/bundle-windows.ps1 -Architecture x86_64
 ```
 
 ```bash
 export ZED_RELEASE_CHANNEL=stable
-./script/bundle-mac
 ./script/bundle-linux --skip-sentry
 ```
 
 Windows needs PowerShell 7, the MSVC Rust toolchain, Visual Studio C++ and
-CMake, the Windows SDK, and Inno Setup 6. macOS needs Xcode. Linux needs the
+CMake, the Windows SDK, and Inno Setup 6. Linux needs the
 packages installed by `script/linux`, including LLD 12 or newer.
 
 SSH, WSL, and dev-container connections download matching remote servers from
@@ -71,10 +71,10 @@ this fork's GitHub Release. QMR Zed uses `YYYY.M.D` release versions (for exampl
 `2026.10.15`) for compatibility with the Windows installer. The version in
 `crates/zed/Cargo.toml` must match the `zed` package in `Cargo.lock`. Release
 tags add `v` to this version. The **QMR Zed release**
-workflow builds every client package and remote server from the same commit,
-then the static `bwrap` binaries. It publishes only after all of those assets
-pass validation. Linux servers are static musl binaries. A release version and
-its tag must never be reused for different source code.
+workflow builds both editor packages and their remote servers from the same
+commit. A separate Linux job builds static `bwrap`. The workflow validates all
+assets before publishing. Linux servers are static musl binaries. A release
+version and its tag must never be reused for different source code.
 
 The workflow also supports a manual run against an existing tag and checks the
 remote tag against the built commit before publishing. It requires no upstream
@@ -83,6 +83,8 @@ Release before its first remote connection can download the server. The client
 reports an error when the matching fork Release is missing.
 
 ### QMR Zed 发版流程
+
+正式版只提供 Linux x86_64 和 Windows x86_64 的客户端和远程服务器。
 
 1. 日常开发从最新的 `origin/dev` 开 `feat/*`、`fix/*` 或 `chore/*` 分支，完成后通过 PR 合回 `dev`。
 2. 准备发版时，从选定的 `dev` 提交开临时分支 `release/YYYY.M.D`。更新应用版本和锁文件，由准备发版 PR 的助手对照上一版标签撰写 `release-notes/vYYYY.M.D.md`。使用 `## New Feats` 和 `## Bug Fix`，每条用一句中文说明用户能看到的变化，省略没有内容的栏目。运行 `python script/qmr-release.py check-version` 和 `python script/qmr-release.py check-notes`。[公告示例](release-notes/v2026.12.2.md)
