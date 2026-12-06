@@ -1834,7 +1834,9 @@ impl Workspace {
                     let answer = this.request_resource_approval(
                         request.request.clone(),
                         host,
-                        this.app_state.managed_resources.downgrade(),
+                        request
+                            .can_persist_in_user_settings
+                            .then(|| this.app_state.managed_resources.downgrade()),
                         cx,
                     );
                     let response = request.response.clone();
@@ -13132,7 +13134,7 @@ mod tests {
                     (name == "tailwind").then(|| {
                         "developer@very-long-build-host.production.example.com:2222".into()
                     }),
-                    store.downgrade(),
+                    Some(store.downgrade()),
                     cx,
                 )
             })

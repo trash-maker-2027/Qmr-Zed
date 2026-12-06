@@ -10,7 +10,7 @@ use gpui::{
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use parking_lot::Mutex;
 use project::project_settings::ProjectSettings;
-use settings::Settings;
+use settings::{Settings, SettingsStore};
 use theme_settings::ThemeSettings;
 
 use std::ops::Deref;
@@ -74,9 +74,18 @@ struct PendingResourceApproval {
     id: usize,
     request: managed_resources::ResourcePermissionRequest,
     host: Option<SharedString>,
-    store: WeakEntity<managed_resources::ManagedResourceStore>,
+    store: Option<WeakEntity<managed_resources::ManagedResourceStore>>,
     sender: futures::channel::oneshot::Sender<managed_resources::ResourcePermission>,
     _cancellation: Task<()>,
+}
+
+impl PendingResourceApproval {
+    fn can_remember(&self, cx: &App) -> bool {
+        self.store.is_some()
+            && cx
+                .global::<SettingsStore>()
+                .can_persist_user_resource_rule(cx)
+    }
 }
 
 pub(crate) struct ResourceApprovalNotification {
@@ -102,7 +111,7 @@ impl ResourceApprovalNotification {
         &mut self,
         request: managed_resources::ResourcePermissionRequest,
         host: Option<SharedString>,
-        store: WeakEntity<managed_resources::ManagedResourceStore>,
+        store: Option<WeakEntity<managed_resources::ManagedResourceStore>>,
         sender: futures::channel::oneshot::Sender<managed_resources::ResourcePermission>,
         cx: &mut Context<Self>,
     ) {
@@ -186,11 +195,11 @@ impl ResourceApprovalNotification {
         remember: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .pending
-            .get(self.selected)
-            .is_some_and(|entry| entry.id == id)
-        {
+        let Some(entry) = self.pending.get(self.selected) else {
+            return;
+        };
+        if entry.id != id || (remember && !entry.can_remember(cx)) {
+            cx.notify();
             return;
         }
         if let Some(entry) = self.remove_request(self.selected) {
@@ -198,10 +207,14 @@ impl ResourceApprovalNotification {
                 let permission = if remember
                     && entry
                         .store
-                        .update(cx, |store, cx| {
-                            store.remember_permission(&entry.request, permission, cx)
+                        .as_ref()
+                        .and_then(|store| {
+                            store
+                                .update(cx, |store, cx| {
+                                    store.remember_permission(&entry.request, permission, cx)
+                                })
+                                .log_err()
                         })
-                        .log_err()
                         .is_none()
                 {
                     managed_resources::ResourcePermission::Denied
@@ -261,7 +274,7 @@ pub(crate) fn request_resource_approval(
         return Task::ready(ResourcePermission::Denied);
     };
     workspace.update(cx, |workspace, cx| {
-        workspace.request_resource_approval(request, None, store, cx)
+        workspace.request_resource_approval(request, None, Some(store), cx)
     })
 }
 
@@ -270,7 +283,7 @@ impl Workspace {
         &mut self,
         request: managed_resources::ResourcePermissionRequest,
         host: Option<SharedString>,
-        store: WeakEntity<managed_resources::ManagedResourceStore>,
+        store: Option<WeakEntity<managed_resources::ManagedResourceStore>>,
         cx: &mut Context<Self>,
     ) -> Task<managed_resources::ResourcePermission> {
         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -279,12 +292,16 @@ impl Workspace {
             .iter()
             .find_map(|(_, view)| view.clone().downcast::<ResourceApprovalNotification>().ok());
         let notification = existing.unwrap_or_else(|| {
-            let notification = cx.new(|cx| ResourceApprovalNotification {
-                pending: Default::default(),
-                next_id: 0,
-                selected: 0,
-                expanded: false,
-                focus_handle: cx.focus_handle(),
+            let notification = cx.new(|cx| {
+                cx.observe_global::<SettingsStore>(|_, cx| cx.notify())
+                    .detach();
+                ResourceApprovalNotification {
+                    pending: Default::default(),
+                    next_id: 0,
+                    selected: 0,
+                    expanded: false,
+                    focus_handle: cx.focus_handle(),
+                }
             });
             self.show_notification(
                 NotificationId::unique::<ResourceApprovalNotification>(),
@@ -337,6 +354,7 @@ impl Render for ResourceApprovalNotification {
             })
             .collect();
         let show_details = self.expanded;
+        let can_remember = entry.can_remember(cx);
         let controls = h_flex().gap_2().flex_wrap().children(
             [
                 ("Allow", ResourcePermission::Allowed),
@@ -390,7 +408,7 @@ impl Render for ResourceApprovalNotification {
                             this.respond(id, permission, remember, cx)
                         }))
                     };
-                div().debug_selector(move || label.to_owned()).child(
+                let controls = if can_remember {
                     SplitButton::new(
                         button(false),
                         div()
@@ -398,8 +416,12 @@ impl Render for ResourceApprovalNotification {
                             .child(button(true))
                             .into_any_element(),
                     )
-                    .style(SplitButtonStyle::Outlined),
-                )
+                    .style(SplitButtonStyle::Outlined)
+                    .into_any_element()
+                } else {
+                    button(false).into_any_element()
+                };
+                div().debug_selector(move || label.to_owned()).child(controls)
             }),
         );
         v_flex()

@@ -507,6 +507,39 @@ impl SettingsStore {
         self.user_settings.as_ref()
     }
 
+    /// Whether editing resource rules in the base user file can affect this settings store.
+    pub fn can_persist_user_resource_rule(&self, cx: &App) -> bool {
+        let has_rules = |settings: &SettingsContent| {
+            settings
+                .experimental
+                .permissions
+                .as_ref()
+                .is_some_and(|p| p.resources.is_some())
+        };
+        if self.server_settings.as_deref().is_some_and(has_rules) {
+            return false;
+        }
+        if let Some(user) = self.user_settings.as_ref() {
+            if user.for_profile(cx).is_some_and(|profile| {
+                profile.base == ProfileBase::Default || has_rules(&profile.settings)
+            }) || user.for_os().is_some_and(has_rules)
+                || user.for_release_channel().is_some_and(has_rules)
+            {
+                return false;
+            }
+            if has_rules(&user.content) {
+                return true;
+            }
+        }
+        // Introducing an array here would replace all resource rules inherited from lower layers.
+        self.merged_settings
+            .experimental
+            .permissions
+            .as_ref()
+            .and_then(|permissions| permissions.resources.as_ref())
+            .is_none_or(Vec::is_empty)
+    }
+
     /// Get the default settings content as a raw JSON value.
     pub fn raw_default_settings(&self) -> &SettingsContent {
         &self.default_settings
@@ -2000,6 +2033,54 @@ mod tests {
             store.get::<AutoUpdateSetting>(None),
             &AutoUpdateSetting { auto_update: false }
         );
+    }
+
+    #[gpui::test]
+    fn remembered_resource_rules_require_an_effective_user_layer(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        cx.set_global(ActiveSettingsProfileName("work".into()));
+        let override_rules = serde_json::json!({"experimental":{"permissions":{"resources":[]}}});
+        for (content, expected) in [
+            (serde_json::json!({}), true),
+            (
+                serde_json::json!({"profiles":{"work":{"settings":{"experimental":{"permissions":{"management":"ask"}}}}}}),
+                true,
+            ),
+            (
+                serde_json::json!({"profiles":{"work":{"settings":override_rules}}}),
+                false,
+            ),
+            (
+                serde_json::json!({"profiles":{"work":{"base":"default"}}}),
+                false,
+            ),
+            (
+                serde_json::json!({(std::env::consts::OS):override_rules}),
+                false,
+            ),
+            (
+                serde_json::json!({(release_channel::RELEASE_CHANNEL.dev_name()):override_rules}),
+                false,
+            ),
+        ] {
+            store
+                .set_user_settings(&content.to_string(), cx)
+                .expect("user settings");
+            assert_eq!(
+                store.can_persist_user_resource_rule(cx),
+                expected,
+                "{content}"
+            );
+        }
+        store
+            .set_user_settings("{}", cx)
+            .expect("base user settings");
+        store.set_global_settings(r#"{"experimental":{"permissions":{"resources":[{"resource":"npm","management":"never"}]}}}"#, cx).expect("inherited rules");
+        assert!(!store.can_persist_user_resource_rule(cx));
+        store
+            .set_user_settings(&override_rules.to_string(), cx)
+            .expect("user-owned rules");
+        assert!(store.can_persist_user_resource_rule(cx));
     }
 
     #[gpui::test]

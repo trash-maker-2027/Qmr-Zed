@@ -133,6 +133,9 @@ impl HeadlessProject {
                     let response = session.request(proto::ResourceApprovalRequest {
                         project_id: REMOTE_SERVER_PROJECT_ID,
                         request_json,
+                        can_persist_in_user_settings: cx
+                            .global::<SettingsStore>()
+                            .can_persist_user_resource_rule(cx),
                     });
                     cx.spawn(async move |_| {
                         if response

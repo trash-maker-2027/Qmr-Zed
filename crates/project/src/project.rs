@@ -314,12 +314,15 @@ pub struct ToastLink {
 #[derive(Clone, Debug)]
 pub struct ResourceApprovalRequest {
     pub request: managed_resources::ResourcePermissionRequest,
+    pub can_persist_in_user_settings: bool,
     pub response: async_channel::Sender<bool>,
 }
 
 impl PartialEq for ResourceApprovalRequest {
     fn eq(&self, other: &Self) -> bool {
-        self.request == other.request && self.response.same_channel(&other.response)
+        self.request == other.request
+            && self.can_persist_in_user_settings == other.can_persist_in_user_settings
+            && self.response.same_channel(&other.response)
     }
 }
 
@@ -5425,6 +5428,7 @@ impl Project {
         this.update(&mut cx, |_, cx| {
             cx.emit(Event::ResourceApproval(ResourceApprovalRequest {
                 request,
+                can_persist_in_user_settings: envelope.payload.can_persist_in_user_settings,
                 response,
             }));
         });

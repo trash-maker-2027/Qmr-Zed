@@ -6407,6 +6407,27 @@ async fn ssh_always_approvals_use_desktop_user_settings(
         }
     }
 
+    let install = |headless: &Entity<HeadlessProject>,
+                   name: &str,
+                   server_cx: &mut TestAppContext| {
+        let store = headless.read_with(server_cx, |project, _| project.managed_resources.clone());
+        store.update(server_cx, |store, cx| {
+            store.execute_command::<InstallProbe, _>(
+                name.to_owned(),
+                Rc::new(()),
+                ResourceExecutionBill {
+                    root: ExecutionBillRoot::LanguageServer {
+                        name: "remote-server".into(),
+                    },
+                    reasoning: vec!["Install the language server".into()],
+                    source: None,
+                },
+                InstallProbe,
+                cx,
+            )
+        })
+    };
+
     let server_fs = FakeFs::new(server_cx.executor());
     let approvals = Arc::new(AtomicUsize::new(0));
     let (project, headless) = init_test_with_connection_config(&server_fs, cx, server_cx, {
@@ -6456,13 +6477,13 @@ async fn ssh_always_approvals_use_desktop_user_settings(
     let (workspace, cx) = cx
         .add_window_view(|window, cx| workspace::Workspace::test_new(project.clone(), window, cx));
 
-    for (index, (management, answer, allowed)) in [
-        (false, "Allow", true),
-        (false, "Deny", false),
-        (false, "Allow Always", true),
-        (false, "Deny Always", false),
-        (true, "Allow Always", true),
-        (true, "Deny Always", false),
+    for (index, (management, answer, allowed, peer_supports_persistence)) in [
+        (false, "Allow", true, false),
+        (false, "Deny", false, false),
+        (false, "Allow Always", true, true),
+        (false, "Deny Always", false, true),
+        (true, "Allow Always", true, true),
+        (true, "Deny Always", false, true),
     ]
     .into_iter()
     .enumerate()
@@ -6499,6 +6520,7 @@ async fn ssh_always_approvals_use_desktop_user_settings(
             .request(proto::ResourceApprovalRequest {
                 project_id: proto::REMOTE_SERVER_PROJECT_ID,
                 request_json: serde_json::to_string(&request).expect("serialize request"),
+                can_persist_in_user_settings: peer_supports_persistence,
             })
             .boxed_local();
         assert!((&mut response).now_or_never().is_none());
@@ -6508,6 +6530,10 @@ async fn ssh_always_approvals_use_desktop_user_settings(
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.notification_views().len(), 1)
         });
+        if !peer_supports_persistence {
+            assert!(cx.debug_bounds("Allow Always").is_none());
+            assert!(cx.debug_bounds("Deny Always").is_none());
+        }
         let bounds = cx.debug_bounds(answer).expect("approval button");
         let position = if answer.ends_with("Always") {
             bounds.center()
@@ -6567,21 +6593,7 @@ async fn ssh_always_approvals_use_desktop_user_settings(
                 "host management override must remain in force"
             );
             let requests_before = approvals.load(Ordering::SeqCst);
-            let mut retry = store.update(server_cx, |store, cx| {
-                store.execute_command::<InstallProbe, _>(
-                    name.clone(),
-                    Rc::new(()),
-                    ResourceExecutionBill {
-                        root: ExecutionBillRoot::LanguageServer {
-                            name: "remote-server".into(),
-                        },
-                        reasoning: vec!["Retry installation".into()],
-                        source: None,
-                    },
-                    InstallProbe,
-                    cx,
-                )
-            });
+            let mut retry = install(&headless, &name, server_cx);
             cx.run_until_parked();
             assert_eq!(
                 approvals.load(Ordering::SeqCst),
@@ -6600,6 +6612,91 @@ async fn ssh_always_approvals_use_desktop_user_settings(
             );
         }
     }
+
+    let mut task = install(&headless, "effective-host", server_cx);
+    cx.run_until_parked();
+    assert!((&mut task).now_or_never().is_none());
+    assert!(cx.debug_bounds("Deny Always").is_some());
+    let bounds = cx
+        .debug_bounds("Allow Always")
+        .expect("host inherits user rules");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    assert!(task.await.expect("remembered install"));
+    cx.run_until_parked();
+    let saved = client_fs
+        .load(paths::settings_file())
+        .await
+        .expect("saved user settings");
+    for resources in [json!([]), json!([{"resource":"npm","management":"ask"}])] {
+        let host =
+            json!({"experimental":{"permissions":{"default":"prompt","resources":resources}}});
+        server_cx.update_global(|settings: &mut SettingsStore, cx| {
+            settings
+                .set_server_settings(&host.to_string(), cx)
+                .expect("host rules");
+        });
+        server_cx.run_until_parked();
+        // This same Install was remembered on the desktop. A host array shadows it.
+        for answer in ["Allow", "Deny"] {
+            let mut task = install(&headless, "remote-runtime-2", server_cx);
+            cx.run_until_parked();
+            assert!((&mut task).now_or_never().is_none());
+            assert!(cx.debug_bounds("Allow Always").is_none());
+            assert!(cx.debug_bounds("Deny Always").is_none());
+            let bounds = cx.debug_bounds(answer).expect("one-shot decision");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            if answer == "Allow" {
+                assert!(task.await.expect("one-shot install"));
+            } else {
+                assert!(matches!(
+                    task.await,
+                    Err(managed_resources::ResourceAccessError::CommandDenied(_))
+                ));
+            }
+            cx.run_until_parked();
+            assert_eq!(
+                client_fs
+                    .load(paths::settings_file())
+                    .await
+                    .expect("desktop settings"),
+                saved
+            );
+            assert!(!server_fs.is_file(paths::settings_file()).await);
+        }
+    }
+
+    // Start both endpoints again from the saved desktop file.
+    let mut reopened_client = cx.new_app();
+    let mut reopened_server = server_cx.new_app();
+    reopened_client.update(|cx| {
+        let mut store = SettingsStore::test(cx);
+        store
+            .set_user_settings(&saved, cx)
+            .expect("reload desktop settings");
+        cx.set_global(store);
+    });
+    let (_project, reopened) =
+        init_test(&server_fs, &mut reopened_client, &mut reopened_server).await;
+    reopened_server.run_until_parked();
+    let reopened_store = reopened.read_with(&reopened_server, |project, _| {
+        project.managed_resources.clone()
+    });
+    assert_eq!(
+        reopened_store.read_with(&reopened_server, |store, _| store
+            .permissions()
+            .into_content()
+            .default),
+        Some(ResourcePermission::Prompt)
+    );
+    assert!(
+        install(&reopened, "remote-runtime-2", &mut reopened_server)
+            .await
+            .expect("remembered Install after reconnect")
+    );
+    assert!(matches!(
+        install(&reopened, "remote-runtime-3", &mut reopened_server).await,
+        Err(managed_resources::ResourceAccessError::CommandDenied(_))
+    ));
 }
 
 #[gpui::test]

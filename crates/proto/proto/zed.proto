@@ -627,6 +627,8 @@ message KillKernel {
 message ResourceApprovalRequest {
   uint64 project_id = 1;
   string request_json = 2;
+  // Older servers omit this field and receive one-shot decisions.
+  bool can_persist_in_user_settings = 3;
 }
 
 message ResourceApprovalResponse {
