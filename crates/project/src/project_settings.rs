@@ -16,7 +16,7 @@ pub use settings::DirenvSettings;
 pub use settings::LspSettings;
 use settings::{
     EditorconfigEvent, InvalidSettingsError, LocalSettingsKind, LocalSettingsPath, RegisterSetting,
-    SemanticTokenRules, Settings, SettingsStore,
+    ResourcePermissionsContent, SemanticTokenRules, Settings, SettingsStore,
 };
 use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use util::{ResultExt, rel_path::RelPath};
@@ -751,11 +751,15 @@ impl SettingsObserver {
         {
             let mut previous_settings = None;
             let mut previous_unavailable = None;
+            let mut previous_permissions = None;
             let mut sync = move |store: &SettingsStore| {
                 let settings = store.raw_user_settings();
                 let unavailable = store.resource_policy_unavailable();
+                // Switching profiles changes the effective policy without touching the user file.
+                let permissions = Self::effective_resource_permissions(store);
                 if previous_settings.as_ref() == settings
                     && previous_unavailable == Some(unavailable)
+                    && previous_permissions.as_ref() == Some(&permissions)
                 {
                     return;
                 }
@@ -765,6 +769,7 @@ impl SettingsObserver {
                 {
                     previous_settings = settings.cloned();
                     previous_unavailable = Some(unavailable);
+                    previous_permissions = Some(permissions);
                 }
             };
             sync(settings);
@@ -793,11 +798,23 @@ impl SettingsObserver {
             Some(settings) => serde_json::to_string(settings)?,
             None => "{}".to_owned(),
         };
+        let effective_resource_permissions =
+            serde_json::to_string(&Self::effective_resource_permissions(store))?;
         client.send(proto::UpdateUserSettings {
             project_id: REMOTE_SERVER_PROJECT_ID,
             contents,
             resource_policy_unavailable: store.resource_policy_unavailable(),
+            effective_resource_permissions: Some(effective_resource_permissions),
         })
+    }
+
+    fn effective_resource_permissions(store: &SettingsStore) -> ResourcePermissionsContent {
+        store
+            .merged_settings()
+            .experimental
+            .permissions
+            .clone()
+            .unwrap_or_default()
     }
 
     pub fn shared(
@@ -903,13 +920,27 @@ impl SettingsObserver {
         envelope: TypedEnvelope<proto::UpdateUserSettings>,
         cx: AsyncApp,
     ) -> anyhow::Result<()> {
+        let payload = envelope.payload;
+        let (permissions, permissions_valid) = match payload.effective_resource_permissions {
+            Some(json) => match serde_json::from_str::<ResourcePermissionsContent>(&json) {
+                Ok(permissions) => (Some(permissions), true),
+                Err(error) => {
+                    log::error!("invalid desktop resource permissions: {error}");
+                    (None, false)
+                }
+            },
+            None => (None, true),
+        };
         cx.update_global(|settings_store: &mut SettingsStore, cx| {
+            // An unreadable desktop policy suspends managed operations instead of
+            // falling back to the synced user file.
             settings_store.set_client_resource_policy_unavailable(
-                envelope.payload.resource_policy_unavailable,
+                payload.resource_policy_unavailable || !permissions_valid,
                 cx,
             );
+            settings_store.set_client_resource_permissions(permissions, cx);
             settings_store
-                .set_user_settings(&envelope.payload.contents, cx)
+                .set_user_settings(&payload.contents, cx)
                 .result()
                 .context("setting new user settings")?;
             anyhow::Ok(())

@@ -1119,6 +1119,91 @@ async fn cold_desktop_policy_blocks_remote_resources_until_repaired(
     assert_eq!(policy.resources.unwrap().len(), 1);
 }
 
+const RESTRICTED_PROFILE_SETTINGS: &str = r#"{"profiles":{"restricted":{"base":"user","settings":{"experimental":{"permissions":{"default":"denied","management":"never"}}}}}}"#;
+
+#[gpui::test]
+async fn active_desktop_profile_restricts_remote_resources_on_connect(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    use settings::{ActiveSettingsProfileName, ResourceManagement, ResourcePermission};
+
+    let fs = FakeFs::new(server_cx.executor());
+    let (_project, headless) = init_test_with_connection_config(&fs, cx, server_cx, |_, cx| {
+        cx.set_global(ActiveSettingsProfileName("restricted".into()));
+        let mut settings = SettingsStore::test(cx);
+        settings
+            .set_user_settings(RESTRICTED_PROFILE_SETTINGS, cx)
+            .expect("desktop settings");
+        cx.set_global(settings);
+    })
+    .await;
+    cx.run_until_parked();
+    let store = headless.read_with(server_cx, |project, _| project.managed_resources.clone());
+    server_cx.read(|cx| {
+        let settings = cx.global::<SettingsStore>();
+        assert!(
+            settings.raw_user_settings().is_some(),
+            "received initial desktop snapshot"
+        );
+        assert!(!settings.resource_policy_unavailable());
+    });
+    let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
+    assert_eq!(policy.default, Some(ResourcePermission::Denied));
+    assert_eq!(policy.management, Some(ResourceManagement::Never));
+
+    // Host settings keep their precedence over the synced desktop policy.
+    server_cx.update_global(|settings: &mut SettingsStore, cx| {
+        settings
+            .set_server_settings(
+                r#"{"experimental":{"permissions":{"management":"ask"}}}"#,
+                cx,
+            )
+            .expect("host override");
+    });
+    server_cx.run_until_parked();
+    let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
+    assert_eq!(policy.default, Some(ResourcePermission::Denied));
+    assert_eq!(policy.management, Some(ResourceManagement::Ask));
+}
+
+#[gpui::test]
+async fn switching_desktop_profile_updates_remote_resource_policy(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    use settings::{ActiveSettingsProfileName, ResourceManagement, ResourcePermission};
+
+    let fs = FakeFs::new(server_cx.executor());
+    let (_project, headless) = init_test_with_connection_config(&fs, cx, server_cx, |_, cx| {
+        let mut settings = SettingsStore::test(cx);
+        settings
+            .set_user_settings(RESTRICTED_PROFILE_SETTINGS, cx)
+            .expect("desktop settings");
+        cx.set_global(settings);
+    })
+    .await;
+    let _profile_subscription = cx.update(SettingsStore::observe_active_settings_profile_name);
+    cx.run_until_parked();
+    let store = headless.read_with(server_cx, |project, _| project.managed_resources.clone());
+    let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
+    assert_eq!(policy.default, Some(ResourcePermission::Allowed));
+    assert_eq!(policy.management, Some(ResourceManagement::Automatic));
+
+    // Selecting a profile leaves the user file untouched but must still reach the host.
+    cx.update(|cx| cx.set_global(ActiveSettingsProfileName("restricted".into())));
+    cx.run_until_parked();
+    let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
+    assert_eq!(policy.default, Some(ResourcePermission::Denied));
+    assert_eq!(policy.management, Some(ResourceManagement::Never));
+
+    cx.update(|cx| cx.set_global(ActiveSettingsProfileName(String::new())));
+    cx.run_until_parked();
+    let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
+    assert_eq!(policy.default, Some(ResourcePermission::Allowed));
+    assert_eq!(policy.management, Some(ResourceManagement::Automatic));
+}
+
 #[gpui::test]
 async fn test_remote_settings(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
     let fs = FakeFs::new(server_cx.executor());

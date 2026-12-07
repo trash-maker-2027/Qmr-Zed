@@ -5431,9 +5431,15 @@ impl Project {
         let request = serde_json::from_str(&envelope.payload.request_json)?;
         let (response, receiver) = async_channel::bounded(1);
         this.update(&mut cx, |_, cx| {
+            // The host cannot see the desktop's active profile or OS overrides, so a rule saved
+            // in the base user file must also take effect under the desktop's own layering.
+            let can_persist_in_user_settings = envelope.payload.can_persist_in_user_settings
+                && cx
+                    .try_global::<SettingsStore>()
+                    .is_some_and(|store| store.can_persist_user_resource_rule(cx));
             cx.emit(Event::ResourceApproval(ResourceApprovalRequest {
                 request,
-                can_persist_in_user_settings: envelope.payload.can_persist_in_user_settings,
+                can_persist_in_user_settings,
                 response,
             }));
         });

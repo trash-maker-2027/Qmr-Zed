@@ -242,6 +242,10 @@ pub struct SettingsStore {
     // valid snapshot. A later bad edit keeps that input's last valid settings.
     resource_policy_loaded: BTreeMap<SettingsFile, bool>,
     client_resource_policy_unavailable: bool,
+    // The desktop's effective resource policy, synced to a remote host. It replaces the
+    // policy derived from the synced user file, which cannot see the desktop's active
+    // profile or its OS and release-channel overrides. Host settings still apply on top.
+    client_resource_permissions: Option<ResourcePermissionsContent>,
 
     language_semantic_token_rules: HashMap<SharedString, SemanticTokenRules>,
 
@@ -405,6 +409,7 @@ impl SettingsStore {
             server_settings: None,
             resource_policy_loaded: BTreeMap::default(),
             client_resource_policy_unavailable: false,
+            client_resource_permissions: None,
             user_settings: None,
             extension_settings: None,
             language_semantic_token_rules: HashMap::default(),
@@ -636,6 +641,17 @@ impl SettingsStore {
     pub fn set_client_resource_policy_unavailable(&mut self, unavailable: bool, cx: &mut App) {
         if self.client_resource_policy_unavailable != unavailable {
             self.client_resource_policy_unavailable = unavailable;
+            self.recompute_values(None, cx);
+        }
+    }
+
+    pub fn set_client_resource_permissions(
+        &mut self,
+        permissions: Option<ResourcePermissionsContent>,
+        cx: &mut App,
+    ) {
+        if self.client_resource_permissions != permissions {
+            self.client_resource_permissions = permissions;
             self.recompute_values(None, cx);
         }
     }
@@ -1568,6 +1584,9 @@ impl SettingsStore {
                 if let Some(profile) = active_profile {
                     merged.merge_from(&profile.settings);
                 }
+            }
+            if let Some(permissions) = &self.client_resource_permissions {
+                merged.experimental.permissions = Some(permissions.clone());
             }
             merged.merge_from_option(self.server_settings.as_deref());
             if self.resource_policy_unavailable() {

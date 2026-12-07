@@ -201,6 +201,9 @@ message UpdateUserSettings {
   string contents = 2;
   // Overrides all resource allowances on the host until the desktop settings are repaired.
   bool resource_policy_unavailable = 3;
+  // JSON of the desktop's effective `experimental.permissions`, including its active
+  // profile. Older desktops omit it and the host derives the policy from `contents`.
+  optional string effective_resource_permissions = 4;
 }
 
 message TrustWorktrees {
