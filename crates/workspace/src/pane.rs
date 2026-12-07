@@ -1918,14 +1918,14 @@ impl Pane {
             }
         });
         if dirty_project_item_ids.is_empty() {
-            return !(item.buffer_kind(cx) == ItemBufferKind::Singleton && item.is_dirty(cx));
+            return !(item.has_single_file_save_target(cx) && item.is_dirty(cx));
         }
 
         for open_item in workspace.items(cx) {
             if open_item.item_id() == item.item_id() {
                 continue;
             }
-            if open_item.buffer_kind(cx) != ItemBufferKind::Singleton {
+            if !open_item.has_single_file_save_target(cx) {
                 continue;
             }
             let other_project_item_ids = open_item.project_item_model_ids(cx);
@@ -2280,10 +2280,7 @@ impl Pane {
 
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
         if save_intent == SaveIntent::Skip {
-            let is_saveable_singleton = cx.update(|_window, cx| {
-                item.can_save(cx) && item.buffer_kind(cx) == ItemBufferKind::Singleton
-            })?;
-            if is_saveable_singleton {
+            if cx.update(|_, cx| item.can_save(cx) && item.has_single_file_save_target(cx))? {
                 pane.update_in(cx, |_, window, cx| item.reload(project, window, cx))?
                     .await
                     .log_err();
@@ -2307,7 +2304,7 @@ impl Pane {
             mut is_dirty,
             mut can_save,
             can_save_as,
-            is_singleton,
+            has_single_file_save_target,
             has_deleted_file,
         ) = cx.update(|_window, cx| {
             (
@@ -2315,7 +2312,7 @@ impl Pane {
                 item.is_dirty(cx),
                 item.can_save(cx),
                 item.can_save_as(cx),
-                item.buffer_kind(cx) == ItemBufferKind::Singleton,
+                item.has_single_file_save_target(cx),
                 item.has_deleted_file(cx),
             )
         })?;
@@ -2342,7 +2339,7 @@ impl Pane {
         let force_format = save_intent == SaveIntent::FormatAndSave;
 
         if has_conflict && can_save {
-            if has_deleted_file && is_singleton {
+            if has_deleted_file && has_single_file_save_target {
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
                     window.prompt(
@@ -2465,7 +2462,7 @@ impl Pane {
                                     }
                                 })
                                 .log_err();
-                                if can_save && is_singleton {
+                                if can_save && has_single_file_save_target {
                                     pane.update_in(cx, |_, window, cx| {
                                         item.reload(project.clone(), window, cx)
                                     })?
@@ -2497,7 +2494,7 @@ impl Pane {
                     )
                 })?
                 .await?;
-            } else if can_save_as && is_singleton {
+            } else if can_save_as && has_single_file_save_target {
                 let suggested_name =
                     cx.update(|_window, cx| item.suggested_filename(cx).to_string())?;
                 let new_path = pane.update_in(cx, |pane, window, cx| {
@@ -3150,13 +3147,8 @@ impl Pane {
             .flatten();
 
         let total_items = self.items.len();
-        let has_multibuffer_items = self
-            .items
-            .iter()
-            .any(|item| item.buffer_kind(cx) == ItemBufferKind::Multibuffer);
         let has_items_to_left = ix > 0;
         let has_items_to_right = ix < total_items - 1;
-        let has_clean_items = self.items.iter().any(|item| !item.is_dirty(cx));
         let is_pinned = self.is_tab_pinned(ix);
 
         let pane = cx.entity().downgrade();
@@ -3196,6 +3188,11 @@ impl Pane {
                         close_pinned: false,
                     };
                     if let Some(pane) = pane.upgrade() {
+                        let items = &pane.read(cx).items;
+                        let has_multibuffer_items = items
+                            .iter()
+                            .any(|item| item.buffer_kind(cx) == ItemBufferKind::Multibuffer);
+                        let has_clean_items = items.iter().any(|item| !item.is_dirty(cx));
                         menu = menu
                             .entry(
                                 "Close",

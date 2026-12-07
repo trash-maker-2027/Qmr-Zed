@@ -26,6 +26,7 @@ use windows_numerics::Vector2;
 
 use crate::*;
 use gpui::*;
+use gpui_d3d11::try_to_recover_from_device_lost;
 
 #[derive(Debug)]
 struct FontInfo {
@@ -137,25 +138,7 @@ impl GPUState {
             sampler
         };
 
-        let vertex_shader = {
-            let source = shader_resources::RawShaderBytes::new(
-                shader_resources::ShaderModule::EmojiRasterization,
-                shader_resources::ShaderTarget::Vertex,
-            )?;
-            let mut shader = None;
-            unsafe { device.CreateVertexShader(source.as_bytes(), None, Some(&mut shader)) }?;
-            shader.unwrap()
-        };
-
-        let pixel_shader = {
-            let source = shader_resources::RawShaderBytes::new(
-                shader_resources::ShaderModule::EmojiRasterization,
-                shader_resources::ShaderTarget::Fragment,
-            )?;
-            let mut shader = None;
-            unsafe { device.CreatePixelShader(source.as_bytes(), None, Some(&mut shader)) }?;
-            shader.unwrap()
-        };
+        let (vertex_shader, pixel_shader) = gpui_d3d11::color_glyph_shaders(&device)?;
 
         Ok(Self {
             device,
@@ -2127,12 +2110,12 @@ fn is_line_separator(character: char) -> bool {
 mod tests {
     use super::{DirectWriteState, DirectWriteTextSystem, GPUState, GlyphLayerTexture};
     use crate::direct_write::ClusterAnalyzer;
-    use crate::directx_devices::DirectXDevices;
     use anyhow::Result;
     use gpui::{
         DevicePixels, Font, FontRun, FontWeight, PlatformTextSystem, RenderGlyphParams, Rgba,
         TextRun, TextSystem, WindowTextSystem, bounds, point, px, size,
     };
+    use gpui_d3d11::DirectXDevices;
     use std::{ffi::c_void, sync::Arc};
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_BIND_RENDER_TARGET, D3D11_RENDER_TARGET_VIEW_DESC, D3D11_RENDER_TARGET_VIEW_DESC_0,

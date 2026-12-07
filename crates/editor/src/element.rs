@@ -1539,7 +1539,7 @@ impl EditorElement {
                 editor.scroll_manager.scrollbars_visible()
                 ||
                 // Cursors out of sight. Kept last, as it is the only check that resolves cursor positions.
-                scrollbar_cursors.get_or_insert_with(collect_cursors).any_non_visible
+                (scrollbar_settings.cursors && scrollbar_cursors.get_or_insert_with(collect_cursors).any_non_visible)
             }
             ShowScrollbar::System => self.editor.read(cx).scroll_manager.scrollbars_visible(),
             ShowScrollbar::Always => true,
@@ -4555,6 +4555,10 @@ impl EditorElement {
         highlighted_ranges: &mut Vec<(Range<DisplayPoint>, Hsla)>,
         cx: &mut App,
     ) {
+        if display_hunks.is_empty() {
+            return;
+        }
+
         let colors = cx.theme().colors();
 
         let visible_start =
@@ -7967,6 +7971,7 @@ impl LineWithInvisibles {
         match whitespace_setting {
             ShowWhitespaceSetting::None => (),
             ShowWhitespaceSetting::All => invisible_iter.for_each(|(_, paint)| paint(window, cx)),
+            ShowWhitespaceSetting::Selection if selection_ranges.is_empty() => (),
             ShowWhitespaceSetting::Selection => invisible_iter.for_each(|([start, _], paint)| {
                 let invisible_point = DisplayPoint::new(row, start as u32);
                 if !selection_ranges
@@ -9032,7 +9037,6 @@ impl Element for EditorElement {
                         window,
                         cx,
                     );
-                    let indent_guides_for_spacers = indent_guides.clone();
 
                     let blocks = (!is_minimap)
                         .then(|| {
@@ -9054,7 +9058,7 @@ impl Element for EditorElement {
                                     &latest_selection_anchors,
                                     is_row_soft_wrapped,
                                     sticky_header_excerpt_id,
-                                    &indent_guides_for_spacers,
+                                    &indent_guides,
                                     window,
                                     cx,
                                 )
@@ -12875,7 +12879,7 @@ mod tests {
             });
         });
         let scrollbars = layout_scrollbars(150, cx);
-        assert!(scrollbars.visible);
+        assert!(!scrollbars.visible);
         assert!(scrollbars.cursor_markers.is_empty());
     }
 

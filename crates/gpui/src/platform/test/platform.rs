@@ -31,6 +31,10 @@ pub(crate) struct TestPlatform {
     background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
 
+    #[cfg(test)]
+    pub(crate) quit_count: Cell<usize>,
+    #[cfg(test)]
+    pub(crate) fail_next_window_open: Cell<bool>,
     pub(crate) active_window: RefCell<Option<TestWindow>>,
     displays: RefCell<Vec<TestDisplay>>,
     displays_changed_callback: RefCell<Option<Box<dyn FnMut()>>>,
@@ -44,6 +48,7 @@ pub(crate) struct TestPlatform {
     pub(crate) prompts: RefCell<TestPrompts>,
     screen_capture_sources: RefCell<Vec<TestScreenCaptureSource>>,
     pub opened_url: RefCell<Option<String>>,
+    pub opened_path: RefCell<Option<PathBuf>>,
     pub(crate) system_notifications: RefCell<TestSystemNotifications>,
     pub text_system: Arc<dyn PlatformTextSystem>,
     pub expect_restart:
@@ -209,6 +214,10 @@ impl TestPlatform {
             active_cursor: Default::default(),
             displays: RefCell::new(vec![TestDisplay::new()]),
             displays_changed_callback: Default::default(),
+            #[cfg(test)]
+            quit_count: Cell::default(),
+            #[cfg(test)]
+            fail_next_window_open: Cell::default(),
             active_window: Default::default(),
             expect_restart: Default::default(),
             current_clipboard_item: Mutex::new(None),
@@ -221,6 +230,7 @@ impl TestPlatform {
             idle_sleep_prevention_fails: Cell::new(false),
             weak: weak.clone(),
             opened_url: Default::default(),
+            opened_path: Default::default(),
             system_notifications: Default::default(),
             text_system,
             headless_renderer_factory,
@@ -486,7 +496,10 @@ impl Platform for TestPlatform {
         unimplemented!()
     }
 
-    fn quit(&self) {}
+    fn quit(&self) {
+        #[cfg(test)]
+        self.quit_count.set(self.quit_count.get() + 1);
+    }
 
     fn restart(&self, path: Option<PathBuf>, arguments: Vec<std::ffi::OsString>) {
         if let Some(tx) = self.expect_restart.take() {
@@ -559,6 +572,10 @@ impl Platform for TestPlatform {
         handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn crate::PlatformWindow>> {
+        #[cfg(test)]
+        if self.fail_next_window_open.replace(false) {
+            anyhow::bail!("simulated platform window failure");
+        }
         let renderer = match self.headless_renderer_factory.as_ref() {
             Some(factory) => factory()?,
             None => None,
@@ -778,11 +795,11 @@ impl Platform for TestPlatform {
     }
 
     fn register_url_scheme(&self, _: &str) -> Task<anyhow::Result<()>> {
-        unimplemented!()
+        Task::ready(Ok(()))
     }
 
-    fn open_with_system(&self, _path: &Path) {
-        unimplemented!()
+    fn open_with_system(&self, path: &Path) {
+        *self.opened_path.borrow_mut() = Some(path.to_path_buf());
     }
 }
 

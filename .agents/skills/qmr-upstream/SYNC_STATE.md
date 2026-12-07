@@ -3,17 +3,55 @@
 ## 当前状态
 
 ```text
-last_reviewed_sha: 4a587c2f844b5c17722844412e7441d64ca085f4
-last_ported_sha: 14f6074079fc621e2612dba255f17324be2c9761
+last_reviewed_sha: 344bcda06a42124147911e689684d48a8853ef6b
+last_ported_sha: a8167781ba7d1da68baa180feb89355b3c532f0a
 merge_base_sha: 26363aabdb31a0c016728634202e1ad5067033aa
-updated_at: 2026-12-03
+updated_at: 2026-12-06
 ```
 
-本轮核对 `f126950f9d3b62666f97437ae5d4ccac2272c4db` 至 `4a587c2f844b5c17722844412e7441d64ca085f4`（不含起点），共 194 项。109 项已移植、1 项部分移植、1 项由后续实现覆盖、1 项已有等效行为、54 项不适用、28 项挂起。该范围内有 29 个待续 SHA，含部分移植的剩余工作。[逐项核对清单](reviews/2026-12-02-4a587c2f84.md)
+本轮已核对 `4a587c2f844b5c17722844412e7441d64ca085f4` 之后的 68 个提交，并复查历史挂起项。本次从 `origin/dev@d65e0fd08435df819dc0cc52dccea6a264a0d08f` 移植 20 项独立改动、27 项适配改动及 #67661 的标签复用，共 48 个不同的上游提交。#67872 已计入适配项。 [移植前逐项核对清单](reviews/2026-12-06-344bcda06a.md)
+
+Windows 安装快捷方式和运行进程使用同一 QMR 渠道标识。ConPTY 构建与打包沿用 x86_64 发行入口，按宿主架构放置 OpenConsole。资源授权覆盖保留的 Node/npm、扩展、语言服务器、格式化与远程开发调用。异步创建窗口保留工作区终端逐屏通知及关闭时取消待建窗口的行为。
+
+#67824 包含 #67659 中图片查看器的共享占用逻辑，图集分配与显存回收仍需跟进。#67860 借用了 #66287 的启动身份登记，工作区终端仍使用 QMR 的通知策略。基准通过 `gpui_platform` 的 `realistic_ui` 和 `dashboard_table` Cargo 入口运行。上游比较脚本还依赖 QMR 缺少的 `primitives` 基准和两份修订完全匹配的测试夹具。
+
+## 2026-12-06 验证
+
+RPC 认证的 4 项原有测试通过。用移植前的 `auth.rs` 与 `rsa 0.9.10`、移植后的实现与 `rsa 0.10.0` 编译独立兼容性程序，分别用两版交换编码公钥并验证 V0、V1 密文，旧加密新解密和新加密旧解密四种组合均通过。Windows 和 Linux x86_64 的编辑器正常依赖树均通过 `rpc` 使用 `rsa 0.10.0`。
+
+| 核验范围 | 结果 |
+|---|---|
+| Windows 应用及 CLI | `cargo build --locked -p zed -p cli` 通过。单实例 IPC 转发文件夹而不代答打开偏好的回归通过。四个渠道的 AppUserModelID 与安装脚本逐一匹配。本地构建的 ConPTY DLL 和两个 OpenConsole 宿主均为 1.25.2611.09001。 |
+| Windows 库测试 | 26 个 crate 合计 3,300 项通过、4 项按仓库标记忽略。初次整跑有两个主题测试错误地按绘制片段数量或裁剪宽度识别边框与滑块。按实际笔画和控件边界修正后，完整复跑 `ui`（94 项）和 `markdown_preview`（39 项）通过，合计数以各 crate 最终结果为准。 |
+| 项目、远程与终端 | 搜索限额的两项集成回归通过。另有 9 项定向测试覆盖远端审批、持久化、队列和补全日志。终端的单屏与双屏通知撤回分别通过 20 个 GPUI 调度种子。WSL 与容器的授权弹窗标识目标环境。 |
+| Linux、macOS、Web | Linux x86_64 虚拟机实际运行 10 项 Node 子进程测试，全部通过，使用模拟的 Node/npm 可执行文件。Linux musl 的 Wayland/X11 测试目标、WGPU 基准测试目标、macOS ARM64 的 Metal 基准测试目标及单线程 WebAssembly 后端编译通过。macOS 交叉检查使用了已有的 Metal 着色器输入。 |
+| GPUI 基准与静态检查 | Windows release-fast 下运行 `realistic_ui`、`dashboard_table` 共 18 个场景，均通过冒烟验证。GPUI 开启 `bench-support` 的库测试 486 项通过、2 项忽略，并用 24 个测试线程完整复跑三次。仓库 `./script/clippy` 覆盖 52 个 crate，release、all-targets、all-features 全部通过。 |
+
+本轮未制作安装包。安装后的任务栏实际分组、Metal/WGPU 的真机 GPU 计时仍待平台实测。全仓 `cargo fmt --all -- --check` 的剩余差异位于基线已有的 `editor/src/code_lens.rs` 与 `project_panel/src/project_panel.rs`。
+
+## PR #24 审查修复
+
+审查基线为 `adcc724619`。以下修复针对同步后的 fork 行为。
+
+| 审查项 | fork 修订 | 回归覆盖 |
+|---|---|---|
+| 1. 单文件差异切换基准 | `034eb0cd8b`、`2158979fdd` | 唯一标签从未暂存切到已暂存，关闭时可以保存、放弃或取消。核对重新打开的内容、磁盘和 Git 索引，并覆盖普通编辑器共享缓冲区、外部删除文件后整窗关闭及批量放弃。 |
+| 2. 冷启动权限解析 | `3d85e302e9`、`8aca408189`、`2c31fcad18` | 用户、全局与主机设置首次解析失败时，暂停命令执行及资源管理。有有效快照时沿用该快照，修复配置后恢复。回归检查获取次数、已安装资源的命令及修复后的执行结果。远程项目在首次握手检查服务端能力，并在重连后同步当前策略。 |
+| 3. 持久化所选授权 | `8e60670714`、`4038728b8f`、`2ba3c6b19e` | 在目标设置文件内修改选中的资源或命令，保留基础管理策略、配置档、规则顺序、相邻规则的 JSONC 注释及未知字段。 |
+| 4. SSH 授权弹窗 | `92862440e5`、`4d4fc00624` | 服务端发起审批时确认主机规则继承关系，桌面在显示和点击永久选项时检查当前配置。主机覆盖资源列表（含空数组）、配置层遮蔽规则或旧服务端未声明支持时，仅提供单次选择。 |
+| 5. 关闭最后窗口时排队开窗 | `72ec53f4d8` | 关闭回调中排队创建替代窗口时等待创建结果。覆盖成功、创建失败、取消、显式退出模式及实际退出调用次数。 |
+
+新服务端在收到桌面的首份设置快照前暂停受控操作。旧桌面如果始终未发送快照，操作会持续暂停。新桌面与旧服务端连接时，若桌面冷启动无法载入策略，握手会提示修复配置或升级服务端。
+
+Windows 应用、CLI 和远程服务端均已构建。9 个相关 crate 的库测试共 1,303 项通过，4 项按仓库标记忽略。首次整跑发现远程搜索测试将主机排除规则写入桌面同步层，`e8746e7cd0` 改用实际的主机设置入口后，68 项远程服务端测试全部通过。6 项差异标签回归各通过 20 个调度种子，4 项窗口退出回归各通过 40 个种子。11 个相关 crate 的仓库 Clippy 检查通过。WebAssembly 单线程及多线程 GPUI 后端均通过编译检查。SSH 使用模拟传输和独立的桌面、服务端上下文验证，macOS 未进行原生窗口测试。
+
+## 2026-12-03 核对与验证
+
+上轮核对 `f126950f9d3b62666f97437ae5d4ccac2272c4db` 至 `4a587c2f844b5c17722844412e7441d64ca085f4`（不含起点），共 194 项。109 项已移植、1 项部分移植、1 项由后续实现覆盖、1 项已有等效行为、54 项不适用、28 项挂起。该范围内有 29 个待续 SHA，含部分移植的剩余工作。[逐项核对清单](reviews/2026-12-02-4a587c2f84.md)
 
 fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先至本轮起点共 555 个提交，历史记录映射了 117 条移植，其余未逐项核对。下表开头保留原种子记录。
 
-## 本轮验证
+### 验证结果
 
 | 范围 | 验证结果 |
 |---|---|
@@ -236,6 +274,74 @@ fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先�
 | 2026-12-03 | `0ad6d70f1b520918cffe20dd1a4816a10a702023` | #67752 | editor: Keep hunk controls off the cursor line | 挂起 | — | 现有 Git hunk 绘制接口要求返回控件。需在单栏、分栏和已暂存视图共同接入可选控件与光标位置。 |
 | 2026-12-03 | `4a587c2f844b5c17722844412e7441d64ca085f4` | #67281 | gpui_windows: Fix reversed RTL text in DirectWrite glyph runs | 挂起 | — | DirectWrite 双向字形需统一 ShapedGlyphs、基线与跨后端索引约定，单改 Windows 回调无法保证样式段顺序。 |
 | 2026-12-03 | `cebf2de43bfb71cbc8ef1127b523216a788e3d58` | #67661 | git_ui: Improve tab reuse and multi-selection in file diffs | 部分移植（审查补充） | `fb8df9ee849cc73cdaf363dc716cbf82ab1aacae` | 跨暂存分区多选时按行打开 diff。此提交在连续核对范围之外，切换比较基准时复用标签页的改动留待后续跟进。 |
+| 2026-12-06 | `e1b99f8dbfb1327cbbc136697a6aa725c97ae309` | #67776 | multi_buffer: Snapshot each buffer once per sync | 已移植 | `c4e0d8d8e8` | 多缓冲区同步时，每个发生编辑的缓冲区只取一次快照，复用于各个摘录。 |
+| 2026-12-06 | `a8e937e5eee7de6dd4f5c8763c21899332474921` | #67767 | search: Fix the Focus Editor shortcut in buffer search | 已移植 | `6ef22454de` | 为缓冲区搜索栏接上「聚焦编辑器」动作，执行快捷键后搜索栏仍保持打开。 |
+| 2026-12-06 | `c11a2c0207e855674966318d9603342b7d420fa5` | #67775 | Fix retained workspaces after project removal | 已规避 | — | QMR 的侧栏选择是行号，订阅移除事件后用弱侧栏句柄排队，执行时从当前工作区重建条目。上游修的 `active_entry` 和捕获旧工作区列表两处持有关系均不存在。 |
+| 2026-12-06 | `7030decbf6a4e3f62c78a0ef3fa30aac6d5f6fe3` | #67774 | editor: Use the filtering query to rank snippet completions | 已移植 | `366206b8b3` | 按每个候选实际使用的过滤串给代码片段排序，例如输入 `\a` 时，小写精确匹配排在 `\A` 前。 |
+| 2026-12-06 | `95da82609153baead930e68fd862219dccc39dc1` | #67732 | Fix project search seed from focused split diff selection | 已移植 | `0e2c399dac` | 从 Git 分栏差异发起项目搜索时，读取当前聚焦一侧的选区，也覆盖统一视图中的已删除文字。 |
+| 2026-12-06 | `6fef48b848b4e63b3bbbe2efd25647c30fc443b8` | #67784 | Stop previewing outline items on hover | 已移植 | `729359ef8d` | 鼠标悬停大纲条目时保持当前选中项，避免意外滚动或高亮编辑器。 |
+| 2026-12-06 | `55ace1b0813cef85153b945bfb0226fb721e9e1a` | #67790 | Fix Anthropic system update ordering after interrupted thinking | 不适用 | — | 补丁只改 Anthropic 请求转换器。QMR 没有该 provider 和消息序列化入口。 |
+| 2026-12-06 | `cebf2de43bfb71cbc8ef1127b523216a788e3d58` | #67661 | git_ui: Improve tab reuse and multi-selection in file diffs | 已移植 | `f67127bc8a` | 本次补齐切换比较基准时的标签复用。多选部分已在 fb8df9ee84 完成。 |
+| 2026-12-06 | `971f1868e3adc136f29a993e2f2a740bc6eee93e` | #67761 | Batch out-of-range completion logs per response | 已移植 | `be0c992f9d`、`ab27c5382f` | 把一次 LSP 补全响应中越界的编辑汇总成一条日志，保留数量和样例。 |
+| 2026-12-06 | `08e8710c4f748e4cc7744d24ba0c2627f3af807c` | #67793 | agent_servers: Sync session titles with ACP agents | 不适用 | — | QMR 的侧栏重命名面向工作区终端，由 `TerminalMetadataStore` 保存。公共侧栏差异围绕 Agent 线程、远端会话与标题任务，未改变普通终端重命名的持久化机制。 |
+| 2026-12-06 | `73f0086d72cd97c026e3afcdcbac8860366050bd` | #67795 | editor: Respect `scrollbar.cursors` in auto mode | 已移植 | `db1f9a2af0` | 自动滚动条模式下关闭 `scrollbar.cursors` 后，视口外光标不再单独触发滚动条。 |
+| 2026-12-06 | `00ef90f87aada637ab6f4a9029aecef2f90af4cf` | #67791 | editor: Stop language action checks from scanning all buffers each frame | 已移植 | `f48121b0ca` | clangd 和 rust-analyzer 的动作检查先判断服务器是否运行，再惰性扫描缓冲区语言。 |
+| 2026-12-06 | `59a866484576182a4af3b8b1d42dbb5b2fa70b27` | #67796 | editor: Skip unused fold checks for gutter rows | 已移植 | `28b618de8f` | 未折叠、无光标且边栏未被悬停的行跳过折叠按钮探测，无尾标时也跳过折叠状态查询。 |
+| 2026-12-06 | `0df3247a974614936f54feb8eab682ba61ced894` | #62956 | agent: Make terminal_tool output limit configurable | 不适用 | — | 改动的默认设置、设置 UI 和文档都由 `agent::terminal_tool` 消费。QMR 工作区终端用常规 PTY 与回滚缓冲区，没有该工具出口。 |
+| 2026-12-06 | `524469cb86b716157e21c858c8028f146b607a02` | #67753 | gpui: Make system opens and URL scheme registration test-safe | 已移植 | `52ef8b03e5` | GPUI 测试平台记录系统打开的路径，注册 URL scheme 时返回成功，让测试可以检查这两个动作。 |
+| 2026-12-06 | `700f256ee20d1766bcd03c8b7a3887ab98dd0bf5` | #67805 | editor: Skip whitespace markers when nothing is selected | 已移植 | `6b848fc566` | 仅显示选区空白标记的模式下，空选区跳过整行空白字符定位。 |
+| 2026-12-06 | `ca7fc917fb20e0d292f40d0bcaeb326129972ad6` | #67804 | workspace: Scan pane items only when a tab menu opens | 已移植 | `0096b14bb5` | 把「关闭多缓冲区」「关闭已保存标签」所需的扫描推迟到打开标签菜单时。 |
+| 2026-12-06 | `f685a8b36469fd45ae958387024e42961b1c3573` | #67248 | editor: Fix cut on the last line of the buffer | 已移植 | `f1ade7270e` | 无选区时剪切末行会删除前一个换行符，剪贴板按整行写入，空末行也能剪掉。 |
+| 2026-12-06 | `9790dd1aee86f8dd2caf07fbeaa3233e759aaaa7` | #67771 | gpui: Update taffy to version 0.16 | 挂起 | — | QMR 固定 0.13.0，测量回调签名更旧，还有设备像素对齐逻辑。先适配 #65950 的 0.15 回调，再升级并联验 #67848、#67865 的控件高度。 |
+| 2026-12-06 | `6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610` | #67810 | search: Set buffer search placeholders once | 已移植 | `6c5a117e40` | 在创建查找与替换输入框时各设置一次占位文字，避免绘制期间反复构造占位缓冲区。 |
+| 2026-12-06 | `777e652d95a4bb5172a5e038d74e8dc47e525054` | #67812 | agent_ui: Fix memory leak from accepted inline assists | 不适用 | — | QMR 没有 `agent_ui::InlineAssistant` 或 `confirmed_assists`。后续 #67832 修改同一文件的流式更新与测试，两项都限于内联助手。 |
+| 2026-12-06 | `0c0ee2bec512cfeff3a97c1587e6968fd1223a4c` | #67813 | git_ui: Fix leak when closing a window with View Commit open | 已移植 | `9d9780fec5` | Git「查看提交」选择器用弱引用持有工作区，关闭窗口时可释放项目。 |
+| 2026-12-06 | `3992a65599b58004e176bdbad1916e6c2f30fdda` | #67779 | markdown_preview: Use the selected theme for all Markdown styling | 已移植 | `22627880bb`、`56e555fa77`、`209c4474a7` | Markdown 预览选定的主题同时用于表格、提示引用、代码块控件和滚动条，避免深浅主题混用。 |
+| 2026-12-06 | `cb37971dd1078d76cd88710157f78aab4415df4c` | #67817 | git_ui: Fix Git panel leak when closing its window | 已移植 | `dcab6b4985` | Git 提交分裂按钮的菜单构建器改为弱引用，关闭窗口后面板及项目可释放。 |
+| 2026-12-06 | `eb3737285791766b16fa2f66735fc993ac9b5c15` | #67818 | notifications: Fix memory leak from status toasts | 已移植 | `7d255b5ca4` | 状态提示以弱引用触发自己的关闭事件，释放提示时也释放动作闭包。 |
+| 2026-12-06 | `0b8441ede10b8d5ca5b074dbe8f18333185b4512` | #67781 | sidebar: Add an action to open the thread import modal | 不适用 | — | QMR 的侧栏切换器处理项目终端，没有线程历史与导入模态窗口。`MultiWorkspace` 和动作声明的变化只用于转发此功能。 |
+| 2026-12-06 | `2b74b9c8a9a1914da98688b66b24541c4cf4f182` | #67822 | git_ui: Skip scanning expanded flat lists on redraw | 已移植 | `5004507ad6` | Git 平铺列表所有分区展开时直接使用 `entries` 的长度与行号，省去整表索引扫描。 |
+| 2026-12-06 | `e0c88ef2133859cfe0259df9db2b80570588cda4` | #67825 | repl: Build the kernel picker when its menu opens | 已移植 | `6532dad5b4` | Jupyter 仅在用户打开内核菜单时才构造选择器、查询框和初始选项。 |
+| 2026-12-06 | `cbe8228fc696f69a39b13e707e0f9dde6f3ac0e7` | #67827 | Don't save CLI open behavior when opening a folder with Zed.exe on Windows | 已移植 | `426a6bfd33`、`3a17cc5724` | Windows 图形程序将打开文件夹的请求交给已运行实例时，关闭无终端可应答的请求通道，避免代用户保存 CLI 偏好。 |
+| 2026-12-06 | `fb729041c3c245389e60482d67f5340388aea396` | #66886 | scheduler: Fix lock order inversion deadlock in TestScheduler::block_until | 已移植 | `6bfc195d78` | 测试调度器先取出超时范围并释放状态锁，再抽取随机数，消除跨线程调度与限时阻塞之间的锁序反转。 |
+| 2026-12-06 | `869f7de07c6d9e2b1d4cac60ddb40f7d0fd85b1e` | #67847 | gpui_windows: Fix native window teardown ordering | 已移植 | `def197e5d1` | Windows 接受关闭请求后由 GPUI 统一销毁窗口，先从垂直同步列表注销句柄。GPU 恢复通知移到 UI 线程，派发时释放注册表锁。 |
+| 2026-12-06 | `7961eb5d2d5b0ad69295872b97cd293e66fd59b3` | #67089 | scheduler: Use SystemTime instead of chrono for Clock::utc_now | 已移植 | `5329fdd616` | 调度器 UTC 时钟改用 `web_time::SystemTime`，GPUI 无障碍调试时间戳用 jiff 格式化。 |
+| 2026-12-06 | `70e11fd508df8a1935da6525e7a4ee485788682a` | #67843 | gpui: Simplify sum tree usage in lists | 已移植 | `1862b05607` | 变高列表按最终尺寸提示一次建树，简化单项查找和范围替换，省掉节点摘要中的已测量和未测量计数。 |
+| 2026-12-06 | `17f31e432f1b933ff1e1cbcc71b009896a8788b3` | #67848 | platform_title_bar: Fix Windows caption button height | 挂起 | — | QMR 的按钮行仍以相同的最小、最大高度约束，布局引擎为 0.13。文本检查通过，适宜与 #67771 联验标题栏拖动区、系统按钮和菜单分隔线。 |
+| 2026-12-06 | `445c08aa996fbb8adb5c94d682c19f62dc078690` | #67489 | collab: Store the current extension description | 挂起 | — | QMR 目前只在版本表保存描述。原补丁可套用，但只附测试 schema，上游生产迁移在独立仓库。部署 fork 服务端前需确认目标库已加列，或提供对应迁移。 |
+| 2026-12-06 | `0b7235f50f1d2284a2799a8c6c8873a5e6a46909` | #67850 | sandbox: Allow /dev/ssh control on mac | 不适用 | — | 补丁仅改 Agent 沙箱的 Seatbelt 配置。QMR 的 SSH 远程开发使用独立传输实现，未经过这个模块。 |
+| 2026-12-06 | `2ef6b6b415f0c2c76484b4b08fd54501533432e0` | #67831 | gpui: Count app-level action handlers in Window::is_action_available | 已移植 | `cc3451a2ff` | 窗口查询动作可用性时也检查应用级处理器。指定焦点若未绘制则返回不可用。 |
+| 2026-12-06 | `22b21bde6b7ad47cd3b737d16f2591cc05ca43e3` | #67853 | sandbox: Mac sandbox API for direct last-rule-wins ordering | 不适用 | — | 补丁只触及上游 `sandbox` 的公共沙箱 API 与 Seatbelt 后端。QMR 不含这套 Agent 沙箱，随 Linux 发行的 bwrap 使用不同路径。 |
+| 2026-12-06 | `3cf88a828b8948aad01881a19fd7b5993d8816c9` | #66991 | project: Introduce a system for managing resources | 已移植 QMR 适用部分 | `573261b64c`、`50febc1b7b`、`44ab236fd8` | 引入 `managed_resources`，首先为 Node/npm 获取与执行接入权限、设置和远端请求。默认管理策略为自动，命令默认允许。 |
+| 2026-12-06 | `fff0cda0b944f191c9fa7eac981e00e45ae581ba` | #67720 | project: Cap matches collected per buffer in project search | 已移植 QMR 适用部分 | `3847ea1571` | 项目搜索每个缓冲区最多收集 10,001 个匹配，用多出的一项标记超过 10,000 上限，避免巨量分配。 |
+| 2026-12-06 | `f6b2faf8e992b85ded26be61797fd3e86beacaf8` | #67844 | Compile tree-sitter queries in parallel | 已移植 | `6c7e9cd7be`、`ca4bcc7f8e` | 并行编译同一语言的 Tree-sitter 查询，再按原顺序应用结果，减少首个缓冲区等待高亮的时间。 |
+| 2026-12-06 | `b072420167828aed5432cf6bb5d4d612da63b89d` | #67860 | Fix taskbar grouping for pinned Zed shortcuts on Windows | 已移植 | `944d7cfd9f` | 让 Windows 进程的 AppUserModelID 与同发布渠道的安装快捷方式一致，修复固定图标分组。 |
+| 2026-12-06 | `bbe809954bc3af6cd90af1c115025d1d57c03568` | #67815 | editor: Skip unneeded per-frame work in layout | 已移植 | `7b780338cd` | 无差异块时提早退出逐词差异布局，并直接借用缩进引导线，省掉每帧一次克隆。 |
+| 2026-12-06 | `d5223e3f345381e4fb9a7c087f2bd56c2b4567f4` | #67865 | Fix elements that stopped filling their row after Taffy 0.16 | 挂起 | — | QMR 保留三个界面。原补丁可套用，但触发回归的布局升级 #67771 尚待适配，应在升级时一起验证。 |
+| 2026-12-06 | `b4711d491ef1b0e67d3b0a7fe36fb3d9ed5b24df` | #67832 | agent_ui: Rebuild deleted-line blocks only when they change | 不适用 | — | 代码与继承自 #67812 的回归测试均在 `agent_ui::InlineAssistant`。QMR 的 Git 差异控件使用独立实现。 |
+| 2026-12-06 | `2593960ff06b1f3e6ad5338b607400621e523d49` | #66285 | gpui: Make window creation asynchronous | 已移植 | `edbd8efebb`、`df9ab09f94` | `App::open_window` 改为返回任务，排队创建窗口，支持取消尚未执行的请求。依赖单例窗口的调用方须跟踪正在进行的打开操作。 |
+| 2026-12-06 | `d21ee128d0220ded9d88b66ebe783b3950dcb89a` | #67826 | editor: Resolve only visible runnables for run indicators | 不适用 | — | QMR 已在 `c272d48d44` 移除 `editor::runnables` 与任务栏指示器。工作区终端和 Jupyter 都不消费这份行索引。后续 #67877 优化同一模块。 |
+| 2026-12-06 | `1a851b9fd32756e5652e08bbdf3677bc96ee58c0` | #67824 | acp_thread: Fix memory leak from images in agent threads | 已移植 QMR 适用部分 | `4c509458f8`、`3b07f5a8bb` | 用共享计数管理 Agent 线程和图片查看器对解码图像的占用，并在移除待加载资源时唤醒等待视图。 |
+| 2026-12-06 | `b4936249a84b108eb641d059ed808ca8c50a5d79` | #67792 | xtask: Resolve git dependencies with existing forks during publishing | 不适用 | — | QMR 的 xtask 有旧的本地发布计划代码，缺上游的 `gpui/release.rs` 及 `publish_gpui.yml`。唯一发布工作流构建 QMR 应用和远程服务，没有 GPUI crate 发包阶段。 |
+| 2026-12-06 | `76de8c16600ce7f21da4f74d3b6ac05ef759a08e` | #67816 | markdown: Make mermaid code selectable and keep diagram placeholders out of copied text | 已移植 | `41ec222d1c`、`3e2737f288` | Mermaid 源码视图接入 Markdown 文本选择，跨图复制及输入法取文时跳过不可见的零宽锚点。 |
+| 2026-12-06 | `1ea0c46595f24351cf461419e81367b8371133fe` | #67868 | gpui_platform: Add realistic_ui and dashboard_table benchmarks | 已移植 | `a4ae21d607`、`58e11de107` | 新增工作区交互和仪表板表格两个 GPUI 基准，支持加载真实字体与图标，Linux 无头基准直接构造文字系统。 |
+| 2026-12-06 | `c486b4eb19163ba5718b8062cf1b2926adb55fec` | #67872 | Update Rust crate rsa to 0.10 [SECURITY] | 已移植 | `a405a431aa` | RPC 将 RustCrypto `rsa` 升至 0.10.0 并使用系统随机源，保留 V0（PKCS#1 v1.5）与 V1（OAEP-SHA256）的密文格式。 |
+| 2026-12-06 | `0b8d056a5f11bb26f25ab3370523102612b20d84` | #67878 | gpui_macos: Rebuild the view's display link when a window becomes visible | 不适用 | — | 触发条件来自 #67486 的视图级显示链路。QMR 使用按显示器共享的 `CVDisplayLink`，没有 `FrameSource::View`。这次修复没有对应调用点。 |
+| 2026-12-06 | `36c5ebed81ffafb8593696b29364ec3daaf1ade5` | #67876 | text: Skip fragments before the range in ranged edit queries | 已移植 | `4aeb218656` | 范围内编辑查询按片段最大 ID 跳过起点以前的整棵子树，加速同文件多摘录编辑和项目搜索全部替换。 |
+| 2026-12-06 | `9ad6cc90cd3f943561d02b7221e1ccd1321a97a6` | #67885 | gpui_d3d11: Extract the GPUI D3D11 renderer into its own crate | 已移植 | `433f4f0d2b`、`58e11de107` | 把 Direct3D 11 渲染、图集、设备恢复及 HLSL 构建从 `gpui_windows` 抽到独立 crate。 |
+| 2026-12-06 | `56c528cfb6dbde41ff0f84bc202c18ce2b33dac1` | #67877 | editor: List tasks once per buffer and language when refreshing runnables | 不适用 | — | 补丁只改 `editor/src/runnables.rs`，QMR 已移除该模块和任务清单。保留的语言服务和 Jupyter 均未调用 `runnable_rows`。 |
+| 2026-12-06 | `1cb7fa678005406068c89fec64bece391960b15b` | #67744 | terminal_view: Add action to open terminal output in a buffer | 已移植 | `0358cbff3c`、`52fb0e9c67` | 为终端增加两个动作，将完整输出（含回滚历史）或选区写入新的未命名编辑器，只在有选区时显示选区菜单项。 |
+| 2026-12-06 | `58980fdf5e00bceff462c4e6422c51abdfa50564` | #67882 | rust: Fix doc test runnables matching unrelated items | 不适用 | — | QMR 保留 Rust 高亮与大纲语法，已移除 `runnables.scm` 和运行指示器。补丁的语法和测试只用于生成运行任务。 |
+| 2026-12-06 | `7c643f4538453dab53a963456a0eed06f12fc8c2` | #67896 | terminal: Build the selection text on demand | 已移植 | `481dcf0eeb` | 把终端选区文本改为每次同步后首次读取时生成并缓存，避免每次绘制都复制整段回滚历史。 |
+| 2026-12-06 | `ce8287d2db6a529656c58b26161187b499652caf` | #66396 | gpui: Add GPU measurements to benchmarks | 已移植 | `a5d418c0e6`、`58e11de107`、`9133dacb22` | GPUI 基准在计时区间外收集 GPU 帧时长、超预算帧数，以及受支持的 WGPU 着色器调用次数。 |
+| 2026-12-06 | `b21f7e9d6703ae971b8c253ccfbbf349ac377089` | #67922 | sandbox: Use Git Bash as the agent's shell when possible | 已移植 QMR 适用部分 | `0d31732ae4` | Windows Agent 沙箱在满足版本条件时可使用 Git Bash，同一提交也修复本地构建 ConPTY 的包版本、目标架构和宿主程序目录。 |
+| 2026-12-06 | `a89384d877a4d89096de0b44895799154bebea01` | #67907 | text: Fix fragment IDs growing with every backward edit | 已移植 | `f28ec0d8ad` | 向后编辑文本时，片段 ID 的剩余间隔足够就先占相邻空位，避免按住退格或逆序合并行时 ID 不断变长。 |
+| 2026-12-06 | `2a9371cbfc3b2a16b0eaa0e943355cd467336680` | #67908 | editor: Skip the block map sync when unfolding buffers that aren't folded | 已移植 | `5dc0ea9b2e` | 展开本未折叠的缓冲区时，跳过对应行的 block map 同步，避免普通输入重建所有摘录映射。 |
+| 2026-12-06 | `4934a63c0a0bfb0bd84981a46fcb67fd26cdeff8` | #67866 | gpui: Fix local anchored elements jumping when switching anchors | 已移植 | `cfef51ca68`、`d2cc505dcb` | GPUI 的局部定位元素切换锚角时先转换为窗口坐标，避免在窗口边缘跳到左上角。 |
+| 2026-12-06 | `f721a93a71ff682ce3a183e5c6967d3235a1a251` | #67870 | quick_action_bar: Attach code actions menu to its button | 已移植 | `0e9cc6665f` | 把工具栏代码操作菜单固定在按钮右下角，并留 8 像素窗口边距。 |
+| 2026-12-06 | `288137fe58bfb84f320720a321fb31de04c4ebcc` | #67926 | gpui_d3d11: Always compile shaders at build time | 挂起 | — | 前置 #67885 已在本轮完成。后续可在 gpui_d3d11/build.rs 适配调试构建、彩色字形 HLSL 与交叉构建输入，再验证 .cso 在异机可用。 |
+| 2026-12-06 | `a8167781ba7d1da68baa180feb89355b3c532f0a` | #67871 | gpui_windows: Apply mouse wheel setting changes without restarting | 已移植 | `37e2f83ed6` | Windows 鼠标滚轮行数和横滚字符数改变时立即刷新，无需重启。 |
+| 2026-12-06 | `344bcda06a42124147911e689684d48a8853ef6b` | #67919 | context_server: Send notifications/cancelled when request times out | 不适用 | — | 补丁只改 `context_server::Client::request_with`。QMR 缺少该 MCP 客户端和注册入口，保留的语言服务器请求走另一套 LSP 实现。 |
 
 ## 挂起
 
@@ -256,12 +362,12 @@ fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先�
 | `ae31872139cb5badeb879ded17ec0ac3eaf36354` | #63613 | remote: Fix switching git worktrees inside a dev container | 上游按每个 IO 任务回收 Docker 代理，同时把 DockerExecConnection::kill 改为空操作。fork 有模拟断开入口。需保留其行为或先决定取舍，并验证并行工作树关闭与真实重连。 | 2026-12-03 |
 | `9f2b32cf31cde408798e321fb0fcd48c47c61590` | #66282 | gpui: Preserve grapheme clusters when truncating text | 缺基线前 #64624 的字素簇测宽能力。待 LineWrapper 与补全菜单可按同一字素边界截断后验证。 | 2026-12-03 |
 | `e442ac5b7dd64dba7b898dcce325ec5ef79b0d11` | #67631 | gpui_web: Honor transparent window backgrounds on WebGPU | WebGPU 透明表面依赖上游 wgpu/naga 成对修订，需与 QMR 当前锁定版本及 Vulkan/WebGL 修复一并验证。 | 2026-12-03 |
-| `60de3892e87860401b8a9340918d6ec1113f85c7` | #66287 | Use native notifications for agent and terminal threads | 工作区终端已有主屏、全屏幕分发和聚焦撤回策略。采用系统通知需要处理这些行为和 QMR 应用身份。 | 2026-12-03 |
+| `60de3892e87860401b8a9340918d6ec1113f85c7` | #66287 | Use native notifications for agent and terminal threads | 本轮 #67860 已接入 Windows 的 QMR 应用身份登记。是否用系统通知替换工作区终端的逐屏分发与聚焦撤回策略仍待决定。 | 2026-12-06 |
 | `579a992fa05b4e28a3c76f503ba9bd8abc63808c` | #67636 | gpui: Reduce workspace dependencies | GPUI 依赖拆分、集合实现与 tracing 订阅有跨平台影响。先核对公共 API 和 test-support 构建图。 | 2026-12-03 |
 | `eadffde6e96b08b7016f44cdaba81d62a91198f2` | #67664 | Remove dead code, orphaned files, and unused config entries | 上游删除的 move_to_project_path 仍被 fork 的 project_diff 调用。需逐个核对公共代码、配置与 fork 仓库规则。 | 2026-12-03 |
 | `48293a780e93c758b15fe947a6a8e235fa6bde91` | #67686 | gpui: Route mouse presses over native views by the usual hitbox rules | 缺 #67311、#67316 原生视图合成和事件分发前置。当前平台无相应的鼠标命中入口。 | 2026-12-03 |
 | `55fd8046c71d7530c7038e1fefa82baf9ab8561a` | #67680 | Remove dead code, orphaned templates, and stale config | 先核对 fork 仍调用的 pane 搜索操作及 PaneDivRegistrar，再划出可以移除的孤立配置和文件。 | 2026-12-03 |
-| `bedb37f6da7ee27b6d3021137eeecbb0b4a59748` | #67659 | Fix GPU sprite atlas memory leaks for images and animations | 需协调 App::drop_image、多窗口所有权与 Metal/WGPU/DirectX 图集回收，验证动画和关闭窗口后的显存。 | 2026-12-03 |
+| `bedb37f6da7ee27b6d3021137eeecbb0b4a59748` | #67659 | Fix GPU sprite atlas memory leaks for images and animations | 本轮 #67824 已移入查看器共享占用计数与最终释放。仍需移植 Metal/WGPU/DirectX 动画图集的分配和逐帧回收，验证显存。 | 2026-12-06 |
 | `73cbec34cbd4a78180aee019643da09ed401d5c9` | #67446 | gpui: Make BoundsTree self-balancing and take advantage of SIMD | BoundsTree 与绘制顺序依赖 #66810、#67443。fork 的内阴影单独计算边界，需验证批次重排。 | 2026-12-03 |
 | `95d025b54fdadd69eec3f1d59ca170777d3c0620` | #67224 | editor: Measure auto-height editors only when their rows change | 自动高度编辑器依赖 #67222 和 #67223 提供的 request_keyed_measured_layout。 | 2026-12-03 |
 | `1e928b8fb744dd1c66b30fa75bf3530b9c4b6457` | #67739 | file_finder: Fix absolute paths for Unix remotes on Windows | Windows 客户端可以正确解析 Unix 远端工作树内的绝对路径。本地 Windows 路径处理沿用原逻辑。工作树外文件的显示与打开仍依赖基线前 #66227（483b746b56）的 Match::Absolute、选择器与工作区打开路径，需补齐后验证。 | 2026-12-03 |
@@ -270,4 +376,8 @@ fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先�
 | `80d66a3b035207e37ec72aed8c86143bcddfd366` | #67695 | Isolate Git panel list keybindings from picker input | 需要适配 fork 的 Git 面板焦点和嵌套菜单上下文，略去不存在的 #66482 分支模式并调整键位测试。 | 2026-12-03 |
 | `0ad6d70f1b520918cffe20dd1a4816a10a702023` | #67752 | editor: Keep hunk controls off the cursor line | 现有 Git hunk 绘制接口要求返回控件。需在单栏、分栏和已暂存视图共同接入可选控件与光标位置。 | 2026-12-03 |
 | `4a587c2f844b5c17722844412e7441d64ca085f4` | #67281 | gpui_windows: Fix reversed RTL text in DirectWrite glyph runs | DirectWrite 双向字形需统一 ShapedGlyphs、基线与跨后端索引约定，单改 Windows 回调无法保证样式段顺序。 | 2026-12-03 |
-| `cebf2de43bfb71cbc8ef1127b523216a788e3d58` | #67661 | git_ui: Improve tab reuse and multi-selection in file diffs | 已移入多选分区修复。切换 diff 基准时复用原标签及保留固定状态的改动需单独验证。 | 2026-12-03 |
+| `9790dd1aee86f8dd2caf07fbeaa3233e759aaaa7` | #67771 | gpui: Update taffy to version 0.16 (#67771) | QMR 固定 0.13.0，测量回调签名更旧，还有设备像素对齐逻辑。先适配 #65950 的 0.15 回调，再升级并联验 #67848、#67865 的控件高度。 | 2026-12-06 |
+| `17f31e432f1b933ff1e1cbcc71b009896a8788b3` | #67848 | platform_title_bar: Fix Windows caption button height (#67848) | QMR 的按钮行仍以相同的最小、最大高度约束，布局引擎为 0.13。文本检查通过，适宜与 #67771 联验标题栏拖动区、系统按钮和菜单分隔线。 | 2026-12-06 |
+| `445c08aa996fbb8adb5c94d682c19f62dc078690` | #67489 | collab: Store the current extension description (#67489) | QMR 目前只在版本表保存描述。原补丁可套用，但只附测试 schema，上游生产迁移在独立仓库。部署 fork 服务端前需确认目标库已加列，或提供对应迁移。 | 2026-12-06 |
+| `d5223e3f345381e4fb9a7c087f2bd56c2b4567f4` | #67865 | Fix elements that stopped filling their row after Taffy 0.16 (#67865) | QMR 保留三个界面。原补丁可套用，但触发回归的布局升级 #67771 尚待适配，应在升级时一起验证。 | 2026-12-06 |
+| `288137fe58bfb84f320720a321fb31de04c4ebcc` | #67926 | gpui_d3d11: Always compile shaders at build time (#67926) | 前置 #67885 已在本轮完成。后续可在 gpui_d3d11/build.rs 适配调试构建、彩色字形 HLSL 与交叉构建输入，再验证 .cso 在异机可用。 | 2026-12-06 |

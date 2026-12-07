@@ -476,6 +476,16 @@ pub enum QuitMode {
     Explicit,
 }
 
+impl QuitMode {
+    fn quits_on_last_window_closed(self) -> bool {
+        match self {
+            Self::Explicit => false,
+            Self::LastWindowClosed => true,
+            Self::Default => !cfg!(target_os = "macos"),
+        }
+    }
+}
+
 /// Controls when GPUI hides the mouse cursor in response to keyboard input.
 ///
 /// Restoration on mouse motion is handled by the platform layer; this enum
@@ -886,6 +896,25 @@ impl GpuiMode {
     }
 }
 
+// All outstanding opens share this guard, including tasks cancelled before their first poll.
+// A successful open disarms the quit requested by a previous last-window close.
+#[derive(Default)]
+struct PendingWindowOpens {
+    deferred_quit: Cell<Option<Weak<dyn Platform>>>,
+}
+
+impl Drop for PendingWindowOpens {
+    fn drop(&mut self) {
+        if let Some(platform) = self
+            .deferred_quit
+            .take()
+            .and_then(|platform| platform.upgrade())
+        {
+            platform.quit();
+        }
+    }
+}
+
 struct PlatformOwnedDrag {
     source_window: WindowId,
     state: PlatformOwnedDragState,
@@ -918,6 +947,7 @@ pub struct App {
     pub(crate) entities: EntityMap,
     pub(crate) new_entity_observers: SubscriberSet<TypeId, NewEntityListener>,
     pub(crate) windows: SlotMap<WindowId, Option<Box<Window>>>,
+    pending_window_opens: Weak<PendingWindowOpens>,
     pub(crate) window_handles: FxHashMap<WindowId, AnyWindowHandle>,
     pub(crate) focus_handles: Arc<RwLock<FocusMap>>,
     pub(crate) keymap: Rc<RefCell<Keymap>>,
@@ -990,7 +1020,7 @@ pub struct App {
     pub(crate) name: Option<&'static str>,
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
 
-    pub(crate) window_update_stack: Vec<WindowId>,
+    pub(crate) window_update_stack: Vec<WindowUpdateEntry>,
     pub(crate) mode: GpuiMode,
     pub(crate) cursor_hide_mode: CursorHideMode,
     pub(crate) reduce_motion: bool,
@@ -1007,6 +1037,12 @@ pub struct App {
     // Otherwise it may report false positives.
     #[cfg(any(test, gpui_leak_detection))]
     _ref_counts: Arc<RwLock<EntityRefCounts>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct WindowUpdateEntry {
+    window_id: WindowId,
+    display_id: Option<DisplayId>,
 }
 
 impl App {
@@ -1059,6 +1095,7 @@ impl App {
                 entities,
                 new_entity_observers: SubscriberSet::new(),
                 windows: SlotMap::with_key(),
+                pending_window_opens: Weak::new(),
                 window_update_stack: Vec::new(),
                 window_handles: FxHashMap::default(),
                 focus_handles: Arc::new(RwLock::new(FocusMap::default())),
@@ -1262,6 +1299,7 @@ impl App {
     /// [`SHUTDOWN_TIMEOUT`] to complete. WebAssembly runs them asynchronously as best-effort cleanup
     /// because its event-loop thread cannot block.
     pub fn shutdown(&mut self) {
+        self.cancel_deferred_quit();
         // Requested first so the final hang poll overlaps with the quit
         // handlers. It's awaited alongside them, within `SHUTDOWN_TIMEOUT`.
         #[cfg(all(feature = "profiler", not(target_family = "wasm")))]
@@ -1352,7 +1390,14 @@ impl App {
 
     /// Gracefully quit the application via the platform's standard routine.
     pub fn quit(&self) {
+        self.cancel_deferred_quit();
         self.platform.quit();
+    }
+
+    fn cancel_deferred_quit(&self) {
+        if let Some(requests) = self.pending_window_opens.upgrade() {
+            requests.deferred_quit.set(None);
+        }
     }
 
     /// Switches the platform between headless and windowed modes.
@@ -1637,10 +1682,64 @@ impl App {
         self.platform.active_window()
     }
 
+    /// Returns the display containing the window that is currently focused at the platform level.
+    pub fn active_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+        let window_id = self.active_window()?.window_id();
+        let display_id = if let Some(state) = self
+            .window_update_stack
+            .iter()
+            .rev()
+            .find(|state| state.window_id == window_id)
+        {
+            state.display_id
+        } else {
+            self.windows.get(window_id)?.as_ref()?.display_id()
+        };
+        self.find_display(display_id?)
+    }
+
+    pub(crate) fn sync_window_update_display(&mut self, window: &Window) {
+        if let Some(state) = self
+            .window_update_stack
+            .iter_mut()
+            .rev()
+            .find(|state| state.window_id == window.handle.id)
+        {
+            state.display_id = window.display_id();
+        }
+    }
+
     /// Opens a new window with the given option and the root view returned by the given function.
     /// The function is invoked with a `Window`, which can be used to interact with window-specific
     /// functionality.
+    ///
+    /// Dropping a pending task cancels the request; dropping it after completion does not close
+    /// the window.
     pub fn open_window<V: 'static + Render>(
+        &mut self,
+        options: crate::WindowOptions,
+        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    ) -> Task<anyhow::Result<WindowHandle<V>>> {
+        if self.quitting {
+            return Task::ready(Err(anyhow::anyhow!("app is quitting")));
+        }
+        let requests = self.pending_window_opens.upgrade().unwrap_or_else(|| {
+            let requests = Rc::new(PendingWindowOpens::default());
+            self.pending_window_opens = Rc::downgrade(&requests);
+            requests
+        });
+        self.spawn(async move |cx: &mut AsyncApp| {
+            let _pending_open = requests;
+            cx.update(|cx| {
+                if cx.quitting {
+                    anyhow::bail!("app is quitting");
+                }
+                cx.open_window_sync(options, build_root_view)
+            })
+        })
+    }
+
+    pub(crate) fn open_window_sync<V: 'static + Render>(
         &mut self,
         options: crate::WindowOptions,
         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
@@ -1650,7 +1749,10 @@ impl App {
             let handle = WindowHandle::new(id);
             match Window::new(handle.into(), options, cx) {
                 Ok(mut window) => {
-                    cx.window_update_stack.push(id);
+                    cx.window_update_stack.push(WindowUpdateEntry {
+                        window_id: id,
+                        display_id: window.display_id(),
+                    });
                     let root_view = build_root_view(&mut window, cx);
                     cx.window_update_stack.pop();
                     window.root.replace(root_view.into());
@@ -1665,6 +1767,7 @@ impl App {
 
                     cx.window_handles.insert(id, window.handle);
                     cx.windows.get_mut(id).unwrap().replace(Box::new(window));
+                    cx.cancel_deferred_quit();
                     Ok(handle)
                 }
                 Err(e) => {
@@ -2107,6 +2210,9 @@ impl App {
     /// By default, [`QuitMode::Default`] is used.
     pub fn set_quit_mode(&mut self, mode: QuitMode) {
         self.quit_mode = mode;
+        if !mode.quits_on_last_window_closed() {
+            self.cancel_deferred_quit();
+        }
     }
 
     /// Sets whether the application participates in the system's foreground UI.
@@ -2934,18 +3040,15 @@ impl App {
     /// Checks if the given action is bound in the current context, as defined by the app's current focus,
     /// the bindings in the element tree, and any global action listeners.
     pub fn is_action_available(&mut self, action: &dyn Action) -> bool {
-        let mut action_available = false;
         if let Some(window) = self.active_window()
             && let Ok(window_action_available) =
                 window.update(self, |_, window, cx| window.is_action_available(action, cx))
         {
-            action_available = window_action_available;
+            return window_action_available;
         }
 
-        action_available
-            || self
-                .global_action_listeners
-                .contains_key(&action.as_any().type_id())
+        self.global_action_listeners
+            .contains_key(&action.as_any().type_id())
     }
 
     /// Sets the menu bar for this application. This will replace any existing menu bar.
@@ -3171,9 +3274,32 @@ impl App {
     }
 
     /// Remove an asset from GPUI's cache
+    ///
+    /// Views waiting for a pending load are notified, so they request the asset again.
     pub fn remove_asset<A: Asset>(&mut self, source: &A::Source) {
+        self.take_asset_entry::<A>(source);
+    }
+
+    pub(crate) fn take_asset_entry<A: Asset>(
+        &mut self,
+        source: &A::Source,
+    ) -> Option<Box<CachedLoad<A::Output>>> {
         let asset_id = (TypeId::of::<A>(), hash(source));
-        self.loading_assets.remove(&asset_id);
+        let entry = self
+            .loading_assets
+            .remove(&asset_id)?
+            .downcast::<CachedLoad<A::Output>>()
+            .ok()?;
+        let views = entry.take_waiting_views();
+        if !views.is_empty() {
+            // Deferred, because a notification during a draw does not schedule a frame.
+            self.defer(move |cx| {
+                for view in views {
+                    cx.notify(view);
+                }
+            });
+        }
+        Some(entry)
     }
 
     /// Check whether an asset is present in GPUI's cache (loading or loaded),
@@ -3314,7 +3440,10 @@ impl App {
 
             let root_view = window.root.clone().unwrap();
 
-            cx.window_update_stack.push(window.handle.id);
+            cx.window_update_stack.push(WindowUpdateEntry {
+                window_id: window.handle.id,
+                display_id: window.display_id(),
+            });
             update(Some((root_view, &mut window, cx)));
             fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
                 cx.window_update_stack.pop();
@@ -3341,14 +3470,14 @@ impl App {
                         true
                     });
 
-                    let quit_on_empty = match cx.quit_mode {
-                        QuitMode::Explicit => false,
-                        QuitMode::LastWindowClosed => true,
-                        QuitMode::Default => cfg!(not(target_os = "macos")),
-                    };
-
-                    if quit_on_empty && cx.windows.is_empty() {
-                        cx.quit();
+                    if cx.windows.is_empty() && cx.quit_mode.quits_on_last_window_closed() {
+                        if let Some(requests) = cx.pending_window_opens.upgrade() {
+                            requests
+                                .deferred_quit
+                                .set(Some(Rc::downgrade(&cx.platform)));
+                        } else {
+                            cx.quit();
+                        }
                     }
                 } else {
                     cx.windows.get_mut(window_id)?.replace(window);
@@ -3399,7 +3528,7 @@ impl AppContext for App {
             cx.push_effect(Effect::EntityCreated {
                 entity: handle.into_any(),
                 tid: TypeId::of::<T>(),
-                window: cx.window_update_stack.last().cloned(),
+                window: cx.window_update_stack.last().map(|entry| entry.window_id),
             });
 
             cx.entities.insert(slot, entity)
@@ -3745,6 +3874,7 @@ mod test {
     use crate::{
         AppContext, Context, Empty, FallbackFontClass, IntoElement, MissingGlyph, Render,
         SystemWindowTab, SystemWindowTabController, TestAppContext, Window, WindowId,
+        WindowOptions,
     };
 
     #[gpui::test]
@@ -3876,6 +4006,58 @@ mod test {
             assert_eq!(tab_ids(controller, ids[2]), vec![ids[2]]);
             assert_eq!(tab_ids(controller, ids[3]), vec![ids[3]]);
         });
+    }
+
+    #[gpui::test]
+    fn active_display_is_available_during_window_update(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Empty);
+        window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                let display = cx.active_display().expect("active window has a display");
+                assert_eq!(Some(display.id()), window.display_id());
+            })
+            .expect("window exists");
+    }
+
+    #[gpui::test]
+    async fn open_window_rejects_requests_while_quitting(cx: &mut TestAppContext) {
+        let async_app = cx.update(|cx| cx.to_async());
+        cx.update(|cx| cx.quitting = true);
+        let app_request =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+        let async_request =
+            async_app.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty));
+        assert_eq!(
+            app_request.await.unwrap_err().to_string(),
+            "app is quitting"
+        );
+        assert_eq!(
+            async_request.await.unwrap_err().to_string(),
+            "app is quitting"
+        );
+        assert!(cx.windows().is_empty());
+        cx.update(|cx| cx.quitting = false);
+    }
+
+    #[gpui::test]
+    async fn open_window_rechecks_quitting_when_request_executes(cx: &mut TestAppContext) {
+        let async_app = cx.update(|cx| cx.to_async());
+        let app_request =
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty)));
+        let async_request =
+            async_app.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Empty));
+        cx.update(|cx| cx.quitting = true);
+        assert_eq!(
+            app_request.await.unwrap_err().to_string(),
+            "app is quitting"
+        );
+        assert_eq!(
+            async_request.await.unwrap_err().to_string(),
+            "app is quitting"
+        );
+        assert!(cx.windows().is_empty());
+        cx.update(|cx| cx.quitting = false);
     }
 
     struct RenderCounter(Rc<Cell<usize>>);

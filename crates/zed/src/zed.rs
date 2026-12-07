@@ -298,30 +298,6 @@ pub fn init(cx: &mut App) {
     });
 }
 
-fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
-    #[cfg(target_os = "macos")]
-    {
-        WorkspaceSettings::get_global(cx)
-            .on_last_window_closed
-            .is_quit_app()
-            .then(|| {
-                cx.on_window_closed(|cx, _window_id| {
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                })
-            })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Some(cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        }))
-    }
-}
-
 pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowOptions {
     let display = display_uuid.and_then(|uuid| {
         cx.displays()
@@ -392,13 +368,23 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
 }
 
 pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
-    let mut _on_close_subscription = bind_on_window_closed(cx);
-    cx.observe_global::<SettingsStore>(move |cx| {
-        // A 1.92 regression causes unused-assignment to trigger on this variable.
-        _ = _on_close_subscription.is_some();
-        _on_close_subscription = bind_on_window_closed(cx);
-    })
-    .detach();
+    #[cfg(target_os = "macos")]
+    {
+        let update_quit_mode = |cx: &mut App| {
+            let mode = if WorkspaceSettings::get_global(cx)
+                .on_last_window_closed
+                .is_quit_app()
+            {
+                gpui::QuitMode::LastWindowClosed
+            } else {
+                gpui::QuitMode::Explicit
+            };
+            cx.set_quit_mode(mode);
+        };
+        update_quit_mode(cx);
+        cx.observe_global::<SettingsStore>(update_quit_mode)
+            .detach();
+    }
 
     init_cursor_hide_mode(cx);
     init_app_appearance(cx);
@@ -1335,6 +1321,10 @@ fn initialize_pane(
     });
 }
 
+struct PendingAboutWindow;
+
+impl gpui::Global for PendingAboutWindow {}
+
 fn open_about_window(cx: &mut App) {
     fn about_window_icon(release_channel: ReleaseChannel) -> Arc<Image> {
         let bytes = match release_channel {
@@ -1518,13 +1508,17 @@ fn open_about_window(cx: &mut App) {
             .log_err();
         return;
     }
+    if cx.has_global::<PendingAboutWindow>() {
+        return;
+    }
+    cx.set_global(PendingAboutWindow);
 
     let window_size = Size {
         width: px(440.),
         height: px(300.),
     };
 
-    cx.open_window(
+    let open_window = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(i18n::text("About QMR Zed", cx)),
@@ -1545,8 +1539,15 @@ fn open_about_window(cx: &mut App) {
             focus_handle.focus(window, cx);
             about_window
         },
-    )
-    .log_err();
+    );
+    cx.spawn(async move |cx| {
+        let result = open_window.await;
+        cx.update(|cx| {
+            cx.remove_global::<PendingAboutWindow>();
+        });
+        result.map(|_| ())
+    })
+    .detach_and_log_err(cx);
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2579,7 +2580,6 @@ mod tests {
     use http_client::BlockedHttpClient;
     use language::LanguageRegistry;
     use languages::{markdown_lang, rust_lang};
-    use node_runtime::NodeRuntime;
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
 
@@ -2854,16 +2854,18 @@ mod tests {
 
         server_cx.update(HeadlessProject::init);
         let http_client = Arc::new(BlockedHttpClient);
-        let node_runtime = NodeRuntime::unavailable();
         let languages = Arc::new(LanguageRegistry::new(server_cx.executor()));
         let extension_host_proxy = Arc::new(ExtensionHostProxy::new());
         let _headless = server_cx.new(|cx| {
             HeadlessProject::new(
                 HeadlessAppState {
-                    session: server_session,
+                    session: server_session.clone(),
                     fs: remote_fs,
                     http_client,
-                    node_runtime,
+                    managed_resources: HeadlessProject::create_managed_resources(
+                        server_session,
+                        cx,
+                    ),
                     languages,
                     extension_host_proxy,
                     startup_time: std::time::Instant::now(),
@@ -5978,7 +5980,7 @@ mod tests {
         cx.set_global(settings);
         let languages = LanguageRegistry::test(cx.executor());
         let languages = Arc::new(languages);
-        let node_runtime = node_runtime::NodeRuntime::unavailable();
+        let node_runtime = cx.new(|_| managed_resources::ManagedResourceStore::default());
         cx.update(|cx| {
             languages::init(languages.clone(), fs, node_runtime, cx);
         });

@@ -13,7 +13,10 @@ use gpui::{
 use paths::local_settings_file_relative_path;
 use schemars::{JsonSchema, json_schema};
 use serde_json::Value;
-use settings_content::{CommandAliasTarget, ParseStatus};
+use settings_content::{
+    CommandAliasTarget, ParseStatus, ResourceManagement, ResourcePermission,
+    ResourcePermissionsContent,
+};
 use std::{
     any::{Any, TypeId, type_name},
     fmt::Debug,
@@ -42,6 +45,82 @@ use crate::{
 };
 
 use settings_json::{infer_json_indent_size, update_value_in_json_text};
+
+fn update_single_rule_in_array(
+    text: &mut String,
+    path: &[&str],
+    tab_size: usize,
+    old: &[Value],
+    new: &[Value],
+    edits: &mut Vec<(Range<usize>, String)>,
+) -> bool {
+    let index = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let index_key = format!("#{index}");
+    let mut item_path = path.to_vec();
+    item_path.push(&index_key);
+    let (range, replacement) = match (&old[index..], &new[index..]) {
+        ([before, old_tail @ ..], [after, new_tail @ ..]) if old_tail == new_tail => {
+            let mut before = before.clone();
+            if let Some(commands) = before.get_mut("commands")
+                && let Some(old_items) = commands.as_array()
+                && let Some(new_items) = after.get("commands").and_then(Value::as_array)
+                && old_items != new_items
+            {
+                let mut command_path = item_path.clone();
+                command_path.push("commands");
+                if update_single_rule_in_array(
+                    text,
+                    &command_path,
+                    tab_size,
+                    old_items,
+                    new_items,
+                    edits,
+                ) {
+                    *commands = Value::Array(new_items.clone());
+                }
+            }
+            update_value_in_json_text(text, &mut item_path, tab_size, &before, after, edits);
+            return true;
+        }
+        (old_tail, [added, new_tail @ ..]) if old_tail == new_tail => {
+            if old_tail.is_empty() {
+                settings_json::replace_value_in_json_text(
+                    text,
+                    &item_path,
+                    tab_size,
+                    Some(added),
+                    None,
+                )
+            } else {
+                // The indexed editor gives the exact byte range of the following rule.
+                let (next, _) = settings_json::replace_value_in_json_text(
+                    text,
+                    &item_path,
+                    tab_size,
+                    Some(&Value::Null),
+                    None,
+                );
+                let indent = text[..next.start].rsplit('\n').next().unwrap_or_default();
+                let insertion = if indent.trim().is_empty() {
+                    format!(
+                        "{},\n{indent}",
+                        settings_json::to_pretty_json(added, tab_size, indent.len())
+                    )
+                } else {
+                    format!("{added}, ")
+                };
+                (next.start..next.start, insertion)
+            }
+        }
+        ([_, old_tail @ ..], new_tail) if old_tail == new_tail => {
+            settings_json::replace_value_in_json_text(text, &item_path, tab_size, None, None)
+        }
+        _ => return false,
+    };
+    text.replace_range(range.clone(), &replacement);
+    edits.push((range, replacement));
+    true
+}
 
 pub const LSP_SETTINGS_SCHEMA_URL_PREFIX: &str = "zed://schemas/settings/lsp/";
 
@@ -159,6 +238,14 @@ pub struct SettingsStore {
 
     extension_settings: Option<Box<SettingsContent>>,
     server_settings: Option<Box<SettingsContent>>,
+    // An input that failed to load must not inherit permissive defaults until it has a
+    // valid snapshot. A later bad edit keeps that input's last valid settings.
+    resource_policy_loaded: BTreeMap<SettingsFile, bool>,
+    client_resource_policy_unavailable: bool,
+    // The desktop's effective resource policy, synced to a remote host. It replaces the
+    // policy derived from the synced user file, which cannot see the desktop's active
+    // profile or its OS and release-channel overrides. Host settings still apply on top.
+    client_resource_permissions: Option<ResourcePermissionsContent>,
 
     language_semantic_token_rules: HashMap<SharedString, SemanticTokenRules>,
 
@@ -320,6 +407,9 @@ impl SettingsStore {
             default_settings: default_settings.clone(),
             global_settings: None,
             server_settings: None,
+            resource_policy_loaded: BTreeMap::default(),
+            client_resource_policy_unavailable: false,
+            client_resource_permissions: None,
             user_settings: None,
             extension_settings: None,
             language_semantic_token_rules: HashMap::default(),
@@ -507,6 +597,73 @@ impl SettingsStore {
         self.user_settings.as_ref()
     }
 
+    /// Whether editing resource rules in the base user file can affect this settings store.
+    pub fn can_persist_user_resource_rule(&self, cx: &App) -> bool {
+        if self.resource_policy_unavailable() {
+            return false;
+        }
+        let has_rules = |settings: &SettingsContent| {
+            settings
+                .experimental
+                .permissions
+                .as_ref()
+                .is_some_and(|p| p.resources.is_some())
+        };
+        if self.server_settings.as_deref().is_some_and(has_rules) {
+            return false;
+        }
+        if let Some(user) = self.user_settings.as_ref() {
+            if user.for_profile(cx).is_some_and(|profile| {
+                profile.base == ProfileBase::Default || has_rules(&profile.settings)
+            }) || user.for_os().is_some_and(has_rules)
+                || user.for_release_channel().is_some_and(has_rules)
+            {
+                return false;
+            }
+            if has_rules(&user.content) {
+                return true;
+            }
+        }
+        // Introducing an array here would replace all resource rules inherited from lower layers.
+        self.merged_settings
+            .experimental
+            .permissions
+            .as_ref()
+            .and_then(|permissions| permissions.resources.as_ref())
+            .is_none_or(Vec::is_empty)
+    }
+
+    pub fn resource_policy_unavailable(&self) -> bool {
+        self.client_resource_policy_unavailable
+            || self.resource_policy_loaded.values().any(|loaded| !loaded)
+    }
+
+    pub fn set_client_resource_policy_unavailable(&mut self, unavailable: bool, cx: &mut App) {
+        if self.client_resource_policy_unavailable != unavailable {
+            self.client_resource_policy_unavailable = unavailable;
+            self.recompute_values(None, cx);
+        }
+    }
+
+    pub fn set_client_resource_permissions(
+        &mut self,
+        permissions: Option<ResourcePermissionsContent>,
+        cx: &mut App,
+    ) {
+        if self.client_resource_permissions != permissions {
+            self.client_resource_permissions = permissions;
+            self.recompute_values(None, cx);
+        }
+    }
+
+    fn note_resource_policy_load(&mut self, file: SettingsFile, parsed: bool) {
+        if parsed {
+            self.resource_policy_loaded.insert(file, true);
+        } else {
+            self.resource_policy_loaded.entry(file).or_insert(false);
+        }
+    }
+
     /// Get the default settings content as a raw JSON value.
     pub fn raw_default_settings(&self) -> &SettingsContent {
         &self.default_settings
@@ -568,6 +725,7 @@ impl SettingsStore {
     fn update_settings_file_inner(
         &self,
         fs: Arc<dyn Fs>,
+        server_settings: bool,
         update: Box<dyn Send + FnOnce(String, AsyncApp) -> Result<String>>,
     ) -> oneshot::Receiver<Result<()>> {
         let (tx, rx) = oneshot::channel::<Result<()>>();
@@ -602,7 +760,11 @@ impl SettingsStore {
                         }
 
                         cx.update_global(|store: &mut SettingsStore, cx| {
-                            store.set_user_settings(&new_text, cx).result().map(|_| ())
+                            if server_settings {
+                                store.set_server_settings(&new_text, cx)
+                            } else {
+                                store.set_user_settings(&new_text, cx).result().map(|_| ())
+                            }
                         })
                     }
                     .await;
@@ -638,6 +800,7 @@ impl SettingsStore {
         let mut update = Some(update);
         self.update_settings_file_inner(
             fs,
+            false,
             Box::new(move |old_text: String, cx: AsyncApp| {
                 cx.read_global(|store: &SettingsStore, cx| {
                     store.new_text_for_update_inner(old_text, &mut |content| {
@@ -655,9 +818,27 @@ impl SettingsStore {
     ) -> oneshot::Receiver<Result<()>> {
         self.update_settings_file_inner(
             fs,
+            false,
             Box::new(move |old_text: String, cx: AsyncApp| {
                 cx.read_global(|store: &SettingsStore, _cx| {
                     store.get_vscode_edits(old_text, &vscode_settings)
+                })
+            }),
+        )
+    }
+
+    /// Writes this host's settings file and applies it to the server settings layer.
+    pub fn update_server_settings_file(
+        &self,
+        fs: Arc<dyn Fs>,
+        update: impl 'static + Send + FnOnce(&mut SettingsContent),
+    ) -> oneshot::Receiver<Result<()>> {
+        self.update_settings_file_inner(
+            fs,
+            true,
+            Box::new(move |old_text, cx| {
+                cx.read_global(|store: &SettingsStore, _| {
+                    store.new_text_for_update(old_text, update)
                 })
             }),
         )
@@ -907,13 +1088,32 @@ impl SettingsStore {
         let mut new_content = old_content.clone();
         update(&mut new_content.content);
 
-        let old_value = serde_json::to_value(&old_content).unwrap();
+        let mut old_value = serde_json::to_value(&old_content).unwrap();
         let new_value = serde_json::to_value(new_content).unwrap();
 
         let mut key_path = Vec::new();
         let mut edits = Vec::new();
         let tab_size = infer_json_indent_size(&text);
         let mut text = text.to_string();
+        // Resource arrays are ordered policies. Keep untouched rules (including comments
+        // and fields this client doesn't recognize) in their original text.
+        let rules_path = "/experimental/permissions/resources";
+        if let Some(old_rules) = old_value.pointer_mut(rules_path)
+            && let Some(old_items) = old_rules.as_array()
+            && let Some(new_rules) = new_value.pointer(rules_path)
+            && let Some(new_items) = new_rules.as_array()
+            && old_items != new_items
+            && update_single_rule_in_array(
+                &mut text,
+                &["experimental", "permissions", "resources"],
+                tab_size,
+                old_items,
+                new_items,
+                &mut edits,
+            )
+        {
+            *old_rules = new_rules.clone();
+        }
         update_value_in_json_text(
             &mut text,
             &mut key_path,
@@ -983,10 +1183,11 @@ impl SettingsStore {
             SettingsFile::User,
         );
 
+        self.note_resource_policy_load(SettingsFile::User, settings.is_some());
         if let Some(settings) = settings {
             self.user_settings = Some(settings);
-            self.recompute_values(None, cx);
         }
+        self.recompute_values(None, cx);
         return parse_result;
     }
 
@@ -1010,10 +1211,11 @@ impl SettingsStore {
             SettingsFile::Global,
         );
 
+        self.note_resource_policy_load(SettingsFile::Global, settings.is_some());
         if let Some(settings) = settings {
             self.global_settings = Some(Box::new(settings));
-            self.recompute_values(None, cx);
         }
+        self.recompute_values(None, cx);
         return parse_result;
     }
 
@@ -1022,17 +1224,16 @@ impl SettingsStore {
         server_settings_content: &str,
         cx: &mut App,
     ) -> Result<()> {
-        let settings = if server_settings_content.is_empty() {
-            None
+        let parsed = if server_settings_content.is_empty() {
+            Ok(None)
         } else {
-            Option::<SettingsContent>::parse_json_with_comments(server_settings_content)?
+            Option::<SettingsContent>::parse_json_with_comments(server_settings_content)
         };
 
-        // Rewrite the server settings into a content type
-        self.server_settings = settings.map(|settings| Box::new(settings));
-
+        self.note_resource_policy_load(SettingsFile::Server, parsed.is_ok());
+        let result = parsed.map(|settings| self.server_settings = settings.map(Box::new));
         self.recompute_values(None, cx);
-        Ok(())
+        result
     }
 
     /// Sets language-specific semantic token rules.
@@ -1384,7 +1585,17 @@ impl SettingsStore {
                     merged.merge_from(&profile.settings);
                 }
             }
+            if let Some(permissions) = &self.client_resource_permissions {
+                merged.experimental.permissions = Some(permissions.clone());
+            }
             merged.merge_from_option(self.server_settings.as_deref());
+            if self.resource_policy_unavailable() {
+                merged.experimental.permissions = Some(ResourcePermissionsContent {
+                    default: Some(ResourcePermission::Denied),
+                    management: Some(ResourceManagement::Never),
+                    resources: Some(Vec::new()),
+                });
+            }
 
             // Merge `disable_ai` from all project/local settings into the global value.
             // Since `SaturatingBool` uses OR logic, if any project has `disable_ai: true`,
@@ -1976,6 +2187,329 @@ mod tests {
             store.get::<AutoUpdateSetting>(None),
             &AutoUpdateSetting { auto_update: false }
         );
+    }
+
+    #[gpui::test]
+    fn editing_resource_rules_preserves_unrelated_jsonc(cx: &mut App) {
+        use settings_content::{NpmResourceId, ResourceId, ResourcePermission};
+        let store = SettingsStore::new(cx, &test_settings());
+        let untouched =
+            r#"{ "resource": "npm", /* retain this explanation */ "future_field": 12 }"#;
+        let mut text =
+            format!(r#"{{"experimental":{{"permissions":{{"resources":[{untouched}]}}}}}}"#);
+        let id = ResourceId::Npm {
+            payload: NpmResourceId {
+                name: "node".into(),
+            },
+        };
+        for permission in [
+            Some(ResourcePermission::Denied),
+            Some(ResourcePermission::Allowed),
+            None,
+        ] {
+            text = store
+                .new_text_for_update(text, |settings| {
+                    settings
+                        .experimental
+                        .permissions
+                        .as_mut()
+                        .unwrap()
+                        .set_management_permission(id.clone(), permission);
+                })
+                .unwrap();
+            assert!(text.contains(untouched));
+            let parsed: SettingsContent = settings_json::parse_json_with_comments(&text).unwrap();
+            let rules = parsed.experimental.permissions.unwrap();
+            assert_eq!(
+                rules.resource(&id).unwrap().management,
+                permission.map(Into::into)
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn updating_commands_keeps_other_commands_and_resource_rules(cx: &mut App) {
+        use settings_content::{
+            CommandPermissionRule, NpmCommandKind, ResourcePermission, ResourcePermissionContent,
+        };
+        fn rules(settings: &mut SettingsContent) -> &mut Vec<ResourcePermissionContent> {
+            settings
+                .experimental
+                .permissions
+                .as_mut()
+                .unwrap()
+                .resources
+                .as_mut()
+                .unwrap()
+        }
+        let store = SettingsStore::new(cx, &test_settings());
+        let other_command =
+            r#"{ "command": "install", /* do not discard */ "permission": "denied", "extra": 1 }"#;
+        let other_resource = r#"{ "resource": "npm", /* preserve this too */ "extra": 2 }"#;
+        let text = format!(
+            r#"{{"experimental":{{"permissions":{{"resources":[{{"resource":"npm","commands":[{other_command}]}}, {other_resource}]}}}}}}"#
+        );
+        let text = store
+            .new_text_for_update(text, |settings| {
+                rules(settings)[0].commands.push(CommandPermissionRule {
+                    command: NpmCommandKind::BinaryPath,
+                    permission: ResourcePermission::Prompt,
+                });
+            })
+            .unwrap();
+        let text = store
+            .new_text_for_update(text, |settings| {
+                rules(settings)[0].commands[1].permission = ResourcePermission::Allowed;
+            })
+            .unwrap();
+        assert!(text.contains(other_command), "{text}");
+        assert!(text.contains(other_resource), "{text}");
+        let mut parsed = settings_json::parse_json_with_comments(&text).unwrap();
+        assert_eq!(
+            rules(&mut parsed)[0].commands[1].permission,
+            ResourcePermission::Allowed
+        );
+
+        for (existing, expected_len) in [("", 1), (other_resource, 2)] {
+            let text =
+                format!(r#"{{"experimental":{{"permissions":{{"resources":[{existing}]}}}}}}"#);
+            let text = store
+                .new_text_for_update(text, |settings| {
+                    rules(settings).push(
+                        serde_json::from_str(r#"{"resource":"npm","management":"never"}"#).unwrap(),
+                    );
+                })
+                .unwrap();
+            let mut parsed = settings_json::parse_json_with_comments(&text).unwrap();
+            assert_eq!(rules(&mut parsed).len(), expected_len);
+            assert!(text.contains(existing));
+        }
+    }
+
+    #[gpui::test]
+    fn remembered_resource_rules_require_an_effective_user_layer(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        cx.set_global(ActiveSettingsProfileName("work".into()));
+        let override_rules = serde_json::json!({"experimental":{"permissions":{"resources":[]}}});
+        for (content, expected) in [
+            (serde_json::json!({}), true),
+            (
+                serde_json::json!({"profiles":{"work":{"settings":{"experimental":{"permissions":{"management":"ask"}}}}}}),
+                true,
+            ),
+            (
+                serde_json::json!({"profiles":{"work":{"settings":override_rules}}}),
+                false,
+            ),
+            (
+                serde_json::json!({"profiles":{"work":{"base":"default"}}}),
+                false,
+            ),
+            (
+                serde_json::json!({(std::env::consts::OS):override_rules}),
+                false,
+            ),
+            (
+                serde_json::json!({(release_channel::RELEASE_CHANNEL.dev_name()):override_rules}),
+                false,
+            ),
+        ] {
+            store
+                .set_user_settings(&content.to_string(), cx)
+                .expect("user settings");
+            assert_eq!(
+                store.can_persist_user_resource_rule(cx),
+                expected,
+                "{content}"
+            );
+        }
+        store
+            .set_user_settings("{}", cx)
+            .expect("base user settings");
+        store.set_global_settings(r#"{"experimental":{"permissions":{"resources":[{"resource":"npm","management":"never"}]}}}"#, cx).expect("inherited rules");
+        assert!(!store.can_persist_user_resource_rule(cx));
+        store
+            .set_user_settings(&override_rules.to_string(), cx)
+            .expect("user-owned rules");
+        assert!(store.can_persist_user_resource_rule(cx));
+    }
+
+    #[gpui::test]
+    fn host_management_policy_preserves_synced_command_rules(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        let rules = serde_json::json!([{
+            "resource": "npm",
+            "management": null,
+            "commands": [{"command": "install", "permission": "prompt"}]
+        }]);
+        store
+            .set_user_settings(
+                &serde_json::json!({
+                    "experimental": {"permissions": {
+                        "default": "allowed",
+                        "management": "ask",
+                        "resources": rules
+                    }}
+                })
+                .to_string(),
+                cx,
+            )
+            .unwrap();
+        store
+            .set_server_settings(
+                r#"{
+            "experimental": {"permissions": {"management": "automatic"}}
+        }"#,
+                cx,
+            )
+            .expect("valid host settings");
+
+        let permissions = serde_json::to_value(
+            store
+                .merged_settings()
+                .experimental
+                .permissions
+                .as_ref()
+                .expect("permissions"),
+        )
+        .expect("serialize permissions");
+        assert_eq!(permissions["management"], "automatic");
+        assert_eq!(permissions["default"], "allowed");
+        assert_eq!(permissions["resources"], rules);
+
+        let serialized = serde_json::to_value(store.merged_settings()).expect("serialize settings");
+        assert_eq!(serialized["experimental"]["permissions"], permissions);
+        assert!(serialized.get("experimental.permissions").is_none());
+
+        let host = serde_json::to_value(
+            store
+                .server_settings
+                .as_ref()
+                .expect("host settings")
+                .experimental
+                .permissions
+                .as_ref()
+                .expect("host permissions"),
+        )
+        .expect("serialize host permissions");
+        assert!(
+            host.get("resources").is_none(),
+            "serializing omitted rules must not turn them into an explicit empty override"
+        );
+
+        store
+            .set_server_settings(r#"{"experimental":{"permissions":{"resources":[]}}}"#, cx)
+            .expect("explicit empty override");
+        assert_eq!(
+            store
+                .merged_settings()
+                .experimental
+                .permissions
+                .as_ref()
+                .expect("permissions")
+                .resources,
+            Some(Vec::new())
+        );
+    }
+
+    #[gpui::test]
+    fn malformed_command_policy_on_startup_suspends_operations_until_repaired(cx: &mut App) {
+        let invalid = serde_json::json!({"experimental":{"permissions":{"resources":[
+            {"resource":"npm","commands":[{"command":"unknown","permission":"denied"}]}
+        ]}}});
+        for content in [invalid.clone(), serde_json::json!({"windows": invalid})] {
+            let mut store = SettingsStore::new(cx, &test_settings());
+            assert!(
+                store
+                    .set_user_settings(&content.to_string(), cx)
+                    .result()
+                    .is_err()
+            );
+            let permissions = store
+                .merged_settings()
+                .experimental
+                .permissions
+                .as_ref()
+                .unwrap();
+            assert_eq!(permissions.default, Some(ResourcePermission::Denied));
+            assert_eq!(permissions.management, Some(ResourceManagement::Never));
+            assert_eq!(permissions.resources, Some(Vec::new()));
+            assert!(store.raw_user_settings().is_none());
+            assert!(!store.can_persist_user_resource_rule(cx));
+
+            store
+                .set_user_settings("", cx)
+                .expect("removed invalid policy");
+            assert!(!store.resource_policy_unavailable());
+            assert!(store.can_persist_user_resource_rule(cx));
+            let permissions = store
+                .merged_settings()
+                .experimental
+                .permissions
+                .as_ref()
+                .unwrap();
+            assert_eq!(permissions.default, Some(ResourcePermission::Allowed));
+            assert_eq!(permissions.management, Some(ResourceManagement::Automatic));
+        }
+    }
+
+    #[gpui::test]
+    fn cold_server_and_global_settings_fail_independently(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        assert!(store.set_server_settings("{", cx).is_err());
+        assert!(store.set_global_settings("{", cx).result().is_err());
+        store
+            .set_server_settings("", cx)
+            .expect("empty server policy");
+        assert!(store.resource_policy_unavailable());
+        store
+            .set_global_settings("{}", cx)
+            .expect("repaired global policy");
+        assert!(!store.resource_policy_unavailable());
+        assert!(store.set_server_settings("{", cx).is_err());
+        assert!(
+            !store.resource_policy_unavailable(),
+            "keep last valid empty server policy"
+        );
+    }
+
+    #[gpui::test]
+    fn malformed_command_policy_preserves_last_valid_settings(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        store
+            .set_user_settings(
+                r#"{"experimental":{"permissions":{"default":"denied"}}}"#,
+                cx,
+            )
+            .expect("valid policy");
+        for command in [
+            serde_json::json!("unknown"),
+            serde_json::json!({"kind":"install"}),
+        ] {
+            let invalid = serde_json::json!({"experimental":{"permissions":{
+                "default":"allowed",
+                "resources":[{"resource":"npm","commands":[
+                    {"command":"install","permission":"allowed"},
+                    {"command":command,"permission":"denied"}
+                ]}]
+            }}});
+            assert!(
+                store
+                    .set_user_settings(&invalid.to_string(), cx)
+                    .result()
+                    .is_err()
+            );
+            assert_eq!(
+                store
+                    .merged_settings()
+                    .experimental
+                    .permissions
+                    .as_ref()
+                    .expect("policy retained")
+                    .default,
+                Some(settings_content::ResourcePermission::Denied)
+            );
+        }
     }
 
     #[track_caller]

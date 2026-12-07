@@ -16,7 +16,7 @@ pub use settings::DirenvSettings;
 pub use settings::LspSettings;
 use settings::{
     EditorconfigEvent, InvalidSettingsError, LocalSettingsKind, LocalSettingsPath, RegisterSetting,
-    SemanticTokenRules, Settings, SettingsStore,
+    ResourcePermissionsContent, SemanticTokenRules, Settings, SettingsStore,
 };
 use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use util::{ResultExt, rel_path::RelPath};
@@ -642,6 +642,10 @@ pub struct SettingsObserver {
 impl SettingsObserver {
     pub fn init(client: &AnyProtoClient) {
         client.add_entity_message_handler(Self::handle_update_worktree_settings);
+    }
+
+    pub fn init_headless(client: &AnyProtoClient) {
+        Self::init(client);
         client.add_entity_message_handler(Self::handle_update_user_settings);
     }
 
@@ -742,28 +746,37 @@ impl SettingsObserver {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut user_settings_watcher = None;
-        if cx.try_global::<SettingsStore>().is_some() {
-            if let Some(upstream_client) = upstream_client {
-                let mut user_settings = None;
-                user_settings_watcher = Some(cx.observe_global::<SettingsStore>(move |_, cx| {
-                    if let Some(new_settings) = cx.global::<SettingsStore>().raw_user_settings() {
-                        if Some(new_settings) != user_settings.as_ref() {
-                            if let Some(new_settings_string) =
-                                serde_json::to_string(new_settings).ok()
-                            {
-                                user_settings = Some(new_settings.clone());
-                                upstream_client
-                                    .send(proto::UpdateUserSettings {
-                                        project_id: REMOTE_SERVER_PROJECT_ID,
-                                        contents: new_settings_string,
-                                    })
-                                    .log_err();
-                            }
-                        }
-                    }
-                }));
-            }
-        };
+        if let Some(settings) = cx.try_global::<SettingsStore>()
+            && let Some(upstream_client) = upstream_client
+        {
+            let mut previous_settings = None;
+            let mut previous_unavailable = None;
+            let mut previous_permissions = None;
+            let mut sync = move |store: &SettingsStore| {
+                let settings = store.raw_user_settings();
+                let unavailable = store.resource_policy_unavailable();
+                // Switching profiles changes the effective policy without touching the user file.
+                let permissions = Self::effective_resource_permissions(store);
+                if previous_settings.as_ref() == settings
+                    && previous_unavailable == Some(unavailable)
+                    && previous_permissions.as_ref() == Some(&permissions)
+                {
+                    return;
+                }
+                if Self::send_user_settings(&upstream_client, store)
+                    .log_err()
+                    .is_some()
+                {
+                    previous_settings = settings.cloned();
+                    previous_unavailable = Some(unavailable);
+                    previous_permissions = Some(permissions);
+                }
+            };
+            sync(settings);
+            user_settings_watcher = Some(cx.observe_global::<SettingsStore>(move |_, cx| {
+                sync(cx.global::<SettingsStore>());
+            }));
+        }
 
         Self {
             worktree_store,
@@ -775,6 +788,33 @@ impl SettingsObserver {
             _user_settings_watcher: user_settings_watcher,
             _editorconfig_watcher: None,
         }
+    }
+
+    pub(crate) fn send_user_settings(
+        client: &AnyProtoClient,
+        store: &SettingsStore,
+    ) -> anyhow::Result<()> {
+        let contents = match store.raw_user_settings() {
+            Some(settings) => serde_json::to_string(settings)?,
+            None => "{}".to_owned(),
+        };
+        let effective_resource_permissions =
+            serde_json::to_string(&Self::effective_resource_permissions(store))?;
+        client.send(proto::UpdateUserSettings {
+            project_id: REMOTE_SERVER_PROJECT_ID,
+            contents,
+            resource_policy_unavailable: store.resource_policy_unavailable(),
+            effective_resource_permissions: Some(effective_resource_permissions),
+        })
+    }
+
+    fn effective_resource_permissions(store: &SettingsStore) -> ResourcePermissionsContent {
+        store
+            .merged_settings()
+            .experimental
+            .permissions
+            .clone()
+            .unwrap_or_default()
     }
 
     pub fn shared(
@@ -880,9 +920,27 @@ impl SettingsObserver {
         envelope: TypedEnvelope<proto::UpdateUserSettings>,
         cx: AsyncApp,
     ) -> anyhow::Result<()> {
+        let payload = envelope.payload;
+        let (permissions, permissions_valid) = match payload.effective_resource_permissions {
+            Some(json) => match serde_json::from_str::<ResourcePermissionsContent>(&json) {
+                Ok(permissions) => (Some(permissions), true),
+                Err(error) => {
+                    log::error!("invalid desktop resource permissions: {error}");
+                    (None, false)
+                }
+            },
+            None => (None, true),
+        };
         cx.update_global(|settings_store: &mut SettingsStore, cx| {
+            // An unreadable desktop policy suspends managed operations instead of
+            // falling back to the synced user file.
+            settings_store.set_client_resource_policy_unavailable(
+                payload.resource_policy_unavailable || !permissions_valid,
+                cx,
+            );
+            settings_store.set_client_resource_permissions(permissions, cx);
             settings_store
-                .set_user_settings(&envelope.payload.contents, cx)
+                .set_user_settings(&payload.contents, cx)
                 .result()
                 .context("setting new user settings")?;
             anyhow::Ok(())

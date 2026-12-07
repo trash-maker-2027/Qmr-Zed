@@ -1100,14 +1100,10 @@ fn test_clone(cx: &mut TestAppContext) {
         );
     });
 
-    let cloned_editor = editor
-        .update(cx, |editor, _, cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| editor.clone(window, cx))
-            })
-        })
-        .unwrap()
-        .unwrap();
+    let original_editor = editor.root(cx).unwrap();
+    let cloned_editor = cx.add_window(move |window, cx| {
+        original_editor.update(cx, |editor, cx| editor.clone(window, cx))
+    });
 
     let snapshot = editor
         .update(cx, |e, window, cx| e.snapshot(window, cx))
@@ -10846,6 +10842,57 @@ async fn test_cut_line_ends(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_cut_last_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let mut cx = EditorTestContext::new(cx).await;
+
+    // The buffer ends with a newline, so the cursor is on its final, empty line.
+    cx.set_state("one\ntwo\nˇ");
+    cx.update_editor(|editor, window, cx| editor.cut(&Cut, window, cx));
+    cx.assert_editor_state("one\ntwoˇ");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("\n".to_string())
+    );
+
+    // Only one trailing empty line is removed per cut.
+    cx.set_state("one\n\nˇ");
+    cx.update_editor(|editor, window, cx| editor.cut(&Cut, window, cx));
+    cx.assert_editor_state("one\nˇ");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("\n".to_string())
+    );
+
+    // A last line with only spaces is a whole line too: the preceding
+    // newline is removed, consistent with non-last whitespace lines.
+    cx.set_state("one\ntwo\n   ˇ");
+    cx.update_editor(|editor, window, cx| editor.cut(&Cut, window, cx));
+    cx.assert_editor_state("one\ntwoˇ");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("   \n".to_string())
+    );
+
+    // A last line with text is also a whole line: the preceding newline
+    // is removed, consistent with non-last lines.
+    cx.set_state("one\ntwo\nthreeˇ");
+    cx.update_editor(|editor, window, cx| editor.cut(&Cut, window, cx));
+    cx.assert_editor_state("one\ntwoˇ");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("three\n".to_string())
+    );
+
+    // A buffer containing only an empty line has no preceding newline to cut.
+    cx.set_state("ˇ");
+    cx.update_editor(|editor, window, cx| editor.cut(&Cut, window, cx));
+    cx.assert_editor_state("ˇ");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), None);
+}
+
+#[gpui::test]
 async fn test_kill_ring_cut_accumulates_multi_line_kills(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -18697,6 +18744,53 @@ async fn test_snippet_indentation(cx: &mut TestAppContext) {
          *•
          */
         ˇ"});
+}
+
+#[gpui::test]
+async fn test_completion_ranks_case_matching_snippets_first(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_editor(|editor, _, cx| {
+        editor
+            .project()
+            .expect("editor has a project")
+            .update(cx, |project, cx| {
+                project.snippets().update(cx, |snippets, _cx| {
+                    snippets.add_snippet_for_test(
+                        None,
+                        PathBuf::from("test_snippets.json"),
+                        [r"\A", r"\a", r"\Abc", r"\abc", r"\other"]
+                            .into_iter()
+                            .map(|prefix| {
+                                Arc::new(project::snippet_provider::Snippet {
+                                    prefix: vec![prefix.to_string()],
+                                    body: "replacement".to_string(),
+                                    description: None,
+                                    name: prefix.to_string(),
+                                })
+                            })
+                            .collect(),
+                    );
+                });
+            });
+    });
+
+    cx.set_state(r"\aˇ");
+    cx.update_editor(|editor, window, cx| {
+        editor.show_completions(&ShowCompletions, window, cx);
+    });
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, _, _| {
+        let context_menu = editor.context_menu.borrow();
+        let Some(CodeContextMenu::Completions(menu)) = context_menu.as_ref() else {
+            panic!("expected a completion menu");
+        };
+        assert_eq!(
+            completion_menu_entries(menu),
+            [r"\a", r"\abc", r"\A", r"\Abc"]
+        );
+    });
 }
 
 #[gpui::test]
@@ -27469,6 +27563,7 @@ async fn test_following(cx: &mut TestAppContext) {
     });
     let leader = cx.add_window(|window, cx| build_editor(buffer.clone(), window, cx));
     let follower = cx.update(|cx| {
+        let buffer = buffer.clone();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::from_corners(
@@ -27477,10 +27572,10 @@ async fn test_following(cx: &mut TestAppContext) {
                 ))),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| build_editor(buffer.clone(), window, cx)),
+            move |window, cx| cx.new(|cx| build_editor(buffer, window, cx)),
         )
-        .unwrap()
     });
+    let follower = follower.await.unwrap();
 
     let is_still_following = Rc::new(RefCell::new(true));
     let follower_edit_event_count = Rc::new(RefCell::new(0));
@@ -47980,7 +48075,7 @@ async fn test_custom_fallback_highlights(cx: &mut TestAppContext) {
     for (test_case, expected) in test_cases {
         let custom_rust_lang = Arc::into_inner(rust_lang())
             .unwrap()
-            .with_highlights_query(format! {r#"(type_identifier) {test_case}"#}.as_str())
+            .with_highlights_query(format! {r#"(type_identifier) {test_case}"#})
             .unwrap();
         let theme = setup_syntax_highlighting(Arc::new(custom_rust_lang), &mut cx);
         let expected = expected.map_or_else(Vec::new, |expected_color| {

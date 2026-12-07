@@ -19,24 +19,25 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
+use crate::directx_devices::try_to_recover_from_device_lost;
 use crate::directx_renderer::shader_resources::{RawShaderBytes, ShaderModule, ShaderTarget};
 use crate::*;
 use gpui::*;
 
-pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
+pub const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
 const PATH_MULTISAMPLE_COUNT: u32 = 4;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
-pub(crate) struct FontInfo {
+pub struct FontInfo {
     pub gamma_ratios: [f32; 4],
     pub grayscale_enhanced_contrast: f32,
     pub subpixel_enhanced_contrast: f32,
     pub is_bgr: bool,
 }
 
-pub(crate) struct DirectXRenderer {
+pub struct DirectXRenderer {
     hwnd: HWND,
     atlas: Arc<DirectXAtlas>,
     devices: Option<DirectXRendererDevices>,
@@ -151,7 +152,7 @@ impl DirectXRendererDevices {
 }
 
 impl DirectXRenderer {
-    pub(crate) fn new(
+    pub fn new(
         hwnd: HWND,
         directx_devices: &DirectXDevices,
         disable_direct_composition: bool,
@@ -197,7 +198,7 @@ impl DirectXRenderer {
         })
     }
 
-    pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+    pub fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.atlas.clone()
     }
 
@@ -253,7 +254,7 @@ impl DirectXRenderer {
         result.ok().context("Presenting swap chain failed")
     }
 
-    pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+    pub fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         try_to_recover_from_device_lost(|| {
             self.handle_device_lost_impl(directx_devices)
                 .context("DirectXRenderer handling device lost")
@@ -327,7 +328,7 @@ impl DirectXRenderer {
         Ok(())
     }
 
-    pub(crate) fn draw(
+    pub fn draw(
         &mut self,
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
@@ -409,8 +410,8 @@ impl DirectXRenderer {
     /// goes through MetalRenderer; this is the Windows analogue). Draws into
     /// the existing render target, copies it into a `D3D11_USAGE_STAGING`
     /// texture, maps it, and converts BGRA to RGBA.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn render_to_image(
+    #[cfg(feature = "test-support")]
+    pub fn render_to_image(
         &mut self,
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
@@ -482,7 +483,7 @@ impl DirectXRenderer {
             .context("Failed to build RgbaImage from staging readback")
     }
 
-    pub(crate) fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
+    pub fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
         let width = new_size.width.0.max(1) as u32;
         let height = new_size.height.0.max(1) as u32;
         if self.width == width && self.height == height {
@@ -820,7 +821,7 @@ impl DirectXRenderer {
         Ok(())
     }
 
-    pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
+    pub fn gpu_specs(&self) -> Result<GpuSpecs> {
         let devices = self.devices.as_ref().context("devices missing")?;
         let desc = unsafe { devices.adapter.GetDesc1() }?;
         let is_software_emulated = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
@@ -854,7 +855,7 @@ impl DirectXRenderer {
         })
     }
 
-    pub(crate) fn get_font_info() -> &'static FontInfo {
+    pub fn get_font_info() -> &'static FontInfo {
         static CACHED_FONT_INFO: OnceLock<FontInfo> = OnceLock::new();
         CACHED_FONT_INFO.get_or_init(|| unsafe {
             let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
@@ -869,7 +870,7 @@ impl DirectXRenderer {
         })
     }
 
-    pub(crate) fn mark_drawable(&mut self) {
+    pub fn mark_drawable(&mut self) {
         self.skip_draws = false;
     }
 }
@@ -1698,7 +1699,18 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
 
 const BUFFER_COUNT: usize = 3;
 
-pub(crate) mod shader_resources {
+pub fn color_glyph_shaders(
+    device: &ID3D11Device,
+) -> Result<(ID3D11VertexShader, ID3D11PixelShader)> {
+    let vertex = RawShaderBytes::new(ShaderModule::EmojiRasterization, ShaderTarget::Vertex)?;
+    let pixel = RawShaderBytes::new(ShaderModule::EmojiRasterization, ShaderTarget::Fragment)?;
+    Ok((
+        create_vertex_shader(device, vertex.as_bytes())?,
+        create_fragment_shader(device, pixel.as_bytes())?,
+    ))
+}
+
+mod shader_resources {
     use anyhow::Result;
 
     #[cfg(debug_assertions)]
@@ -1711,7 +1723,7 @@ pub(crate) mod shader_resources {
     };
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-    pub(crate) enum ShaderModule {
+    pub enum ShaderModule {
         Quad,
         Shadow,
         Underline,
@@ -1724,12 +1736,12 @@ pub(crate) mod shader_resources {
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-    pub(crate) enum ShaderTarget {
+    pub enum ShaderTarget {
         Vertex,
         Fragment,
     }
 
-    pub(crate) struct RawShaderBytes<'t> {
+    pub struct RawShaderBytes<'t> {
         inner: &'t [u8],
 
         #[cfg(debug_assertions)]
@@ -1737,7 +1749,7 @@ pub(crate) mod shader_resources {
     }
 
     impl<'t> RawShaderBytes<'t> {
-        pub(crate) fn new(module: ShaderModule, target: ShaderTarget) -> Result<Self> {
+        pub fn new(module: ShaderModule, target: ShaderTarget) -> Result<Self> {
             #[cfg(not(debug_assertions))]
             {
                 Ok(Self::from_bytes(module, target))
@@ -1755,7 +1767,7 @@ pub(crate) mod shader_resources {
             }
         }
 
-        pub(crate) fn as_bytes(&'t self) -> &'t [u8] {
+        pub fn as_bytes(&'t self) -> &'t [u8] {
             self.inner
         }
 

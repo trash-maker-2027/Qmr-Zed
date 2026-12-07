@@ -14,7 +14,7 @@ doctest = false
 
 [features]
 default = []
-bench-support = ["gpui/bench-support"]
+bench-support = ["gpui/bench-support", "objc2-metal/MTLCommandBuffer", "objc2-metal/objc2-core-foundation"]
 test-support = ["gpui/test-support"]
 runtime_shaders = []
 font-kit = ["dep:font-kit", "dep:core-text", "dep:objc2-core-text", "dep:pathfinder_geometry"]
