@@ -374,7 +374,17 @@ impl SoloDiffView {
     ) -> bool {
         self.repository_id == repository.read(cx).id
             && &self.repo_path == repo_path
-            && &self.diff_base == diff_base
+            && self.target_diff_base() == diff_base
+    }
+
+    /// The [`DiffBase`] this view will show once its pending load finishes.
+    ///
+    /// Reuse is keyed on this rather than the current base, so a view is never
+    /// focused for one base while an in-flight load replaces it with another.
+    fn target_diff_base(&self) -> &DiffBase {
+        self.load_diff_base_task
+            .as_ref()
+            .map_or(&self.diff_base, |pending| &pending.diff_base)
     }
 
     pub fn diff_base_for_repo_path(
@@ -1671,6 +1681,75 @@ mod tests {
             let pane = workspace.active_pane().read(cx);
             assert_eq!(pane.index_for_item(&view), Some(0));
             assert_eq!(pane.pinned_count(), 1);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_reusing_diff_view_respects_pending_diff_base(cx: &mut TestAppContext) {
+        let (_, workspace, entry, cx) = setup_partial_file(cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let repository =
+            project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
+        let workspace_handle = workspace.downgrade();
+        let open = |diff_base: DiffBase, cx: &mut gpui::VisualTestContext| {
+            let entry = entry.clone();
+            let repository = repository.clone();
+            let workspace_handle = workspace_handle.clone();
+            cx.update(|window, cx| {
+                SoloDiffView::open_or_focus(
+                    entry,
+                    repository,
+                    diff_base,
+                    workspace_handle,
+                    window,
+                    cx,
+                )
+            })
+        };
+        let unstaged_view = open(DiffBase::Index, cx).await.unwrap();
+        cx.run_until_parked();
+        let staged_view = open(DiffBase::Staged, cx).await.unwrap();
+        cx.run_until_parked();
+        assert_ne!(unstaged_view, staged_view);
+
+        // The staged view starts loading Head; while that load is still in
+        // flight, the user returns to the unstaged view and asks for Staged.
+        cx.update(|window, cx| {
+            SoloDiffView::switch_diff_base(&staged_view, DiffBase::Head, window, cx);
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_item(&unstaged_view, true, true, window, cx)
+            });
+            SoloDiffView::switch_diff_base(&unstaged_view, DiffBase::Staged, window, cx);
+        });
+        staged_view.read_with(cx, |view, _| {
+            assert_eq!(view.diff_base, DiffBase::Staged, "Head load still pending")
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let active = workspace
+                .active_item_as::<SoloDiffView>(cx)
+                .expect("a solo diff should be active");
+            assert_eq!(active.read(cx).diff_base, DiffBase::Staged);
+            assert_eq!(workspace.items_of_type::<SoloDiffView>(cx).count(), 2);
+        });
+        unstaged_view.read_with(cx, |view, _| assert_eq!(view.diff_base, DiffBase::Staged));
+        staged_view.read_with(cx, |view, _| assert_eq!(view.diff_base, DiffBase::Head));
+
+        // The Git panel entry point has the same window: the view that is
+        // still loading Index must not be reused for a Head request.
+        cx.update(|window, cx| {
+            SoloDiffView::switch_diff_base(&staged_view, DiffBase::Index, window, cx);
+        });
+        let head_view = open(DiffBase::Head, cx).await.unwrap();
+        cx.run_until_parked();
+        assert_ne!(head_view, staged_view);
+        head_view.read_with(cx, |view, _| assert_eq!(view.diff_base, DiffBase::Head));
+        staged_view.read_with(cx, |view, _| assert_eq!(view.diff_base, DiffBase::Index));
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.active_item_as::<SoloDiffView>(cx),
+                Some(head_view.clone())
+            );
         });
     }
 }
