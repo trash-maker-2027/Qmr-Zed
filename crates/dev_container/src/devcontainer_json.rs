@@ -400,6 +400,12 @@ impl LifecycleScript {
         self.commands_for_shell("/bin/sh", ShellKind::Posix)
     }
 
+    fn host_script_commands(&self) -> HashMap<String, Command> {
+        let shell = util::get_default_system_shell();
+        let shell_kind = ShellKind::new(&shell, cfg!(windows));
+        self.commands_for_shell(&shell, shell_kind)
+    }
+
     fn commands_for_shell(&self, shell: &str, kind: ShellKind) -> HashMap<String, Command> {
         self.scripts
             .iter()
@@ -439,9 +445,7 @@ impl LifecycleScript {
         command_runner: &Arc<dyn CommandRunner>,
         working_directory: &Path,
     ) -> Result<(), DevContainerError> {
-        let shell = util::get_default_system_shell();
-        let shell_kind = ShellKind::new(&shell, cfg!(windows));
-        for (command_name, mut command) in self.commands_for_shell(&shell, shell_kind) {
+        for (command_name, mut command) in self.host_script_commands() {
             log::debug!("Running script {command_name}");
 
             command.current_dir(working_directory);
@@ -2013,6 +2017,61 @@ mod test {
             );
         } else {
             panic!("Expected post_create_command to be Some");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn array_initialize_command_runs_directly_on_the_host() {
+        let json = r#"
+        {
+            "image": "nginx",
+            "initializeCommand": ["echo", "hello world"]
+        }
+        "#;
+
+        let dc = deserialize_devcontainer_json(json).expect("Deserialization should succeed");
+        let commands = dc
+            .initialize_command
+            .expect("Expected initialize_command to be Some")
+            .host_script_commands();
+        let command = commands
+            .get("default")
+            .expect("Array command should have a 'default' key");
+
+        assert_eq!(command.get_program(), std::ffi::OsStr::new("echo"));
+        assert_eq!(
+            command
+                .get_args()
+                .map(|a| a.to_os_string())
+                .collect::<Vec<_>>(),
+            vec![std::ffi::OsString::from("hello world")],
+            "Array-form host command must exec directly without a shell wrapper"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn string_initialize_command_preserves_quoting_on_windows() {
+        for script in [
+            r#"echo "hello world""#,
+            r#""%ComSpec%" /C echo "hello world""#,
+        ] {
+            let mut commands = LifecycleScript::from_str(script)
+                .commands_for_shell("cmd.exe", util::shell::ShellKind::Cmd);
+            let command = commands
+                .get_mut("default")
+                .expect("String command should have a 'default' key");
+
+            let output =
+                gpui::block_on(command.output()).expect("cmd should run initializeCommand");
+
+            assert!(output.status.success(), "{script} should succeed");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                "\"hello world\"",
+                "cmd must receive {script} as written"
+            );
         }
     }
 }
