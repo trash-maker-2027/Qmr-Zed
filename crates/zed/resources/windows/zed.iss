@@ -88,7 +88,8 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; AppUserModelID:
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; Tasks: desktopicon; AppUserModelID: "{#AppUserId}"
 
 [Run]
-Filename: "{app}\{#AppExeName}.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: WizardNotSilent
+; Launch from the desktop so the editor and its terminals don't inherit Setup's PATH or RedirectionGuard.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExeName}.exe"""; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: WizardNotSilent
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-AppxPackage -Name '{#AppxName}' | Remove-AppxPackage"""; Check: IsWindows11OrLater; Flags: waituntilterminated runhidden
