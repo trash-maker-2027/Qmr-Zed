@@ -87,6 +87,12 @@ pub struct SendText(String);
 #[action(namespace = terminal)]
 pub struct SendKeystroke(String);
 
+/// Passes the physical key through to the terminal. The name is a fallback
+/// for dispatch without a hardware event, not a remapping.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Action)]
+#[action(namespace = terminal)]
+pub struct ForwardKey(String);
+
 actions!(
     terminal,
     [
@@ -216,6 +222,30 @@ impl TerminalView {
             subscribe_for_terminal_events(&terminal, workspace, window, cx);
 
         let focus_handle = cx.focus_handle();
+        #[cfg(windows)]
+        let native_keys = terminal.read(cx).windows_keyboard_enabled().then(|| {
+            let view = cx.weak_entity();
+            let target = terminal.downgrade();
+            let accepts = move |cx: &App| {
+                view.upgrade().is_some_and(|view| {
+                    let view = view.read(cx);
+                    !view.read_only && !view.terminal.read(cx).vi_mode_enabled()
+                })
+            };
+            window.on_windows_keyboard(
+                &focus_handle,
+                accepts,
+                Terminal::windows_key_needs_character,
+                move |event, cx| {
+                    if let Some(terminal) = target.upgrade() {
+                        terminal.update(cx, |terminal, _| match event {
+                            Some(key) => terminal.windows_key(key),
+                            None => terminal.cancel_windows_keys(),
+                        });
+                    }
+                },
+            )
+        });
         let focus_in = cx.on_focus_in(&focus_handle, window, |terminal_view, window, cx| {
             terminal_view.focus_in(window, cx);
         });
@@ -249,6 +279,9 @@ impl TerminalView {
             cx.observe(&blink_manager, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(Self::settings_changed),
         ];
+
+        #[cfg(windows)]
+        let subscriptions = subscriptions.into_iter().chain(native_keys).collect();
 
         Self {
             terminal,
@@ -625,13 +658,11 @@ impl TerminalView {
         if self.read_only {
             return;
         }
-        if self
-            .terminal
-            .read(cx)
-            .last_content
-            .mode
-            .contains(Modes::ALT_SCREEN)
-        {
+        if self.is_alt_screen(cx) {
+            #[cfg(windows)]
+            if window.forward_windows_key() {
+                return;
+            }
             self.terminal.update(cx, |term, cx| {
                 term.try_keystroke(
                     &Keystroke::parse("ctrl-cmd-space").unwrap(),
@@ -702,6 +733,10 @@ impl TerminalView {
     }
 
     fn is_alt_screen(&self, cx: &App) -> bool {
+        #[cfg(windows)]
+        if self.terminal.read(cx).windows_keyboard_enabled() {
+            return self.terminal.read(cx).windows_alt_screen();
+        }
         self.terminal
             .read(cx)
             .last_content
@@ -1006,10 +1041,17 @@ impl TerminalView {
         }
     }
 
-    /// Emits a raw Ctrl+V so TUI agents can read the OS clipboard directly
+    /// Forwards Ctrl+V so TUI agents can read the OS clipboard directly
     /// and attach images using their native workflows.
     fn forward_ctrl_v(&self, cx: &mut Context<Self>) {
         self.terminal.update(cx, |term, _| {
+            #[cfg(windows)]
+            if term.windows_keyboard_enabled() {
+                if let Some(paste) = Keystroke::parse("ctrl-v").log_err() {
+                    term.try_keystroke(&paste, false);
+                }
+                return;
+            }
             term.input(vec![0x16]);
         });
     }
@@ -1095,9 +1137,30 @@ impl TerminalView {
         }
     }
 
+    fn forward_key(&mut self, key: &ForwardKey, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if key.0 == "escape" && self.terminal.read(cx).last_content().selection.is_some() {
+            self.terminal
+                .update(cx, |terminal, _| terminal.clear_selection());
+            cx.notify();
+            return;
+        }
+        #[cfg(windows)]
+        if window.forward_windows_key() {
+            self.clear_bell(cx);
+            self.pause_cursor_blinking(window, cx);
+            return;
+        }
+        self.send_keystroke(&SendKeystroke(key.0.clone()), window, cx);
+    }
+
     fn dispatch_context(&self, cx: &App) -> KeyContext {
         let mut dispatch_context = KeyContext::new_with_defaults();
         dispatch_context.add("Terminal");
+        #[cfg(windows)]
+        if self.terminal.read(cx).windows_keyboard_enabled() {
+            dispatch_context.add("windows_terminal_input");
+        }
 
         if self.terminal.read(cx).vi_mode_enabled() {
             dispatch_context.add("vi_mode");
@@ -1371,6 +1434,12 @@ impl TerminalView {
         self.clear_bell(cx);
         self.pause_cursor_blinking(window, cx);
 
+        #[cfg(windows)]
+        if window.forward_windows_key() {
+            cx.stop_propagation();
+            return;
+        }
+
         if event.prefer_character_input
             && event.keystroke.key_char.is_some()
             && !self.terminal.read(cx).vi_mode_enabled()
@@ -1446,6 +1515,7 @@ impl Render for TerminalView {
             .key_context(self.dispatch_context(cx))
             .on_action(cx.listener(TerminalView::send_text))
             .on_action(cx.listener(TerminalView::send_keystroke))
+            .on_action(cx.listener(TerminalView::forward_key))
             .on_action(cx.listener(TerminalView::copy))
             .on_action(cx.listener(TerminalView::editor_copy))
             .on_action(cx.listener(TerminalView::paste))

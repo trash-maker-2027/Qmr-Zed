@@ -2230,6 +2230,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn windows_native_terminal_bindings_preserve_the_original_key(cx: &App) {
+        let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            "keymaps/default-windows.json",
+            cx,
+        )
+        .expect("Windows keymap");
+        let keymap = gpui::Keymap::new(bindings);
+        for parent in ["WorkspaceTerminal", "Pane"] {
+            let mut contexts = ["Workspace", parent, "Terminal"]
+                .map(|context| gpui::KeyContext::parse(context).expect("valid context"));
+            contexts[2].add("windows_terminal_input");
+            for key in [
+                "ctrl-w",
+                "ctrl-c",
+                "ctrl-backspace",
+                "ctrl-delete",
+                "alt-b",
+                "alt-f",
+                "alt-.",
+                "up",
+                "pagedown",
+                "enter",
+                "escape",
+            ] {
+                let shortcut = [gpui::Keystroke::parse(key).expect("valid binding")];
+                let (matches, _) = keymap.bindings_for_input(&shortcut, &contexts);
+                assert!(
+                    matches.first().is_some_and(|binding| binding
+                        .action()
+                        .partial_eq(&crate::ForwardKey(key.into()))),
+                    "{key} in {parent}"
+                );
+            }
+            contexts[2].add("selection");
+            for (key, name) in [
+                ("ctrl-c", "terminal::Copy"),
+                ("ctrl-v", "terminal::Paste"),
+                ("shift-up", "terminal::ScrollLineUp"),
+            ] {
+                let shortcut = [gpui::Keystroke::parse(key).expect("valid binding")];
+                let (matches, _) = keymap.bindings_for_input(&shortcut, &contexts);
+                assert_eq!(
+                    matches.first().map(|binding| binding.action().name()),
+                    Some(name),
+                    "{key} in {parent}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
     fn shortcuts_target_the_focused_terminal(cx: &App) {
         for asset in ["keymaps/default-windows.json", "keymaps/default-linux.json"] {
             let bindings =
