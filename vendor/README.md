@@ -13,9 +13,11 @@ directory modules in Alacritty use the equivalent `name.rs` layout here.
 
 The manifests omit the upstream readme paths. Alacritty's edition and minimum
 Rust version are taken from the pinned parent workspace. The workspace patch
-for VTE keeps the terminal, ANSI renderer and Alacritty on one type-compatible
-copy. Alacritty's crate-level license is a symlink upstream. Copy the pinned
-repository's root `LICENSE-APACHE` as a regular file here, not the link text.
+for VTE keeps the terminal and ANSI renderer on the same copy as Alacritty.
+Alacritty also depends on `../vte` directly so its standalone tests use the
+patched parser outside the workspace. Alacritty's crate-level license is a
+symlink upstream. Copy the pinned repository's root `LICENSE-APACHE` as a
+regular file here, not the link text.
 
 ## Local changes
 
@@ -23,13 +25,15 @@ repository's root `LICENSE-APACHE` as a regular file here, not the link text.
   reject subparameters in keyboard mode commands, dispatch DECSTR, S7C1T,
   S8C1T and the ANSI return from VT52. With a Windows input handler,
   synchronized output delays rendering instead of delaying input negotiation.
-- `alacritty_terminal/src/term.rs`: opt-in ConPTY modes, replies and Kitty
+  Repeated start sequences do not extend the deadline of an open update.
+- `alacritty_terminal/src/term.rs` and `src/event.rs`: opt-in ConPTY modes, replies and Kitty
   screen stacks, and access to the session's event listener for ordered replies.
+  Let the listener capture the visible frame before each new synchronized update.
   When a keyboard stack overflows, remove its oldest keyboard entry, not an
   unrelated title entry.
-- `alacritty_terminal/src/event_loop.rs`: suppress redraw wakeups until the
-  Windows synchronized update completes or times out. Finish any outstanding
-  update after the final read, before the event loop stops.
+- `alacritty_terminal/src/event_loop.rs`: wake the renderer when a complete
+  frame is available even if the next update began in the same read. Check
+  deadlines on busy PTYs and finish any open update after the final read.
 
 When refreshing, use the original versions for a three-way comparison of
 those files. Keep `Config::windows_input` off for non-ConPTY sessions. Run
