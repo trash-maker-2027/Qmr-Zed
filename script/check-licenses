@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+git_symlinks=$(git config --bool --get core.symlinks || echo true)
+
 check_manifest_for_agpl () {
     local cargo_toml="$1"
 
@@ -34,22 +36,30 @@ check_symlink_target () {
     local symlink_path="$1"
     local license_name="$2"
 
-    local target=$(readlink "$symlink_path")
+    local target
+    if [[ -L "$symlink_path" ]]; then
+        target=$(readlink "$symlink_path")
+    elif [[ "$git_symlinks" == false && $(git ls-files --stage -- "$symlink_path") == "120000 "* ]]; then
+        # Git on Windows can check out a tracked symlink as its target text.
+        target=$(<"$symlink_path")
+    else
+        echo "Error: $symlink_path exists but is not a symlink."
+        exit 1
+    fi
 
-    local dir=$(dirname "$symlink_path")
-    local depth=$(echo "$dir" | tr '/' '\n' | wc -l)
-    local expected_prefix=""
-    for ((i = 0; i < depth; i++)); do
-        expected_prefix="../$expected_prefix"
+    local expected_target="$license_name"
+    local path="$symlink_path"
+    while [[ "$path" == */* ]]; do
+        expected_target="../$expected_target"
+        path="${path#*/}"
     done
-    local expected_target="${expected_prefix}${license_name}"
 
     if [[ "$target" != "$expected_target" ]]; then
         echo "Error: $symlink_path points to '$target' but should point to '$expected_target'"
         exit 1
     fi
 
-    if [[ ! -e "$symlink_path" ]]; then
+    if [[ ! -e "${symlink_path%/*}/$target" ]]; then
         echo "Error: $symlink_path is a broken symlink (target '$target' does not exist)"
         exit 1
     fi
@@ -60,12 +70,9 @@ check_license () {
     local allowed_licenses=("LICENSE-GPL" "LICENSE-APACHE")
 
     for license in "${allowed_licenses[@]}"; do
-        if [[ -L "$dir/$license" ]]; then
+        if [[ -L "$dir/$license" || -e "$dir/$license" ]]; then
             check_symlink_target "$dir/$license" "$license"
             return 0
-        elif [[ -e "$dir/$license" ]]; then
-            echo "Error: $dir/$license exists but is not a symlink."
-            exit 1
         fi
     done
 
@@ -73,14 +80,29 @@ check_license () {
     exit 1
 }
 
+check_vendored_license () {
+    local file="$1"
+    local marker="$2"
+    if [[ ! -f "$file" || -L "$file" ]] || ! grep -Fq "$marker" "$file"; then
+        echo "Error: $file must contain the upstream license text."
+        exit 1
+    fi
+}
+
 check_no_agpl_license_file
 
 git ls-files -z -- "Cargo.toml" "**/Cargo.toml" | while IFS= read -r -d '' cargo_toml; do
     check_manifest_for_agpl "$cargo_toml"
 
-    if [[ "$cargo_toml" == */Cargo.toml ]]; then
-        check_license "$(dirname "$cargo_toml")"
-    fi
+    case "$cargo_toml" in
+        vendor/alacritty_terminal/Cargo.toml|vendor/vte/Cargo.toml)
+            check_vendored_license "${cargo_toml%/*}/LICENSE-APACHE" "Apache License"
+            if [[ "$cargo_toml" == vendor/vte/Cargo.toml ]]; then
+                check_vendored_license "vendor/vte/LICENSE-MIT" "Permission is hereby granted"
+            fi
+            ;;
+        */Cargo.toml) check_license "${cargo_toml%/*}" ;;
+    esac
 done
 
 echo "check-licenses succeeded"
