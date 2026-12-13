@@ -20737,7 +20737,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "2026.12.2"
+version = "2026.12.13-pre.1"
 dependencies = [
  "activity_indicator",
  "anyhow",
