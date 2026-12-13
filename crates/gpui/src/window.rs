@@ -67,6 +67,13 @@ use uuid::Uuid;
 
 pub(crate) mod a11y;
 mod prompts;
+#[cfg(windows)]
+mod windows_keyboard;
+#[cfg(windows)]
+pub use windows_keyboard::{
+    WindowsKeyEvent, WindowsKeyKind, WindowsKeyResult, WindowsKeyTranslation,
+    WindowsKeyboardCallback,
+};
 
 pub use a11y::A11ySubtreeBuilder;
 
@@ -1299,6 +1306,8 @@ pub struct Window {
     /// pending keyboard activation state when focus changes.
     pub(crate) focus_generation: u64,
     pending_input: Option<PendingInput>,
+    #[cfg(windows)]
+    windows_keyboard: windows_keyboard::WindowsKeyboard,
     pending_modifier: ModifierState,
     pub(crate) pending_input_observers: SubscriberSet<(), AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
@@ -1502,6 +1511,8 @@ impl PendingInputTimeout {
 
 #[derive(Default, Debug)]
 struct PendingInput {
+    #[cfg(windows)]
+    windows_keys: collections::VecDeque<windows_keyboard::PendingWindowsKey>,
     keystrokes: SmallVec<[Keystroke; 1]>,
     focus: Option<FocusId>,
     timeout: Option<PendingInputTimeout>,
@@ -2027,6 +2038,10 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
+                        #[cfg(windows)]
+                        if !active {
+                            window.cancel_windows_keyboard(cx);
+                        }
                         if active && let Some(tabs) = window.platform_window.tabbed_windows() {
                             SystemWindowTabController::sync_tab_group(cx, tabs);
                         }
@@ -2066,6 +2081,18 @@ impl Window {
                     .log_err();
             }
         }));
+        #[cfg(windows)]
+        platform_window.on_windows_keyboard({
+            let mut cx = cx.to_async();
+            Box::new(move |event, input| {
+                handle
+                    .update(&mut cx, |_, window, cx| {
+                        window.dispatch_windows_keyboard(event, input, cx)
+                    })
+                    .log_err()
+                    .unwrap_or_default()
+            })
+        });
         platform_window.on_input({
             let mut cx = cx.to_async();
             Box::new(move |event| {
@@ -2218,6 +2245,8 @@ impl Window {
             focus_enabled: true,
             focus_generation: 0,
             pending_input: None,
+            #[cfg(windows)]
+            windows_keyboard: Default::default(),
             pending_modifier: ModifierState::default(),
             pending_input_observers: SubscriberSet::new(),
             prompt: None,
@@ -5680,6 +5709,18 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        // Nested programmatic dispatch must not claim the enclosing real key.
+        #[cfg(windows)]
+        let previous = self.windows_keyboard.current.take();
+        let result = self.dispatch_event_inner(event, cx);
+        #[cfg(windows)]
+        {
+            self.windows_keyboard.current = previous;
+        }
+        result
+    }
+
+    fn dispatch_event_inner(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
@@ -6193,12 +6234,21 @@ impl Window {
         );
 
         if !match_result.to_replay.is_empty() {
-            self.replay_pending_input(match_result.to_replay, cx);
+            self.replay_pending_input(
+                match_result.to_replay,
+                #[cfg(windows)]
+                &mut currently_pending.windows_keys,
+                cx,
+            );
             cx.propagate_event = true;
         }
 
         if !match_result.pending.is_empty() {
             let previous_timeout = currently_pending.timeout.take();
+            #[cfg(windows)]
+            currently_pending
+                .windows_keys
+                .push_back(self.windows_keyboard.defer_current());
             currently_pending.keystrokes = match_result.pending;
             currently_pending.focus = self.focus;
 
@@ -6211,6 +6261,12 @@ impl Window {
                     self.platform_window.set_input_handler(input_handler);
                     accepts
                 });
+
+            // Native control keys may generate text (including NUL and CR)
+            // even when their GPUI keystroke has no printable key_char.
+            #[cfg(windows)]
+            let text_input_requires_timeout =
+                text_input_requires_timeout || self.windows_keyboard.current.is_some();
 
             let standalone_modifier = matches!(currently_pending.keystrokes.as_slice(), [keystroke] if keystroke.is_modifier_key());
             let needs_timeout = previous_timeout.is_some()
@@ -6235,6 +6291,14 @@ impl Window {
             self.pending_input_changed(cx);
             cx.propagate_event = false;
             return;
+        }
+
+        // A binding can itself write input. Discard its consumed prefix and
+        // flush earlier modifier transitions before dispatching the action.
+        #[cfg(windows)]
+        if !currently_pending.windows_keys.is_empty() {
+            currently_pending.windows_keys.clear();
+            self.windows_keyboard.flush(cx);
         }
 
         // Interceptors or replayed actions may have changed whether the input handler accepts text.
@@ -6298,7 +6362,12 @@ impl Window {
                     .flush_dispatch(currently_pending.keystrokes, &dispatch_path);
 
                 window.pending_input_changed(cx);
-                window.replay_pending_input(to_replay, cx)
+                window.replay_pending_input(
+                    to_replay,
+                    #[cfg(windows)]
+                    &mut { currently_pending.windows_keys },
+                    cx,
+                )
             })
             .log_err();
         });
@@ -6411,6 +6480,8 @@ impl Window {
 
     pub(crate) fn clear_pending_keystrokes(&mut self, cx: &mut App) {
         if self.pending_input.take().is_some() {
+            #[cfg(windows)]
+            self.windows_keyboard.flush(cx);
             self.defer_pending_input_changed(cx);
         }
     }
@@ -6512,11 +6583,20 @@ impl Window {
             .map(|pending_input| pending_input.keystrokes())
     }
 
-    fn replay_pending_input(&mut self, replays: SmallVec<[Replay; 1]>, cx: &mut App) {
+    fn replay_pending_input(
+        &mut self,
+        replays: SmallVec<[Replay; 1]>,
+        #[cfg(windows)] origins: &mut collections::VecDeque<windows_keyboard::PendingWindowsKey>,
+        cx: &mut App,
+    ) {
+        #[cfg(windows)]
+        let previous = self.windows_keyboard.current.take();
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
         let dispatch_path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
 
         'replay: for replay in replays {
+            #[cfg(windows)]
+            self.windows_keyboard.replay(origins, replay.consumed, cx);
             let event = KeyDownEvent {
                 keystroke: replay.keystroke.clone(),
                 is_held: false,
@@ -6548,6 +6628,11 @@ impl Window {
                 input_handler.dispatch_input(&input, self, cx);
                 self.platform_window.set_input_handler(input_handler)
             }
+        }
+        #[cfg(windows)]
+        {
+            self.windows_keyboard.current = previous;
+            self.windows_keyboard.flush(cx);
         }
     }
 

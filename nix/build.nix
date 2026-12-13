@@ -71,6 +71,7 @@ let
         "extensions"
         "script"
         "tooling"
+        "vendor"
         "Cargo.toml"
         ".config" # nextest?
         ".cargo"

@@ -7,8 +7,8 @@ use std::{borrow::Cow, io, ops::RangeInclusive, path::PathBuf, sync::Arc};
 mod hyperlinks;
 
 use alacritty_terminal::{
-    event::{Event as AlacTermEvent, EventListener, Notify, WindowSize},
-    event_loop::{EventLoop, Msg, Notifier},
+    event::{Event as AlacTermEvent, EventListener, WindowSize},
+    event_loop::{EventLoop, EventLoopSendError, EventLoopSender, Msg},
     grid::{Dimensions, Grid, GridIterator, Row, Scroll as AlacScroll},
     index::{Boundary, Column, Direction as AlacDirection, Line, Point as AlacPoint},
     selection::{
@@ -37,9 +37,9 @@ use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
 
 use crate::{
     Cell, Color, Content, Cursor, CursorShape, GridLinesChange, HoveredWord, Hyperlink,
-    HyperlinkData, IndexedCell, Modes, Point, PtyEvent, Range, RenderableCells, Scroll, Search,
-    Selection, SelectionRange, SelectionSide, SelectionType, TerminalBackendEvent, TerminalBounds,
-    ViMotion,
+    HyperlinkData, IndexedCell, Modes, Point, PtyEvent, PtyRequest, Range, RenderableCells, Scroll,
+    Search, Selection, SelectionRange, SelectionSide, SelectionType, TerminalBackendEvent,
+    TerminalBounds, ViMotion,
     pty_info::ProcessIdGetter,
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
@@ -58,6 +58,10 @@ pub(super) type AlacrittyHyperlink = AlacHyperlink;
 pub(super) struct ZedListener {
     sender: UnboundedSender<PtyEvent>,
     generation: u64,
+    #[cfg(windows)]
+    replies: Arc<std::sync::OnceLock<std::sync::Weak<PtySender>>>,
+    #[cfg(windows)]
+    completed_frame: Arc<parking_lot::Mutex<Option<Content>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,18 +90,49 @@ impl From<&AlacrittyPty> for ProcessIdGetter {
 }
 
 pub(super) struct PtySender {
-    notifier: Notifier,
+    sender: EventLoopSender,
+    #[cfg(windows)]
+    pending_replies: parking_lot::Mutex<collections::VecDeque<PendingReply>>,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct PendingReply {
+    // Inputs between this request and the next must follow this reply, not
+    // wait until all later queries have been answered.
+    following_writes: Vec<Cow<'static, [u8]>>,
 }
 
 impl PtySender {
-    pub(super) fn notify(&self, input: impl Into<Cow<'static, [u8]>>) {
-        self.notifier.notify(input);
+    pub(super) fn notify(&self, input: Cow<'static, [u8]>) {
+        #[cfg(windows)]
+        let mut pending = self.pending_replies.lock();
+        #[cfg(windows)]
+        if let Some(reply) = pending.back_mut() {
+            reply.following_writes.push(input);
+            return;
+        }
+        send_input(&self.sender, input);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn finish_reply(&self, response: Vec<u8>) {
+        // Requests are handled in channel order. Keep the lock through enqueue
+        // so a concurrent parser reply cannot interrupt this group of writes.
+        let mut pending = self.pending_replies.lock();
+        let Some(reply) = pending.pop_front() else {
+            log::error!("received a PTY response without a pending request");
+            return;
+        };
+        send_input(&self.sender, response.into());
+        for write in reply.following_writes {
+            send_input(&self.sender, write);
+        }
     }
 
     pub(super) fn resize(&self, bounds: TerminalBounds) {
         if let Err(error) = self
-            .notifier
-            .0
+            .sender
             .send(Msg::Resize(window_size_from_terminal_bounds(bounds)))
         {
             log::error!("failed to resize alacritty pty: {error}");
@@ -105,8 +140,21 @@ impl PtySender {
     }
 
     pub(super) fn shutdown(&self) {
-        if let Err(error) = self.notifier.0.send(Msg::Shutdown) {
+        if let Err(error) = self.sender.send(Msg::Shutdown) {
             log::debug!("failed to shut down alacritty pty loop: {error}");
+        }
+    }
+}
+
+fn send_input(sender: &EventLoopSender, bytes: Cow<'static, [u8]>) {
+    // An empty write stalls the PTY loop. A failed poller wakeup, on the other
+    // hand, is reported *after* enqueueing; retrying would duplicate the input.
+    if !bytes.is_empty()
+        && let Err(error) = sender.send(Msg::Input(bytes))
+    {
+        match error {
+            EventLoopSendError::Send(_) => log::debug!("PTY input channel closed"),
+            EventLoopSendError::Io(error) => log::error!("failed to wake PTY event loop: {error}"),
         }
     }
 }
@@ -201,6 +249,10 @@ pub(super) fn new_term(
         ZedListener {
             sender: events_tx,
             generation,
+            #[cfg(windows)]
+            replies: Default::default(),
+            #[cfg(windows)]
+            completed_frame: Default::default(),
         },
     );
 
@@ -213,27 +265,26 @@ pub(super) fn new_term(
 
 pub(super) fn spawn_event_loop(
     term: Arc<AlacrittyTermLock>,
-    events_tx: UnboundedSender<PtyEvent>,
     pty: AlacrittyPty,
     drain_on_exit: bool,
-) -> Result<PtySender> {
-    let event_loop = EventLoop::new(
-        term,
-        ZedListener {
-            sender: events_tx,
-            generation: 0,
-        },
-        pty,
-        drain_on_exit,
-        false,
-    )
-    .context("failed to create event loop")?;
-    let pty_tx = event_loop.channel();
+) -> Result<Arc<PtySender>> {
+    let listener = term.lock().event_listener().clone();
+    #[cfg(windows)]
+    let replies = listener.replies.clone();
+    let event_loop = EventLoop::new(term, listener, pty, drain_on_exit, false)
+        .context("failed to create event loop")?;
+    let sender = Arc::new(PtySender {
+        sender: event_loop.channel(),
+        #[cfg(windows)]
+        pending_replies: Default::default(),
+    });
+    #[cfg(windows)]
+    replies
+        .set(Arc::downgrade(&sender))
+        .map_err(|_| anyhow::anyhow!("PTY already connected"))?;
     let _io_thread = event_loop.spawn();
 
-    Ok(PtySender {
-        notifier: Notifier(pty_tx),
-    })
+    Ok(sender)
 }
 
 pub(super) fn resize(term: &mut AlacrittyTerm, bounds: TerminalBounds) {
@@ -326,13 +377,15 @@ impl From<AlacTermEvent> for TerminalBackendEvent {
             AlacTermEvent::Title(title) => Self::Title(title),
             AlacTermEvent::ResetTitle => Self::ResetTitle,
             AlacTermEvent::ClipboardStore(_, data) => Self::ClipboardStore(data),
-            AlacTermEvent::ClipboardLoad(_, format) => Self::ClipboardLoad(format),
-            AlacTermEvent::ColorRequest(index, format) => Self::ColorRequest(index, format),
+            AlacTermEvent::ClipboardLoad(_, format) => Self::Request(PtyRequest::Clipboard(format)),
+            AlacTermEvent::ColorRequest(index, format) => {
+                Self::Request(PtyRequest::Color(index, format))
+            }
             AlacTermEvent::PtyWrite(output) => Self::PtyWrite(output),
             AlacTermEvent::TextAreaSizeRequest(format) => {
-                Self::TextAreaSizeRequest(Arc::new(move |bounds| {
+                Self::Request(PtyRequest::TextAreaSize(Arc::new(move |bounds| {
                     format(window_size_from_terminal_bounds(bounds))
-                }))
+                })))
             }
             AlacTermEvent::CursorBlinkingChange => Self::CursorBlinkingChange,
             AlacTermEvent::Wakeup => Self::Wakeup,
@@ -344,9 +397,44 @@ impl From<AlacTermEvent> for TerminalBackendEvent {
 }
 
 impl EventListener for ZedListener {
+    #[cfg(windows)]
+    fn before_sync_update(&self, term: &Term<Self>) {
+        // Store only the latest visible cells, not the scrollback or a queue
+        // of frames. Reuse the buffer if the UI hasn't taken the previous one.
+        let mut frame = self.completed_frame.lock();
+        let cells = frame.take().map(|frame| frame.cells).unwrap_or_default();
+        *frame = Some(capture_content(term, cells));
+    }
+
     fn send_event(&self, event: AlacTermEvent) {
+        let event = TerminalBackendEvent::from(event);
+        // The parser and native keyboard enqueue under the terminal lock. If
+        // the UI must compute a reply, reserve its place before releasing that
+        // lock, but never wait here for the UI to acquire it.
+        #[cfg(windows)]
+        if let Some(replies) = self.replies.get() {
+            match event {
+                TerminalBackendEvent::PtyWrite(output) => {
+                    if let Some(sender) = replies.upgrade() {
+                        sender.notify(output.into_bytes().into());
+                    }
+                    return;
+                }
+                TerminalBackendEvent::Request(_) => {
+                    if let Some(sender) = replies.upgrade() {
+                        let mut pending = sender.pending_replies.lock();
+                        let request = PtyEvent::Event(event, self.generation);
+                        if self.sender.unbounded_send(request).is_ok() {
+                            pending.push_back(PendingReply::default());
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.sender
-            .unbounded_send(PtyEvent::Event(event.into(), self.generation))
+            .unbounded_send(PtyEvent::Event(event, self.generation))
             .ok();
     }
 }
@@ -843,21 +931,21 @@ pub(super) fn used_lines(term: &Term<ZedListener>) -> usize {
 }
 
 fn adjusted_last_hovered_word(
-    grid: &Grid<AlacCell>,
+    content: &Content,
     last_content: &Content,
 ) -> (Option<HoveredWord>, GridLinesChange) {
-    let grid_size_changed =
-        grid.columns() != last_content.columns || grid.screen_lines() != last_content.screen_lines;
+    let grid_size_changed = content.columns != last_content.columns
+        || content.screen_lines != last_content.screen_lines;
 
-    let Some(total_lines_delta) = grid
-        .total_lines()
+    let Some(total_lines_delta) = content
+        .total_lines
         .checked_signed_diff(last_content.total_lines)
     else {
         return (None, GridLinesChange::Unchanged);
     };
 
-    let Some(display_offset_delta) = grid
-        .display_offset()
+    let Some(display_offset_delta) = content
+        .display_offset
         .checked_signed_diff(last_content.display_offset)
     else {
         return (None, GridLinesChange::Unchanged);
@@ -902,18 +990,43 @@ fn adjusted_last_hovered_word(
 }
 
 pub(super) fn make_content(term: &Term<ZedListener>, last_content: &Content) -> Content {
+    finish_content(capture_content(term, Vec::new()), last_content)
+}
+
+#[cfg(windows)]
+pub(super) fn take_completed_frame(
+    term: &Term<ZedListener>,
+    last_content: &Content,
+) -> Option<Content> {
+    if !term.windows_input() {
+        return Some(make_content(term, last_content));
+    }
+    let frame = term.event_listener().completed_frame.lock().take();
+    if term.mode().contains(TermMode::SYNC_UPDATE) {
+        return frame.map(|content| finish_content(content, last_content));
+    }
+    // Once the update ends, the live grid includes any subsequent output.
+    let cells = frame.map(|frame| frame.cells).unwrap_or_default();
+    Some(finish_content(capture_content(term, cells), last_content))
+}
+
+fn finish_content(mut content: Content, last_content: &Content) -> Content {
+    (content.last_hovered_word, content.grid_lines_change) =
+        adjusted_last_hovered_word(&content, last_content);
+    content.terminal_bounds = last_content.terminal_bounds;
+    content
+}
+
+fn capture_content(term: &Term<ZedListener>, mut cells: Vec<IndexedCell>) -> Content {
     let content = term.renderable_content();
-
-    let estimated_size = content.display_iter.size_hint().0;
-    let mut cells = Vec::with_capacity(estimated_size);
-
+    cells.clear();
+    cells.reserve(content.display_iter.size_hint().0);
     cells.extend(content.display_iter.map(|ic| IndexedCell {
         point: terminal_point_from_alacritty(ic.point),
         cell: terminal_cell_from_alacritty(ic.cell),
     }));
 
     let grid = term.grid();
-    let (last_hovered_word, grid_lines_change) = adjusted_last_hovered_word(grid, last_content);
 
     let bottom_line = term.screen_lines() as i32 - 1 - content.display_offset as i32;
     let bottom_row_occupied = content.cursor.point.line.0 >= bottom_line
@@ -936,9 +1049,9 @@ pub(super) fn make_content(term: &Term<ZedListener>, last_content: &Content) -> 
             .map(terminal_selection_range_from_alacritty),
         cursor: Cursor::from_alacritty(content.cursor),
         cursor_char: term.grid()[content.cursor.point].c,
-        terminal_bounds: last_content.terminal_bounds,
-        last_hovered_word,
-        grid_lines_change,
+        terminal_bounds: Default::default(),
+        last_hovered_word: None,
+        grid_lines_change: GridLinesChange::Unchanged,
         scrolled_to_top: content.display_offset == term.history_size(),
         scrolled_to_bottom: content.display_offset == 0,
         bottom_row_occupied,
@@ -1173,6 +1286,10 @@ mod tests {
             ZedListener {
                 sender: events_tx,
                 generation: 0,
+                #[cfg(windows)]
+                replies: Default::default(),
+                #[cfg(windows)]
+                completed_frame: Default::default(),
             },
         );
         for character in "└─zms-demo.target".chars() {

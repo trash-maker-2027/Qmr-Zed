@@ -3,6 +3,8 @@ mod mappings;
 mod alacritty;
 mod pty_info;
 pub mod terminal_settings;
+#[cfg(windows)]
+mod windows_input;
 
 #[cfg(not(windows))]
 use anyhow::Context as _;
@@ -724,15 +726,20 @@ type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
 type TextAreaSizeFormatter = Arc<dyn Fn(TerminalBounds) -> String + Sync + Send + 'static>;
 
 #[derive(Clone)]
+pub(crate) enum PtyRequest {
+    Clipboard(ClipboardFormatter),
+    Color(usize, ColorFormatter),
+    TextAreaSize(TextAreaSizeFormatter),
+}
+
+#[derive(Clone)]
 pub(crate) enum TerminalBackendEvent {
     MouseCursorDirty,
     Title(String),
     ResetTitle,
     ClipboardStore(String),
-    ClipboardLoad(ClipboardFormatter),
-    ColorRequest(usize, ColorFormatter),
+    Request(PtyRequest),
     PtyWrite(String),
-    TextAreaSizeRequest(TextAreaSizeFormatter),
     CursorBlinkingChange,
     Wakeup,
     Bell,
@@ -747,10 +754,10 @@ impl fmt::Debug for TerminalBackendEvent {
             Self::Title(title) => write!(f, "Title({title})"),
             Self::ResetTitle => f.write_str("ResetTitle"),
             Self::ClipboardStore(data) => write!(f, "ClipboardStore({data})"),
-            Self::ClipboardLoad(_) => f.write_str("ClipboardLoad"),
-            Self::ColorRequest(index, _) => write!(f, "ColorRequest({index})"),
+            Self::Request(PtyRequest::Clipboard(_)) => f.write_str("ClipboardLoad"),
+            Self::Request(PtyRequest::Color(index, _)) => write!(f, "ColorRequest({index})"),
             Self::PtyWrite(output) => write!(f, "PtyWrite({output})"),
-            Self::TextAreaSizeRequest(_) => f.write_str("TextAreaSizeRequest"),
+            Self::Request(PtyRequest::TextAreaSize(_)) => f.write_str("TextAreaSizeRequest"),
             Self::CursorBlinkingChange => f.write_str("CursorBlinkingChange"),
             Self::Wakeup => f.write_str("Wakeup"),
             Self::Bell => f.write_str("Bell"),
@@ -1009,6 +1016,8 @@ impl TerminalBuilder {
 
         let terminal = Terminal {
             terminal_type: TerminalType::DisplayOnly,
+            #[cfg(windows)]
+            windows_input: Default::default(),
             subprocess: None,
             completion_tx: None,
             term,
@@ -1187,6 +1196,12 @@ impl TerminalBuilder {
                 .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
                 .min(MAX_SCROLL_HISTORY_LINES);
             let config = pty_term_config(scrolling_history, cursor_shape);
+            #[cfg(windows)]
+            let config = AlacrittyTermConfig {
+                windows_input: !no_pty,
+                kitty_keyboard: !no_pty,
+                ..config
+            };
 
             //Spawn a task so the Alacritty EventLoop (or the subprocess reader) can communicate with us
             //TODO: Remove with a bounded sender which can be dispatched on &self
@@ -1270,8 +1285,7 @@ impl TerminalBuilder {
                 let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
 
                 //And connect them together
-                let pty_tx =
-                    spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
+                let pty_tx = spawn_event_loop(term.clone(), pty, pty_options.drain_on_exit)?;
 
                 (
                     TerminalType::Pty {
@@ -1284,6 +1298,8 @@ impl TerminalBuilder {
 
             let terminal = Terminal {
                 terminal_type,
+                #[cfg(windows)]
+                windows_input: Default::default(),
                 subprocess,
                 completion_tx,
                 term,
@@ -1473,7 +1489,7 @@ impl TerminalBuilder {
 /// Separates retained PTY process metadata from resources needed only while
 /// the terminal is live.
 enum PtyResources {
-    Active(PtySender),
+    Active(Arc<PtySender>),
     Released,
 }
 
@@ -1487,6 +1503,8 @@ enum TerminalType {
 
 pub struct Terminal {
     terminal_type: TerminalType,
+    #[cfg(windows)]
+    windows_input: windows_input::WindowsInput,
     /// Set for non-PTY terminals (see [`HeadlessTerminal`]); owns the spawned
     /// subprocess and the task pumping its output into the grid.
     subprocess: Option<SubprocessHandle>,
@@ -1601,20 +1619,33 @@ impl Terminal {
             TerminalBackendEvent::ClipboardStore(data) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(data))
             }
-            TerminalBackendEvent::ClipboardLoad(format) => {
-                self.write_to_pty(
-                    match &cx.read_from_clipboard().and_then(|item| item.text()) {
-                        // The terminal only supports pasting strings, not images.
-                        Some(text) => format(text),
-                        _ => format(""),
+            TerminalBackendEvent::Request(request) => {
+                let response = match request {
+                    PtyRequest::Clipboard(format) => {
+                        let text = cx.read_from_clipboard().and_then(|item| item.text());
+                        format(text.as_deref().unwrap_or_default())
                     }
-                    .into_bytes(),
-                )
+                    PtyRequest::TextAreaSize(format) => format(self.last_content.terminal_bounds),
+                    PtyRequest::Color(index, format) => {
+                        // A preceding OSC can change this color between frames.
+                        let color = self.term.lock().colors()[index].unwrap_or_else(|| {
+                            to_vte_rgb(get_color_at_index(index, cx.theme().as_ref()))
+                        });
+                        format(color)
+                    }
+                };
+                #[cfg(windows)]
+                if let TerminalType::Pty {
+                    resources: PtyResources::Active(pty),
+                    ..
+                } = &self.terminal_type
+                {
+                    pty.finish_reply(response.into_bytes());
+                    return;
+                }
+                self.write_to_pty(response.into_bytes());
             }
             TerminalBackendEvent::PtyWrite(out) => self.write_to_pty(out.into_bytes()),
-            TerminalBackendEvent::TextAreaSizeRequest(format) => {
-                self.write_to_pty(format(self.last_content.terminal_bounds).into_bytes())
-            }
             TerminalBackendEvent::CursorBlinkingChange => {
                 let terminal = self.term.lock();
                 let blinking = terminal.cursor_style().blinking;
@@ -1643,20 +1674,6 @@ impl Terminal {
                 if let TerminalType::Pty { info, .. } = &self.terminal_type {
                     info.emit_title_changed_if_changed(cx);
                 }
-            }
-            TerminalBackendEvent::ColorRequest(index, format) => {
-                // It's important that the color request is processed here to retain relative order
-                // with other PTY writes. Otherwise applications might witness out-of-order
-                // responses to requests. For example: An application sending `OSC 11 ; ? ST`
-                // (color request) followed by `CSI c` (request device attributes) would receive
-                // the response to `CSI c` first.
-                // Instead of locking, we could store the colors in `self.last_content`. But then
-                // we might respond with out of date value if a "set color" sequence is immediately
-                // followed by a color request sequence.
-
-                let color = self.term.lock().colors()[index]
-                    .unwrap_or_else(|| to_vte_rgb(get_color_at_index(index, cx.theme().as_ref())));
-                self.write_to_pty(format(color).into_bytes());
             }
             TerminalBackendEvent::ChildExit(exit_status) => {
                 self.register_shell_exit(Some(exit_status), cx);
@@ -2059,6 +2076,10 @@ impl Terminal {
             .push_back(InternalEvent::SetSelection(selection));
     }
 
+    pub fn clear_selection(&mut self) {
+        self.set_selection(None);
+    }
+
     pub fn copy(&mut self, keep_selection: Option<bool>) {
         self.events.push_back(InternalEvent::Copy(keep_selection));
     }
@@ -2151,21 +2172,19 @@ impl Terminal {
             ..
         } = &self.terminal_type
         {
-            if log::log_enabled!(log::Level::Debug) {
-                if let Ok(str) = str::from_utf8(&input) {
-                    log::debug!("Writing to PTY: {:?}", str);
-                } else {
-                    log::debug!("Writing to PTY: {:?}", input);
-                }
-            }
+            log::trace!("Writing {} bytes to PTY", input.len());
             pty_tx.notify(input);
         }
     }
 
     pub fn input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
+        self.begin_user_input();
+        self.write_input(input);
+    }
+
+    fn begin_user_input(&mut self) {
         self.keyboard_input_sent = true;
         self.complete_init_command_startup_handshake();
-        self.write_input(input);
     }
 
     /// Sends a shell-level marker command and returns a task that completes when
@@ -2268,18 +2287,28 @@ impl Terminal {
         cx.emit(Event::Wakeup);
     }
 
-    fn write_input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
-        let input = input.into();
-        if !self.is_remote_terminal && input.contains(&b'\r') {
-            let term = self.term.lock_unfair();
+    fn record_input_boundary(&mut self, term: &AlacrittyTerm) {
+        if !self.is_remote_terminal {
             self.pending_cwd_boundary = Some(Self::scrollback_position(
                 term.grid().cursor.point.line.0,
                 term.history_size(),
             ));
         }
+    }
 
+    fn scroll_on_input(&mut self) {
         self.events.push_back(InternalEvent::Scroll(Scroll::Bottom));
         self.events.push_back(InternalEvent::SetSelection(None));
+    }
+
+    fn write_input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
+        let input = input.into();
+        if !self.is_remote_terminal && input.contains(&b'\r') {
+            let term = self.term.clone();
+            self.record_input_boundary(&term.lock_unfair());
+        }
+
+        self.scroll_on_input();
         #[cfg(any(test, feature = "test-support"))]
         self.input_log.push(input.to_vec());
 
@@ -2410,7 +2439,11 @@ impl Terminal {
             return true;
         }
 
-        // Keep default terminal behavior
+        #[cfg(windows)]
+        if self.windows_keyboard_enabled() {
+            return self.send_windows_keystroke(keystroke);
+        }
+
         let esc = to_esc_str(keystroke, self.last_content.mode, option_as_meta);
         if let Some(esc) = esc {
             match esc {
@@ -2435,6 +2468,10 @@ impl Terminal {
 
     ///Paste text into the terminal
     pub fn paste(&mut self, text: &str) {
+        #[cfg(windows)]
+        if self.windows_keyboard_enabled() {
+            return self.windows_paste(text);
+        }
         let paste_text = if self.last_content.mode.contains(Modes::BRACKETED_PASTE) {
             format!("{}{}{}", "\x1b[200~", text.replace('\x1b', ""), "\x1b[201~")
         } else {
@@ -2452,7 +2489,13 @@ impl Terminal {
             self.process_terminal_event(&e, &mut terminal, mode, window, cx)
         }
 
-        self.last_content = make_content(&terminal, &self.last_content);
+        #[cfg(windows)]
+        let Some(content) = alacritty::take_completed_frame(&terminal, &self.last_content) else {
+            return;
+        };
+        #[cfg(not(windows))]
+        let content = make_content(&terminal, &self.last_content);
+        self.last_content = content;
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
             self.refresh_hovered_word(mode, window, cx);
@@ -2482,12 +2525,21 @@ impl Terminal {
     }
 
     pub fn focus_in(&self) {
+        #[cfg(windows)]
+        if self.windows_keyboard_enabled() {
+            return self.windows_focus(true);
+        }
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
             self.write_to_pty("\x1b[I".as_bytes());
         }
     }
 
     pub fn focus_out(&mut self) {
+        #[cfg(windows)]
+        if self.windows_keyboard_enabled() {
+            self.cancel_windows_keys();
+            return self.windows_focus(false);
+        }
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
             self.write_to_pty("\x1b[O".as_bytes());
         }
@@ -4880,6 +4932,50 @@ mod tests {
         assert_eq!(terminal.entity_id(), entity_id);
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn windows_synchronized_frames_publish_only_complete_content(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"base");
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.term_config.windows_input = true;
+            apply_config(&terminal.term, &terminal.term_config);
+            let visible = |term: &Terminal| {
+                term.last_content
+                    .cells
+                    .iter()
+                    .map(|cell| cell.character())
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            };
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "base");
+            terminal.write_raw_output(b"\x1b[?2026h\r\x1b[2Kpartial", cx);
+            for frame in 1..=30 {
+                // End one frame and start another within the same parser call.
+                let bytes = format!("\r\x1b[2Kframe {frame}\x1b[?2026l\x1b[?2026h\r\x1b[2Kpartial");
+                terminal.write_raw_output(bytes.as_bytes(), cx);
+                terminal.sync(MouseInputMode::LocalSelection, window, cx);
+                let expected = format!("frame {frame}");
+                assert_eq!(visible(terminal), expected);
+                assert_eq!(terminal.last_content.cursor.point.column, expected.len());
+                assert_eq!(terminal.get_content().trim(), "partial");
+            }
+            terminal.write_raw_output(b"\x1b[?2026hmore", cx);
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "frame 30");
+            terminal.write_raw_output(
+                b"\x1b[?2026l\x1b[?2026h\r\x1b[2Knewest\x1b[?2026l\x1b[?2026h\r\x1b[2Khidden",
+                cx,
+            );
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "newest");
+            terminal.write_raw_output(b"\r\x1b[2Kdone\x1b[?2026l", cx);
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "done");
+        });
+    }
+
     #[gpui::test]
     async fn test_selection_text_is_built_on_demand(cx: &mut TestAppContext) {
         let (terminal, cx) = init_terminal_test_with_window(cx, b"one two");
@@ -6173,7 +6269,7 @@ mod tests {
         }
     }
 
-    fn make_display_only_terminal() -> Terminal {
+    pub(super) fn make_display_only_terminal() -> Terminal {
         let dispatcher = gpui::TestDispatcher::new(rand::random());
         let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(dispatcher));
         TerminalBuilder::new_display_only(

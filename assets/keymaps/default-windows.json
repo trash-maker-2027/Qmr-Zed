@@ -1060,6 +1060,32 @@
     },
   },
   {
+    // A real key carries scan code, lock state and left/right modifiers that
+    // cannot be recovered from the string in a SendKeystroke binding.
+    "context": "Terminal && windows_terminal_input && !vi_mode",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-b": ["terminal::ForwardKey", "alt-b"],
+      "alt-f": ["terminal::ForwardKey", "alt-f"],
+      "alt-.": ["terminal::ForwardKey", "alt-."],
+      "ctrl-delete": ["terminal::ForwardKey", "ctrl-delete"],
+      "ctrl-b": ["terminal::ForwardKey", "ctrl-b"],
+      "ctrl-c": ["terminal::ForwardKey", "ctrl-c"],
+      "ctrl-e": ["terminal::ForwardKey", "ctrl-e"],
+      "ctrl-o": ["terminal::ForwardKey", "ctrl-o"],
+      "ctrl-w": ["terminal::ForwardKey", "ctrl-w"],
+      "ctrl-q": ["terminal::ForwardKey", "ctrl-q"],
+      "ctrl-r": ["terminal::ForwardKey", "ctrl-r"],
+      "ctrl-backspace": ["terminal::ForwardKey", "ctrl-backspace"],
+      "up": ["terminal::ForwardKey", "up"],
+      "pageup": ["terminal::ForwardKey", "pageup"],
+      "down": ["terminal::ForwardKey", "down"],
+      "pagedown": ["terminal::ForwardKey", "pagedown"],
+      "escape": ["terminal::ForwardKey", "escape"],
+      "enter": ["terminal::ForwardKey", "enter"],
+    },
+  },
+  {
     "context": "Terminal && selection",
     "bindings": {
       "ctrl-c": "terminal::Copy",

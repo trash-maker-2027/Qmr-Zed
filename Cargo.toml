@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/alacritty_terminal", "vendor/vte"]
 members = [
     "crates/i18n",
     "crates/activity_indicator",
@@ -431,7 +432,7 @@ accesskit_macos = "0.26.0"
 accesskit_unix = "0.22"
 accesskit_windows = "0.34"
 aho-corasick = "1.1"
-alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
+alacritty_terminal = { path = "vendor/alacritty_terminal" }
 any_vec = "0.14"
 anyhow = "1.0.86"
 arc-swap = "1.9.0"
@@ -866,6 +867,7 @@ features = [
 ]
 
 [patch.crates-io]
+vte = { path = "vendor/vte" }
 cpal = { git = "https://github.com/RustAudio/cpal", rev = "e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7" }
 # Unify `tree_sitter_language::LanguageFn` between crates.io grammar crates and
 # the git tree-sitter above; two instances of the crate would make grammar
