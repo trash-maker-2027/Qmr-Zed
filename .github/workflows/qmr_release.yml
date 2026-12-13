@@ -2,11 +2,13 @@ name: QMR Zed release
 
 on:
   push:
-    tags: ['v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+']
+    tags:
+      - 'v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+'
+      - 'v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+-pre.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing immutable release tag (v followed by the Cargo version)
+        description: Existing version tag (vYYYY.M.D or vYYYY.M.D-pre.N, never stable or test)
         required: true
         type: string
 
@@ -21,8 +23,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: '2'
   CARGO_INCREMENTAL: '0'
-  ZED_RELEASE_CHANNEL: stable
-  RELEASE_CHANNEL: stable
   ZED_UPDATE_EXPLANATION: QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases.
 
 jobs:
@@ -33,6 +33,8 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       commit: ${{ steps.release.outputs.commit }}
       tag: ${{ steps.release.outputs.tag }}
+      channel: ${{ steps.release.outputs.channel }}
+      alias: ${{ steps.release.outputs.alias }}
       notes_file: ${{ steps.announcement.outputs.file }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -51,15 +53,9 @@ jobs:
             echo 'Refusing to replace an existing release.' >&2
             exit 1
           fi
-      - name: Check the release commit and announcement
+      - name: Check the release announcement
         id: announcement
-        env:
-          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
         run: |
-          if ! git rev-list --first-parent origin/main | grep -Fx "$RELEASE_COMMIT" > /dev/null; then
-            echo 'Tag the release commit on the first-parent history of main.' >&2
-            exit 1
-          fi
           notes_file=$(python3 script/qmr-release.py check-notes)
           echo "file=$notes_file" >> "$GITHUB_OUTPUT"
       - name: Test release validation
@@ -89,6 +85,8 @@ jobs:
       ARCHITECTURE: ${{ matrix.arch }}
       CLIENT_OS: ${{ matrix.os }}
       CLIENT_ASSET: ${{ matrix.client }}
+      ZED_RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
@@ -203,6 +201,8 @@ jobs:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
       RELEASE_NOTES_FILE: ${{ needs.prepare.outputs.notes_file }}
+      RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      CHANNEL_TAG: ${{ needs.prepare.outputs.alias }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -232,15 +232,62 @@ jobs:
               return 1
             fi
           }
+          if git show-ref --verify --quiet "refs/tags/$CHANNEL_TAG"; then
+            git merge-base --is-ancestor "refs/tags/$CHANNEL_TAG" "$RELEASE_COMMIT" || {
+              echo "Refusing to publish an older or unrelated build over $CHANNEL_TAG." >&2
+              exit 1
+            }
+          fi
+          case "$RELEASE_CHANNEL" in
+            preview) title="QMR Zed Preview $RELEASE_TAG"; prerelease=true; latest=false ;;
+            stable)  title="QMR Zed $RELEASE_TAG"; prerelease=false; latest=true ;;
+            *) exit 1 ;;
+          esac
           verify_remote_tag
           gh release create "$RELEASE_TAG" target/qmr-release/* \
             --repo trash-maker-2027/Qmr-Zed --verify-tag --draft \
-            --title "QMR Zed $RELEASE_TAG" --notes-file "$RELEASE_NOTES_FILE"
+            --target "$RELEASE_COMMIT" --prerelease="$prerelease" \
+            --title "$title" --notes-file "$RELEASE_NOTES_FILE"
           verify_remote_tag
-          gh release edit "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed --draft=false
+          gh release edit "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed \
+            --draft=false --prerelease="$prerelease" --latest="$latest"
+
+  update-channel:
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
+    needs: [prepare, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+      - name: Advance only the published channel
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          CHANNEL_TAG: ${{ needs.prepare.outputs.alias }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$CHANNEL_TAG" in
+            test) prerelease=true ;;
+            stable) prerelease=false ;;
+            *) exit 1 ;;
+          esac
+          gh release view "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed --json isDraft,isPrerelease,tagName |
+            jq -e --argjson pre "$prerelease" '.isDraft == false and .isPrerelease == $pre and .tagName == env.RELEASE_TAG'
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_COMMIT"
+          ref="refs/tags/$CHANNEL_TAG"
+          previous=$(git rev-parse --verify --quiet "$ref" || true)
+          if [[ -n "$previous" ]]; then
+            git merge-base --is-ancestor "$previous" "$RELEASE_COMMIT"
+          fi
+          git push --force-with-lease="$ref:$previous" origin "$RELEASE_COMMIT:$ref"
 
   sync-dev:
-    if: github.repository == 'trash-maker-2027/Qmr-Zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed' && needs.prepare.outputs.channel == 'stable'
     needs: [prepare, publish]
     runs-on: ubuntu-24.04
     permissions:

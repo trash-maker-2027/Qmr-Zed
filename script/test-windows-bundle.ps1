@@ -75,7 +75,7 @@ try {
         foreach ($channel in @('stable', 'preview', 'nightly', 'dev')) {
             $caseRoot = Join-Path $testRoot "$Architecture-$channel"
             $env:ZED_WORKSPACE = $caseRoot
-            $env:RELEASE_VERSION = '1.2.3'
+            $env:RELEASE_VERSION = if ($channel -eq 'preview') { '2026.12.13-pre.2' } else { '2026.12.13' }
             $env:GITHUB_ENV = $null
             $CargoOutDir = "target/$Architecture-pc-windows-msvc/release"
             $target = "$Architecture-pc-windows-msvc"
@@ -136,6 +136,9 @@ try {
             Assert-Equal $compilerDefinitions['AppxName'] $identity 'Installer package identity'
             Assert-Equal $compilerDefinitions['AppExeName'] ([IO.Path]::GetFileNameWithoutExtension($application.Executable)) 'Installer executable matches manifest'
             Assert-Equal $compilerDefinitions['AppSetupName'] "QMRZed-$Architecture" 'Branded installer filename'
+            $numericVersion = if ($channel -eq 'preview') { '2026.12.13.2' } else { '2026.12.13' }
+            Assert-Equal $compilerDefinitions['Version'] $env:RELEASE_VERSION 'Displayed package version'
+            Assert-Equal $compilerDefinitions['NumericVersion'] $numericVersion 'Windows numeric file version'
             Assert-Equal $setupPath (Join-Path $caseRoot "target/QMRZed-$Architecture.exe") 'Local installer path without GITHUB_ENV'
             Assert-Equal $buildSuccess $true 'Installer success'
             Assert-Equal $cargoCalls.Count 2 'Build editor and Explorer integration'
