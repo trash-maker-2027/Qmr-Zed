@@ -1,9 +1,10 @@
+// Modified by QMR Zed: expose the last complete viewport before a synchronized update.
 use std::borrow::Cow;
 use std::fmt::{self, Debug, Formatter};
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-use crate::term::ClipboardType;
+use crate::term::{ClipboardType, Term};
 use crate::vte::ansi::Rgb;
 
 /// Terminal event.
@@ -102,6 +103,14 @@ pub trait OnResize {
 /// Event Loop for notifying the renderer about terminal events.
 pub trait EventListener {
     fn send_event(&self, _event: Event) {}
+
+    /// Save the completed viewport before an in-place update changes it.
+    /// Called under the terminal lock; the listener must not acquire it again.
+    fn before_sync_update(&self, _term: &Term<Self>)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 /// Null sink for events.

@@ -309,6 +309,9 @@ pub struct Term<T> {
     /// Mode flags.
     mode: TermMode,
 
+    /// A single read can both finish one frame and begin another.
+    pub(crate) sync_frame: u64,
+
     /// Scroll region.
     ///
     /// Range going from top to bottom of the terminal, indexed from the top of the viewport.
@@ -459,6 +462,7 @@ impl<T> Term<T> {
             selection: Default::default(),
             title: Default::default(),
             mode: Default::default(),
+            sync_frame: 0,
         }
     }
 
@@ -2068,7 +2072,13 @@ impl<T: EventListener> Handler for Term<T> {
                 style.blinking = true;
                 self.event_proxy.send_event(Event::CursorBlinkingChange);
             },
-            NamedPrivateMode::SyncUpdate => self.mode.set(TermMode::SYNC_UPDATE, self.config.windows_input),
+            NamedPrivateMode::SyncUpdate => {
+                if self.config.windows_input && !self.mode.contains(TermMode::SYNC_UPDATE) {
+                    self.event_proxy.before_sync_update(self);
+                    self.sync_frame = self.sync_frame.wrapping_add(1);
+                    self.mode.insert(TermMode::SYNC_UPDATE);
+                }
+            },
         }
     }
 

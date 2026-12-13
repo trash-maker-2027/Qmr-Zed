@@ -113,6 +113,7 @@ where
     {
         let mut unprocessed = 0;
         let mut processed = 0;
+        let mut frame_ready = false;
 
         // Reserve the next terminal lock for PTY reading.
         let _terminal_lease = Some(self.terminal.lease());
@@ -152,7 +153,9 @@ where
             }
 
             // Parse the incoming bytes.
+            let previous_frame = terminal.sync_frame;
             state.parser.advance(&mut **terminal, &buf[..unprocessed]);
+            frame_ready |= terminal.sync_frame != previous_frame;
 
             processed += unprocessed;
             unprocessed = 0;
@@ -166,7 +169,7 @@ where
         // Queue terminal redraw unless all processed bytes were synchronized.
         let synchronized =
             terminal.as_ref().is_some_and(|term| term.mode().contains(TermMode::SYNC_UPDATE));
-        if !synchronized && state.parser.sync_bytes_count() < processed && processed > 0 {
+        if frame_ready || (!synchronized && state.parser.sync_bytes_count() < processed) {
             self.event_proxy.send_event(Event::Wakeup);
         }
 
@@ -245,10 +248,13 @@ where
                     }
                 }
 
-                // Handle synchronized update timeout.
-                if events.is_empty() && self.rx.peek().is_none() {
+                // A busy PTY may never return an empty event set. Expire its
+                // open update without discarding readable or writable events.
+                if handler.sync_timeout().is_some_and(|end| end <= Instant::now()) {
                     state.parser.stop_sync(&mut *self.terminal.lock());
                     self.event_proxy.send_event(Event::Wakeup);
+                }
+                if events.is_empty() && self.rx.peek().is_none() {
                     continue;
                 }
 
@@ -503,5 +509,96 @@ impl<T> PeekableReceiver<T> {
                 res => res.ok(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term::{Config, test::TermSize};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct TestPty {
+        input: io::Cursor<Vec<u8>>,
+        output: Vec<u8>,
+    }
+
+    impl tty::EventedReadWrite for TestPty {
+        type Reader = io::Cursor<Vec<u8>>;
+        type Writer = Vec<u8>;
+
+        unsafe fn register(
+            &mut self,
+            _: &Arc<Poller>,
+            _: PollingEvent,
+            _: PollMode,
+        ) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn reregister(&mut self, _: &Arc<Poller>, _: PollingEvent, _: PollMode) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn deregister(&mut self, _: &Arc<Poller>) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn reader(&mut self) -> &mut Self::Reader {
+            &mut self.input
+        }
+
+        fn writer(&mut self) -> &mut Self::Writer {
+            &mut self.output
+        }
+    }
+
+    impl tty::EventedPty for TestPty {
+        fn next_child_event(&mut self) -> Option<tty::ChildEvent> {
+            None
+        }
+    }
+
+    impl event::OnResize for TestPty {
+        fn on_resize(&mut self, _: WindowSize) {}
+    }
+
+    #[derive(Clone, Default)]
+    struct Wakeups(Arc<AtomicUsize>);
+
+    impl EventListener for Wakeups {
+        fn send_event(&self, event: Event) {
+            if matches!(event, Event::Wakeup) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[test]
+    fn adjacent_synchronized_frames_wake_the_renderer() -> io::Result<()> {
+        let events = Wakeups::default();
+        let config = Config { windows_input: true, ..Config::default() };
+        let term = Term::new(config, &TermSize::new(80, 24), events.clone());
+        let mut event_loop = EventLoop::new(
+            Arc::new(FairMutex::new(term)),
+            events.clone(),
+            TestPty::default(),
+            true,
+            false,
+        )?;
+        let mut state = State::default();
+        let mut read = |bytes: &[u8]| {
+            event_loop.pty.input = io::Cursor::new(bytes.to_vec());
+            event_loop.pty_read::<io::Sink>(&mut state, &mut [0; 256], None)
+        };
+        read(b"\x1b[?2026h")?;
+        events.0.store(0, Ordering::Relaxed);
+        for _ in 0..30 {
+            read(b"complete\x1b[?2026l\x1b[?2026hpartial")?;
+            read(b"more partial")?;
+        }
+        assert_eq!(events.0.load(Ordering::Relaxed), 30);
+        Ok(())
     }
 }

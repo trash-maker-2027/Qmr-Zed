@@ -2490,14 +2490,12 @@ impl Terminal {
         }
 
         #[cfg(windows)]
-        if terminal
-            .mode()
-            .contains(alacritty_terminal::term::TermMode::SYNC_UPDATE)
-        {
+        let Some(content) = alacritty::take_completed_frame(&terminal, &self.last_content) else {
             return;
-        }
-
-        self.last_content = make_content(&terminal, &self.last_content);
+        };
+        #[cfg(not(windows))]
+        let content = make_content(&terminal, &self.last_content);
+        self.last_content = content;
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
             self.refresh_hovered_word(mode, window, cx);
@@ -4932,6 +4930,50 @@ mod tests {
             );
         });
         assert_eq!(terminal.entity_id(), entity_id);
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn windows_synchronized_frames_publish_only_complete_content(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"base");
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.term_config.windows_input = true;
+            apply_config(&terminal.term, &terminal.term_config);
+            let visible = |term: &Terminal| {
+                term.last_content
+                    .cells
+                    .iter()
+                    .map(|cell| cell.character())
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            };
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "base");
+            terminal.write_raw_output(b"\x1b[?2026h\r\x1b[2Kpartial", cx);
+            for frame in 1..=30 {
+                // End one frame and start another within the same parser call.
+                let bytes = format!("\r\x1b[2Kframe {frame}\x1b[?2026l\x1b[?2026h\r\x1b[2Kpartial");
+                terminal.write_raw_output(bytes.as_bytes(), cx);
+                terminal.sync(MouseInputMode::LocalSelection, window, cx);
+                let expected = format!("frame {frame}");
+                assert_eq!(visible(terminal), expected);
+                assert_eq!(terminal.last_content.cursor.point.column, expected.len());
+                assert_eq!(terminal.get_content().trim(), "partial");
+            }
+            terminal.write_raw_output(b"\x1b[?2026hmore", cx);
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "frame 30");
+            terminal.write_raw_output(
+                b"\x1b[?2026l\x1b[?2026h\r\x1b[2Knewest\x1b[?2026l\x1b[?2026h\r\x1b[2Khidden",
+                cx,
+            );
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "newest");
+            terminal.write_raw_output(b"\r\x1b[2Kdone\x1b[?2026l", cx);
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "done");
+        });
     }
 
     #[gpui::test]

@@ -1630,7 +1630,12 @@ where
                 for param in params_iter.map(|param| param[0]) {
                     // Handle sync updates opaquely.
                     if param == NamedPrivateMode::SyncUpdate as u16 {
-                        self.state.sync_state.timeout.set_timeout(SYNC_UPDATE_TIMEOUT);
+                        // Repeated DECSETs without DECRST must not postpone the
+                        // deadline indefinitely when ConPTY output is parsed live.
+                        let timeout = &mut self.state.sync_state.timeout;
+                        if !handler.windows_input() || !timeout.pending_timeout() {
+                            timeout.set_timeout(SYNC_UPDATE_TIMEOUT);
+                        }
                         self.terminated = true;
                     }
 
@@ -2358,6 +2363,25 @@ mod tests {
 
         let expected: Vec<usize> = (0..256).collect();
         assert_eq!(handler.reset_colors, expected);
+    }
+
+    #[test]
+    fn repeated_windows_sync_start_preserves_the_deadline() {
+        struct WindowsHandler;
+        impl Handler for WindowsHandler {
+            fn windows_input(&self) -> bool {
+                true
+            }
+        }
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = WindowsHandler;
+        parser.advance(&mut handler, b"\x1b[?2026hfirst\x1b[?2026hsecond");
+        assert_eq!(parser.sync_timeout().is_sync, 1);
+        parser.advance(&mut handler, b"\x1b[?2026l\x1b[?2026h");
+        assert_eq!(parser.sync_timeout().is_sync, 1);
+        parser.advance(&mut handler, b"\x1b[?2026l");
+        assert!(!parser.sync_timeout().pending_timeout());
     }
 
     #[test]
