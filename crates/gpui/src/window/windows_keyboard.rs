@@ -57,6 +57,17 @@ pub enum WindowsKeyResult {
     Handled,
     /// Invoke TranslateMessage once, but do not dispatch the key a second time.
     Translate,
+    /// Leave composition to Windows and drain its text before the next native key.
+    Compose,
+}
+
+/// What a native receiver expects from TranslateMessage for a key press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsKeyTranslation {
+    /// Text of the given UTF-16 length. The actual units come from Windows.
+    Text(usize),
+    /// An identifiable control character, e.g. LF for Ctrl+Enter.
+    Control(u16),
 }
 
 /// Alternative to the normal input callback for keyboard messages on Windows.
@@ -66,7 +77,7 @@ pub type WindowsKeyboardCallback =
 struct Receiver {
     focus: FocusId,
     accepts: Box<dyn Fn(&App) -> bool>,
-    translate: fn(&WindowsKeyEvent) -> bool,
+    translate: fn(&WindowsKeyEvent) -> Option<WindowsKeyTranslation>,
     deliver: Box<dyn Fn(Option<WindowsKeyEvent>, &mut App)>,
 }
 
@@ -122,12 +133,18 @@ impl Drop for PendingWindowsKey {
     }
 }
 
+struct Translation {
+    press: Rc<Press>,
+    expected: WindowsKeyTranslation,
+    release: Option<WindowsKeyEvent>,
+}
+
 #[derive(Default)]
 pub(super) struct WindowsKeyboard {
     receivers: Rc<RefCell<HashMap<FocusId, Rc<Receiver>>>>,
     pub(super) current: Option<Rc<Press>>,
     held: HashMap<(u16, u16, bool), Rc<Press>>,
-    translations: VecDeque<Rc<Press>>,
+    translations: VecDeque<Translation>,
     // The translated WM_CHAR can arrive after both WM_IME_ENDCOMPOSITION and
     // WM_KEYUP. Keep the position until a native press there completes, not
     // the receiver or a pending key press.
@@ -197,6 +214,19 @@ impl WindowsKeyboard {
         self.queue.push_back((press, event));
         self.flush(cx);
     }
+
+    fn release(&mut self, press: Rc<Press>, event: WindowsKeyEvent, cx: &mut App) {
+        self.ime_positions.remove(&press.down.position());
+        self.send(press, event, cx);
+    }
+
+    fn finish_translation(&mut self, index: usize, cx: &mut App) {
+        if let Some(translation) = self.translations.remove(index)
+            && let Some(release) = translation.release
+        {
+            self.release(translation.press, release, cx);
+        }
+    }
 }
 
 impl WindowsKeyEvent {
@@ -220,7 +250,7 @@ impl Window {
         &mut self,
         focus: &FocusHandle,
         accepts: impl Fn(&App) -> bool + 'static,
-        translate: fn(&WindowsKeyEvent) -> bool,
+        translate: fn(&WindowsKeyEvent) -> Option<WindowsKeyTranslation>,
         deliver: impl Fn(Option<WindowsKeyEvent>, &mut App) + 'static,
     ) -> Subscription {
         let focus = focus.id;
@@ -267,68 +297,115 @@ impl Window {
         self.windows_keyboard.ime_positions.clear();
     }
 
-    pub(super) fn dispatch_windows_keyboard(
+    fn dispatch_windows_character(
         &mut self,
         mut event: WindowsKeyEvent,
+        cx: &mut App,
+    ) -> WindowsKeyResult {
+        use WindowsKeyResult::{Continue, Handled};
+
+        let position = event.position();
+        let ime_owned = self.windows_keyboard.ime_positions.contains(&position);
+        if let Some((index, translation)) = self
+            .windows_keyboard
+            .translations
+            .iter_mut()
+            .enumerate()
+            .find(|(_, translation)| translation.press.down.position() == position)
+        {
+            // Enter and Ctrl+Enter share a scan code. A delayed IME CR
+            // must not consume the slot for the native press's LF.
+            if ime_owned
+                && let WindowsKeyKind::Character(unit) = event.kind
+                && let WindowsKeyTranslation::Control(expected) = translation.expected
+                && unit != expected
+            {
+                return Continue;
+            }
+            let press = translation.press.clone();
+            let more = match (&mut translation.expected, event.kind) {
+                (WindowsKeyTranslation::Text(remaining), WindowsKeyKind::Character(unit)) => {
+                    *remaining = remaining.saturating_sub(1);
+                    *remaining != 0 || (0xd800..=0xdbff).contains(&unit)
+                }
+                _ => false,
+            };
+            if press.focus_generation == self.focus_generation
+                && Some(press.receiver.focus) == self.focus
+                && (press.receiver.accepts)(cx)
+            {
+                event.virtual_key = press.down.virtual_key;
+                self.windows_keyboard.send(press, event, cx);
+            }
+            if !more {
+                self.windows_keyboard.finish_translation(index, cx);
+            }
+            // A translated character must never fall through to another view.
+            return Handled;
+        }
+        // An actual translation has priority even if the IME didn't post
+        // a character. The text handler filters any unclaimed confirmation CR.
+        if ime_owned {
+            return Continue;
+        }
+        if let Some(receiver) = self.windows_keyboard.receiver(self.focus, cx) {
+            let press = Press::new(self.focus_generation, receiver, event, Destination::Forward);
+            self.windows_keyboard.send(press, event, cx);
+            return Handled;
+        }
+        Continue
+    }
+
+    pub(super) fn dispatch_windows_keyboard(
+        &mut self,
+        event: WindowsKeyEvent,
         input: Option<PlatformInput>,
         cx: &mut App,
     ) -> WindowsKeyResult {
-        use WindowsKeyResult::{Continue, Handled, Translate};
+        use WindowsKeyResult::{Compose, Continue, Handled, Translate};
 
-        let position = event.position();
         if matches!(
             event.kind,
             WindowsKeyKind::Character(_) | WindowsKeyKind::Dead
         ) {
-            let matching = self
-                .windows_keyboard
-                .translations
-                .iter()
-                .position(|press| press.down.position() == position);
-            if let Some(press) =
-                matching.and_then(|index| self.windows_keyboard.translations.remove(index))
-            {
-                if press.focus_generation == self.focus_generation
-                    && Some(press.receiver.focus) == self.focus
-                    && (press.receiver.accepts)(cx)
-                {
-                    event.virtual_key = press.down.virtual_key;
-                    self.windows_keyboard.send(press, event, cx);
-                }
-                // A translated character must never fall through to another view.
-                return Handled;
-            }
-            // An actual translation has priority even if the IME didn't post
-            // a character. The text handler filters any unclaimed confirmation CR.
-            if self.windows_keyboard.ime_positions.contains(&position) {
-                return Continue;
-            }
-            if let Some(receiver) = self.windows_keyboard.receiver(self.focus, cx) {
-                let press =
-                    Press::new(self.focus_generation, receiver, event, Destination::Forward);
-                self.windows_keyboard.send(press, event, cx);
-                return Handled;
-            }
-            return Continue;
+            return self.dispatch_windows_character(event, cx);
         }
 
+        let position = event.position();
         let physical_key = event.physical_key();
         if event.kind == WindowsKeyKind::Up {
             let owner = self.windows_keyboard.held.remove(&physical_key);
-            // A layout or IME may consume a dead key without ever posting a
-            // character. Do not attribute a later use of the scan code to it.
-            self.windows_keyboard
-                .translations
-                .retain(|press| press.down.physical_key() != physical_key);
             let handled = input.is_some_and(|input| !self.dispatch_event(input, cx).propagate);
             if let Some(press) = owner {
-                self.windows_keyboard.ime_positions.remove(&position);
-                self.windows_keyboard.send(press, event, cx);
+                // A posted keyup can overtake WM_CHAR. Keep the release with
+                // its press, including when a local shortcut consumed it.
+                if let Some(translation) = self
+                    .windows_keyboard
+                    .translations
+                    .iter_mut()
+                    .find(|translation| Rc::ptr_eq(&translation.press, &press))
+                {
+                    translation.release = Some(event);
+                } else {
+                    self.windows_keyboard.release(press, event, cx);
+                }
                 return Handled;
             }
             return if handled { Handled } else { Continue };
         }
 
+        // A layout or IME can consume a key without posting any character.
+        // Never let an unfinished translation claim the next physical press.
+        if !event.was_down {
+            while let Some(index) = self
+                .windows_keyboard
+                .translations
+                .iter()
+                .position(|translation| translation.press.down.position() == position)
+            {
+                self.windows_keyboard.finish_translation(index, cx);
+            }
+        }
         let Some(receiver) = self.windows_keyboard.receiver(self.focus, cx) else {
             return if input.is_some_and(|input| !self.dispatch_event(input, cx).propagate) {
                 Handled
@@ -339,13 +416,13 @@ impl Window {
 
         if event.composing {
             self.windows_keyboard.ime_positions.insert(position);
-            return Continue;
+            return Compose;
         }
 
         if event.was_down {
             match self.windows_keyboard.held.get(&physical_key) {
                 Some(press) if !Rc::ptr_eq(&press.receiver, &receiver) => return Handled,
-                None if self.windows_keyboard.ime_positions.contains(&position) => return Continue,
+                None if self.windows_keyboard.ime_positions.contains(&position) => return Compose,
                 _ => {}
             }
         }
@@ -371,14 +448,22 @@ impl Window {
             return if handled { Handled } else { Continue };
         }
 
-        let translate = (press.receiver.translate)(&event);
+        let translation = (press.receiver.translate)(&event);
         self.windows_keyboard
             .held
             .insert(physical_key, press.clone());
-        if translate {
-            self.windows_keyboard.translations.push_back(press.clone());
+        if let Some(expected) = translation {
+            self.windows_keyboard.translations.push_back(Translation {
+                press: press.clone(),
+                expected,
+                release: None,
+            });
         }
         self.windows_keyboard.send(press, event, cx);
-        if translate { Translate } else { Handled }
+        if translation.is_some() {
+            Translate
+        } else {
+            Handled
+        }
     }
 }

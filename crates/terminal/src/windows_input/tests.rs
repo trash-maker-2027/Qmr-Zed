@@ -143,6 +143,52 @@ fn message(
 }
 
 #[test]
+fn multi_unit_key_uses_translated_text_not_a_null_keydown() {
+    let key = VK_X;
+    for text in ["😃", "´x", "a😃b"] {
+        let mut buffer: Vec<_> = text.encode_utf16().collect();
+        let count = buffer.len();
+        buffer.push(0xffff);
+        let units = translated_units(count as i32, &buffer);
+        assert_eq!(units.len(), count);
+        assert_eq!(key_transition_unit(key, units, 0, true), None);
+        assert_eq!(key_transition_unit(key, units, 0, false), Some(0));
+        assert_eq!(
+            translation_for_key(key, units, 0),
+            Some(WindowsKeyTranslation::Text(count))
+        );
+        for win32 in [false, true] {
+            let mut terminal = simulated_session();
+            if win32 {
+                output(&terminal, b"\x1b[?9001h");
+            }
+            let press = message(key, 45, 0, WindowsKeyKind::Down);
+            terminal.windows_key(press);
+            assert!(terminal.take_pty_write_log().is_empty());
+            for &unit in units {
+                terminal.windows_key(WindowsKeyEvent {
+                    kind: WindowsKeyKind::Character(unit),
+                    ..press
+                });
+            }
+            let bytes = terminal.take_pty_write_log().concat();
+            if win32 {
+                let expected: String = units
+                    .iter()
+                    .map(|unit| format!("\x1b[88;45;{unit};1;0;1_"))
+                    .collect();
+                assert_eq!(bytes, expected.as_bytes());
+            } else {
+                assert_eq!(bytes, text.as_bytes());
+            }
+        }
+    }
+    assert!(translated_units(0, &[65, 66]).is_empty());
+    assert_eq!(translated_units(-1, &[0x00b4, 66]), &[0x00b4]);
+    assert_eq!(translation_for_key(VK_2, &[0], LEFT_CTRL_PRESSED), None);
+}
+
+#[test]
 fn printable_altgr_text_survives_delayed_right_alt() {
     for protocol in ["\x1b[?9001l", "\x1b[?9001h\x1b[>3u"] {
         for delay in [0, 85] {
@@ -191,8 +237,16 @@ fn key_ownership_and_protocol_are_independent() {
         kind: WindowsKeyKind::Up,
         ..enter
     };
-    assert!(!WindowsInput::needs_character(&shift));
-    assert!(WindowsInput::needs_character(&enter));
+    assert_eq!(WindowsInput::translation(&shift), None);
+    assert_eq!(
+        WindowsInput::translation(&enter),
+        Some(WindowsKeyTranslation::Control(13))
+    );
+    let ctrl_enter = message(VK_RETURN, 28, LEFT_CTRL_PRESSED, WindowsKeyKind::Down);
+    assert_eq!(
+        WindowsInput::translation(&ctrl_enter),
+        Some(WindowsKeyTranslation::Control(10))
+    );
     first.windows_key(shift);
     assert!(!first.keyboard_input_sent());
     assert!(receiver.try_recv().is_err());

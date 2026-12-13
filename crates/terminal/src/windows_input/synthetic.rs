@@ -143,38 +143,35 @@ impl WindowsInput {
             }
         }
         let key_control = control | requested & ENHANCED_KEY;
-        let probe = key_character(key, scan, key_control, layout);
-        for down in [true, false] {
-            let unit = if down
-                && defers_character(key, probe, key_control)
-                && key_control & CAPSLOCK_ON != 0
-            {
-                let mut state = key_state(key_control);
-                state[VK_CAPITAL.0 as usize] = 1;
-                let mut units = [0; 2];
-                let count = unsafe {
-                    ToUnicodeEx(
-                        key.0.into(),
-                        scan.into(),
-                        &state,
-                        &mut units,
-                        5,
-                        Some(layout),
-                    )
-                };
-                if count == 1 { units[0] } else { probe }
-            } else {
-                probe
-            };
-            records.push(Record {
-                key,
-                scan,
-                unit,
-                down,
-                control: key_control,
-                layout: LayoutKeys::read(key, unit, key_control, layout),
-            });
+        let mut state = key_state(key_control);
+        let mut units = [0; 16];
+        let probe = key_characters(key, scan, &state, layout, &mut units);
+        let mut characters = probe;
+        let mut caps_units = [0; 16];
+        if key_control & CAPSLOCK_ON != 0 && translation_for_key(key, probe, key_control).is_some()
+        {
+            state[VK_CAPITAL.0 as usize] = 1;
+            let caps = key_characters(key, scan, &state, layout, &mut caps_units);
+            if !caps.is_empty() {
+                characters = caps;
+            }
         }
+        let record = |unit, down| Record {
+            key,
+            scan,
+            unit,
+            down,
+            control: key_control,
+            layout: LayoutKeys::read(key, unit, key_control, layout),
+        };
+        // A synthetic binding has no TranslateMessage call to emit the units.
+        let characters = if characters.is_empty() {
+            &[0][..]
+        } else {
+            characters
+        };
+        records.extend(characters.iter().map(|&unit| record(unit, true)));
+        records.push(record(single_unit(probe), false));
         for (modifier, flag) in added.into_iter().rev() {
             control &= !flag;
             records.push(modifier_record(modifier, flag, control, false));

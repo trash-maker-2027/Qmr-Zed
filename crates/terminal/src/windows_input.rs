@@ -9,7 +9,7 @@ mod tests;
 mod vt;
 
 use alacritty_terminal::term::TermMode;
-use gpui::{WindowsKeyEvent, WindowsKeyKind};
+use gpui::{WindowsKeyEvent, WindowsKeyKind, WindowsKeyTranslation};
 use windows::Win32::{
     System::Console::{
         CAPSLOCK_ON, ENHANCED_KEY, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, NUMLOCK_ON,
@@ -90,21 +90,31 @@ fn key_state(control: u32) -> [u8; 256] {
     state
 }
 
-fn key_character(key: VIRTUAL_KEY, scan: u16, control: u32, layout: HKL) -> u16 {
-    let mut units = [0; 2];
-    // Do not consume the keyboard layout's pending dead key. As in TerminalCore,
-    // this probe ignores lock keys; the real character comes from TranslateMessage.
-    let count = unsafe {
-        ToUnicodeEx(
-            key.0.into(),
-            scan.into(),
-            &key_state(control),
-            &mut units,
-            5,
-            Some(layout),
-        )
-    };
-    if matches!(count, -1 | 1) { units[0] } else { 0 }
+fn key_characters<'a>(
+    key: VIRTUAL_KEY,
+    scan: u16,
+    state: &[u8; 256],
+    layout: HKL,
+    units: &'a mut [u16; 16],
+) -> &'a [u16] {
+    // Do not consume the keyboard layout's pending dead key. For physical
+    // keys the actual text must still come from TranslateMessage.
+    let count = unsafe { ToUnicodeEx(key.0.into(), scan.into(), state, units, 5, Some(layout)) };
+    translated_units(count, units)
+}
+
+fn translated_units(count: i32, units: &[u16]) -> &[u16] {
+    // A negative result indicates a dead key. Otherwise only the reported
+    // prefix is valid, even if ToUnicodeEx wrote more into the buffer.
+    let len = if count < 0 { 1 } else { count as usize };
+    units.get(..len).unwrap_or(units)
+}
+
+fn single_unit(units: &[u16]) -> u16 {
+    match units {
+        [unit] => *unit,
+        _ => 0,
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -194,24 +204,43 @@ fn character_key(unit: u16, scan: u16, layout: HKL) -> VIRTUAL_KEY {
     })
 }
 
-fn defers_character(key: VIRTUAL_KEY, unit: u16, control: u32) -> bool {
+fn translation_for_key(
+    key: VIRTUAL_KEY,
+    units: &[u16],
+    control: u32,
+) -> Option<WindowsKeyTranslation> {
     let alt_only = control & ALT != 0 && control & CTRL == 0;
-    !alt_only && key != VK_TAB && unit != 0
+    match units {
+        [] | [0] => None,
+        [_] if alt_only || key == VK_TAB => None,
+        [unit] if char::from_u32((*unit).into()).is_some_and(char::is_control) => {
+            Some(WindowsKeyTranslation::Control(*unit))
+        }
+        _ => Some(WindowsKeyTranslation::Text(units.len())),
+    }
+}
+
+fn key_transition_unit(key: VIRTUAL_KEY, units: &[u16], control: u32, down: bool) -> Option<u16> {
+    // The absence of a single unit does not imply the absence of text.
+    // Only keyup needs a zero placeholder for a multi-unit translation.
+    if down && translation_for_key(key, units, control).is_some() {
+        return None;
+    }
+    Some(single_unit(units))
 }
 
 impl WindowsInput {
-    fn needs_character(event: &WindowsKeyEvent) -> bool {
+    fn translation(event: &WindowsKeyEvent) -> Option<WindowsKeyTranslation> {
         let layout = HKL(event.layout as _);
         let key = VIRTUAL_KEY(event.virtual_key);
         let scan = scan_code(key, event.scan_code, layout);
-        key == VK_PACKET
-            || scan == 0
-            || !(1..=254).contains(&key.0)
-            || defers_character(
-                key,
-                key_character(key, scan, event.control_key_state, layout),
-                event.control_key_state,
-            )
+        if key == VK_PACKET || scan == 0 || !(1..=254).contains(&key.0) {
+            return Some(WindowsKeyTranslation::Text(1));
+        }
+        let control = event.control_key_state;
+        let mut units = [0; 16];
+        let characters = key_characters(key, scan, &key_state(control), layout, &mut units);
+        translation_for_key(key, characters, control)
     }
 
     // Resolve the layout on the UI thread before acquiring the terminal lock.
@@ -239,11 +268,9 @@ impl WindowsInput {
                 if scan == 0 {
                     return None;
                 }
-                let unit = key_character(key, scan, control, layout);
-                if down && defers_character(key, unit, control) {
-                    return None;
-                }
-                unit
+                let mut units = [0; 16];
+                let characters = key_characters(key, scan, &key_state(control), layout, &mut units);
+                key_transition_unit(key, characters, control, down)?
             }
             WindowsKeyKind::Character(unit) => {
                 let previous = self
@@ -321,9 +348,9 @@ impl crate::Terminal {
             .contains(TermMode::ALT_SCREEN)
     }
 
-    /// Decide whether Windows still needs to translate a consumed physical key.
-    pub fn windows_key_needs_character(event: &WindowsKeyEvent) -> bool {
-        WindowsInput::needs_character(event)
+    /// What character messages Windows should generate for this physical key.
+    pub fn windows_key_translation(event: &WindowsKeyEvent) -> Option<WindowsKeyTranslation> {
+        WindowsInput::translation(event)
     }
 
     /// Forward a native event after application shortcuts and IME processing.

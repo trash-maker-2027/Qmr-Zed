@@ -860,6 +860,7 @@ impl WindowsWindowInner {
 
         if !activated {
             this.state.ime_composing.set(false);
+            this.state.pending_ime_text.set(false);
             this.state.alt_numpad.set(false);
             this.state.pending_surrogate.set(None);
             this.state.cursor_visible.store(true, Ordering::Relaxed);

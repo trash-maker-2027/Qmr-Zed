@@ -71,7 +71,8 @@ mod prompts;
 mod windows_keyboard;
 #[cfg(windows)]
 pub use windows_keyboard::{
-    WindowsKeyEvent, WindowsKeyKind, WindowsKeyResult, WindowsKeyboardCallback,
+    WindowsKeyEvent, WindowsKeyKind, WindowsKeyResult, WindowsKeyTranslation,
+    WindowsKeyboardCallback,
 };
 
 pub use a11y::A11ySubtreeBuilder;

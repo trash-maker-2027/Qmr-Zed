@@ -235,7 +235,7 @@ impl TerminalView {
             window.on_windows_keyboard(
                 &focus_handle,
                 accepts,
-                Terminal::windows_key_needs_character,
+                Terminal::windows_key_translation,
                 move |event, cx| {
                     if let Some(terminal) = target.upgrade() {
                         terminal.update(cx, |terminal, _| match event {

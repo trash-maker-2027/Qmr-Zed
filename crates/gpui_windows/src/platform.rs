@@ -1128,30 +1128,28 @@ impl Platform for WindowsPlatform {
 
 // TranslateMessage posts text at the back of the queue. A queued keyup or
 // another keydown can otherwise overtake the press encoded from that text.
-// A standalone IME commit can be in front of the translation. Dispatch the
-// text in order, without pumping another physical key or another window.
 fn translate_for_receiver(key: &MSG) {
-    const SCAN_AND_EXTENDED: isize = 0x01ff_0000;
-    let (first, last) = if key.message == WM_SYSKEYDOWN {
+    unsafe {
+        _ = TranslateMessage(key);
+    }
+    dispatch_queued_text(key.hwnd, key.message == WM_SYSKEYDOWN);
+}
+
+// A previous translation (including an IME's control character) can be at
+// the front. Process text in order, never a different window or a key event.
+fn dispatch_queued_text(hwnd: HWND, system: bool) {
+    let (first, last) = if system {
         (WM_SYSCHAR, WM_SYSDEADCHAR)
     } else {
         (WM_CHAR, WM_DEADCHAR)
     };
     let mut text = MSG::default();
     unsafe {
-        _ = TranslateMessage(key);
-        while PeekMessageW(&mut text, Some(key.hwnd), first, last, PM_NOREMOVE).as_bool()
+        while PeekMessageW(&mut text, Some(hwnd), first, last, PM_NOREMOVE).as_bool()
             && (first..=last).contains(&text.message)
-            && text.hwnd == key.hwnd
+            && text.hwnd == hwnd
         {
-            let position = text.lParam.0 & SCAN_AND_EXTENDED;
-            let standalone_text = text.message == WM_CHAR
-                && position == 0
-                && !matches!(text.wParam.0, 0..=31 | 127..=159);
-            if position != key.lParam.0 & SCAN_AND_EXTENDED && !standalone_text {
-                break;
-            }
-            if !PeekMessageW(&mut text, Some(key.hwnd), first, last, PM_REMOVE).as_bool() {
+            if !PeekMessageW(&mut text, Some(hwnd), first, last, PM_REMOVE).as_bool() {
                 break;
             }
             if text.message == WM_QUIT {
@@ -1199,10 +1197,20 @@ impl WindowsPlatformInner {
         let Some(window) = self.window_from_hwnd(msg.hwnd) else {
             return false;
         };
+        // The next press can reuse the IME key's scan code. Dispatch the
+        // previous text before GPUI registers that press as a translation target.
+        if window.state.pending_ime_text.replace(false) {
+            dispatch_queued_text(msg.hwnd, false);
+            dispatch_queued_text(msg.hwnd, true);
+        }
         match window.handle_keydown_msg(msg) {
-            gpui::WindowsKeyResult::Continue => false,
-            gpui::WindowsKeyResult::Handled => true,
-            gpui::WindowsKeyResult::Translate => {
+            WindowsKeyResult::Continue => false,
+            WindowsKeyResult::Compose => {
+                window.state.pending_ime_text.set(true);
+                false
+            }
+            WindowsKeyResult::Handled => true,
+            WindowsKeyResult::Translate => {
                 // The GPUI event has already run. Request its character without
                 // also performing the default window action for the key.
                 translate_for_receiver(msg);
@@ -1969,15 +1977,20 @@ mod tests {
 
     #[test]
     fn translated_text_precedes_an_already_queued_release() -> windows::core::Result<()> {
-        check_translation_order(false)
+        check_translation_order(None)
     }
 
     #[test]
     fn translated_text_precedes_release_after_a_queued_commit() -> windows::core::Result<()> {
-        check_translation_order(true)
+        check_translation_order(Some(('中', 0)))
     }
 
-    fn check_translation_order(queued_commit: bool) -> windows::core::Result<()> {
+    #[test]
+    fn translated_text_precedes_release_after_an_ime_return() -> windows::core::Result<()> {
+        check_translation_order(Some(('\r', 28)))
+    }
+
+    fn check_translation_order(queued: Option<(char, isize)>) -> windows::core::Result<()> {
         use windows::Win32::{
             Foundation::{LPARAM, WPARAM},
             UI::{Input::KeyboardAndMouse::VK_SPACE, WindowsAndMessaging::*},
@@ -2008,8 +2021,13 @@ mod tests {
                 lParam: LPARAM((57 << 16) | 1),
                 ..Default::default()
             };
-            if queued_commit {
-                PostMessageW(Some(hwnd), WM_CHAR, WPARAM('中' as usize), LPARAM(1))?;
+            if let Some((character, scan)) = queued {
+                PostMessageW(
+                    Some(hwnd),
+                    WM_CHAR,
+                    WPARAM(character as usize),
+                    LPARAM((scan << 16) | 1),
+                )?;
             }
             PostMessageW(
                 Some(hwnd),
@@ -2021,12 +2039,16 @@ mod tests {
             let mut text = [0u16; 8];
             let length = GetWindowTextW(hwnd, &mut text);
             let mut next = MSG::default();
-            let queued =
+            let release_queued =
                 PeekMessageW(&mut next, Some(hwnd), WM_KEYFIRST, WM_KEYLAST, PM_REMOVE).as_bool();
             DestroyWindow(hwnd)?;
-            let expected = if queued_commit { "中 " } else { " " };
+            let expected = if queued == Some(('中', 0)) {
+                "中 "
+            } else {
+                " "
+            };
             assert_eq!(String::from_utf16_lossy(&text[..length as usize]), expected);
-            assert!(queued);
+            assert!(release_queued);
             assert_eq!(next.message, WM_KEYUP);
         }
         Ok(())
