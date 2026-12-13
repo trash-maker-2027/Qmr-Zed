@@ -25,7 +25,8 @@ ChangesAssociations=true
 MinVersion=10.0.16299
 SourceDir={#SourceDir}
 AppVersion={#Version}
-VersionInfoVersion={#Version}
+VersionInfoVersion={#NumericVersion}
+VersionInfoTextVersion={#Version}
 ShowLanguageDialog=auto
 WizardStyle=modern
 

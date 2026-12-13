@@ -62,7 +62,10 @@ pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
 
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let product_version = product_version();
-    let mut version_parts = pkg_version
+    // Keep the SemVer suffix in the display strings, but store its serial
+    // as the fourth integer in the Windows version resource.
+    let numeric_version = pkg_version.replace("-pre.", ".");
+    let mut version_parts = numeric_version
         .split('.')
         .map(|part| part.parse::<u16>().unwrap_or(0))
         .chain(std::iter::repeat(0));

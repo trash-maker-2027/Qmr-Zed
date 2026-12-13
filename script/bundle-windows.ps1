@@ -363,6 +363,7 @@ function BuildInstaller {
         "ShellNameShort" = $appShellNameShort
         "AppUserId"      = $appUserId
         "Version"        = "$env:RELEASE_VERSION"
+        "NumericVersion" = $env:RELEASE_VERSION.Replace('-pre.', '.')
         "SourceDir"      = "$env:ZED_WORKSPACE"
         "AppxName"       = $appAppxName
     }

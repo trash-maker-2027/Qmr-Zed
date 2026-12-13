@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 
+from contextlib import chdir
 import gzip
 import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -31,13 +33,15 @@ class ReleaseVersionTests(unittest.TestCase):
         )
 
     def test_valid_matching_versions(self):
-        for version in ("2026.11.8", "2028.2.29"):
+        for version in ("2026.11.8", "2028.2.29", "2026.12.13-pre.1", "2028.2.29-pre.65535"):
             with self.subTest(version=version):
                 self.write_versions(version, version)
                 self.assertEqual(release.release_version(self.root), version)
 
     def test_invalid_release_versions(self):
-        for version in ("1.30.0", "2026.11.08", "2026.11.8+local", "2026.11.8-qmr.2", "2026.2.29"):
+        for version in ("1.30.0", "2026.11.08", "2026.11.8+local", "2026.11.8-qmr.2", "2026.2.29",
+                        "2026.2.29-pre.1", "2026.11.8-pre", "2026.11.8-pre.0", "2026.11.8-pre.01",
+                        "2026.11.8-pre.65536", "2026.11.8-pre.1+local", "stable", "test"):
             with self.subTest(version=version):
                 self.write_versions(version, version)
                 with self.assertRaisesRegex(ValueError, "Invalid QMR release"):
@@ -47,6 +51,49 @@ class ReleaseVersionTests(unittest.TestCase):
         self.write_versions("2026.11.8", "2026.10.28")
         with self.assertRaisesRegex(ValueError, "Cargo.lock must contain the workspace zed version 2026.11.8"):
             release.release_version(self.root)
+
+    def test_preview_must_not_use_stable_lockfile(self):
+        self.write_versions("2026.12.13-pre.1", "2026.12.13")
+        with self.assertRaisesRegex(ValueError, "Cargo.lock must contain"):
+            release.release_version(self.root)
+
+    def test_release_tracks(self):
+        self.assertEqual(release.release_track("2026.12.13"), ("stable", "main", "stable"))
+        self.assertEqual(release.release_track("2026.12.13-pre.1"), ("preview", "dev", "test"))
+
+    def test_only_version_tags_on_the_matching_first_parent_history_are_releasable(self):
+        def git(*arguments):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Release test", "-c", "user.email=test@example.com",
+                 "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *arguments],
+                text=True,
+            ).strip()
+
+        with chdir(self.root):
+            git("init", "--quiet", "--initial-branch=dev")
+            git("commit", "--quiet", "--allow-empty", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            for version, branch in (("2026.12.13-pre.1", "dev"), ("2026.12.13", "main")):
+                with self.subTest(version=version):
+                    self.write_versions(version, version)
+                    git("add", ".")
+                    git("commit", "--quiet", "-m", version)
+                    commit = git("rev-parse", "HEAD")
+                    tag = f"v{version}"
+                    git("tag", "-a", tag, "-m", tag)
+                    # A merged topic commit is reachable but is not the release merge itself.
+                    merge = git("commit-tree", "HEAD^{tree}", "-p", base, "-p", commit, "-m", "merge")
+                    ref = f"refs/remotes/origin/{branch}"
+                    git("update-ref", ref, merge)
+                    with self.assertRaisesRegex(ValueError, f"first-parent history of {branch}"):
+                        release.release_identity(tag)
+                    git("update-ref", ref, commit)
+                    self.assertEqual(release.release_identity(tag, commit), (version, commit))
+                    with self.assertRaisesRegex(ValueError, "source commit"):
+                        release.release_identity(tag, base)
+                    for invalid in ("stable", "test", f"v{version}-other"):
+                        with self.assertRaisesRegex(ValueError, "must equal"):
+                            release.release_identity(invalid)
 
 
 class ReleaseNotesTests(unittest.TestCase):
@@ -111,7 +158,7 @@ class ReleaseValidationTests(unittest.TestCase):
         metadata.update(overrides)
         archive_path.with_name(archive_path.name + ".json").write_text(json.dumps(metadata))
 
-    def write_clients(self, missing=None):
+    def write_clients(self, missing=None, folder="zed.app"):
         for name in release.CLIENT_ASSETS:
             path = self.directory / name
             if name == missing:
@@ -123,7 +170,7 @@ class ReleaseValidationTests(unittest.TestCase):
                 buffer = io.BytesIO()
                 with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
                     payload = b"editor"
-                    info = tarfile.TarInfo("zed.app/libexec/zed-editor")
+                    info = tarfile.TarInfo(f"{folder}/libexec/zed-editor")
                     info.size = len(payload)
                     archive.addfile(info, io.BytesIO(payload))
                 path.write_bytes(buffer.getvalue())
@@ -153,6 +200,20 @@ class ReleaseValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected release assets: Zed-aarch64.dmg"):
             self.validate()
         self.assertFalse((self.directory / "SHA256SUMS.txt").exists())
+
+    def test_preview_and_stable_clients_are_not_interchangeable(self):
+        self.write_clients(folder="zed-preview.app")
+        with self.assertRaisesRegex(ValueError, "in zed.app"):
+            self.validate()
+        self.version += "-pre.1"
+        with self.assertRaisesRegex(ValueError, "mismatched version"):
+            self.validate()
+        for target in release.TARGETS:
+            self.write_server_metadata(target)
+        self.assertEqual(len(self.validate()), 7)
+        self.write_clients()
+        with self.assertRaisesRegex(ValueError, "in zed-preview.app"):
+            self.validate()
 
     def test_missing_server_prevents_release(self):
         (self.directory / release.asset_name("x86_64-unknown-linux-musl")).unlink()
