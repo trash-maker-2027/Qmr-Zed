@@ -105,8 +105,6 @@ version="$(script/get-crate-version zed)"
 # Set RELEASE_VERSION so it's compiled into GPUI and it knows about the version.
 export RELEASE_VERSION="${version}"
 
-commit=$(git rev-parse HEAD | cut -c 1-7)
-
 version_info=$(rustc --version --verbose)
 host_line=$(echo "$version_info" | grep host)
 target_triple=${host_line#*: }
@@ -154,8 +152,8 @@ if ! "$skip_sentry"; then
     for attempt in 1 2 3; do
         echo "Attempting sentry upload (attempt $attempt/3)..."
         if sentry-cli debug-files upload --include-sources --wait -p zed -o zed-dev \
-            "${target_dir}/${target_triple}"/release/"$editor_bin" \
-            "${target_dir}/${remote_server_triple}"/release/remote_server; then
+            "${target_dir}/${target_triple}/release/$editor_bin" \
+            "${target_dir}/${remote_server_triple}/release/remote_server"; then
             echo "Sentry upload successful on attempt $attempt"
             break
         fi
@@ -177,7 +175,7 @@ llvm-objcopy --only-keep-debug "${target_dir}/${target_triple}/release/${editor_
 llvm-objcopy --only-keep-debug "${target_dir}/${remote_server_triple}/release/remote_server" "${target_dir}/${remote_server_triple}/release/remote_server.dbg"
 
 # Ensure that remote_server does not depend on libssl nor libcrypto, as we got rid of these deps.
-if ldd "${target_dir}/${remote_server_triple}/release/remote_server" | grep -q 'libcrypto\|libssl'; then
+if ldd "${target_dir}/${remote_server_triple}/release/remote_server" | grep -E 'libcrypto|libssl' >/dev/null; then
     if [[ "$remote_server_triple" == *-musl ]]; then
         echo "Error: remote_server still depends on libssl or libcrypto" && exit 1
     else
@@ -201,7 +199,9 @@ zed_dir="${temp_dir}/zed$suffix.app"
 mkdir -p "${zed_dir}/bin" "${zed_dir}/libexec"
 llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/${editor_bin}" "${zed_dir}/libexec/zed-editor"
 llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${zed_dir}/bin/zed"
-llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/release/remote_server" "${temp_dir}/remote_server"
+# Keep the same stripped executable for qmr-release.py to verify and package.
+remote_server="${target_dir}/${remote_server_triple}/release/remote_server.stripped"
+llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/release/remote_server" "$remote_server"
 
 # Libs
 # Bundle libstdc++ so older supported systems can run binaries built with our
@@ -211,15 +211,16 @@ llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/
 # get dlopen'd are built against the system GLib, and resolving them against an
 # older bundled copy fails with missing symbols.
 find_libs() {
-    ldd ${target_dir}/${target_triple}/release/${editor_bin} |\
-        cut -d' ' -f3 |\
+    ldd "${target_dir}/${target_triple}/release/${editor_bin}" |\
+        awk -F ' => ' 'NF == 2 { sub(/ \(0x[[:xdigit:]]+\)$/, "", $2); print $2 }' |\
         grep -v '\<\(libc.so\|libgcc_s.so\|libm.so\|libpthread.so\|libdl.so\|libasound.so\)' |\
         grep -v '\<\(libglib-2.0.so\|libgobject-2.0.so\|libgio-2.0.so\|libgmodule-2.0.so\|libpcre.so\|libpcre2-8.so\|libmount.so\|libblkid.so\|libselinux.so\|libffi.so\|libresolv.so\|libz.so\)'
 }
 
 mkdir -p "${zed_dir}/lib"
-rm -rf "${zed_dir}/lib/*"
-cp $(find_libs) "${zed_dir}/lib"
+libraries=$(find_libs)
+mapfile -t library_paths <<< "$libraries"
+cp -- "${library_paths[@]}" "${zed_dir}/lib"
 
 # Icons
 mkdir -p "${zed_dir}/share/icons/hicolor/512x512/apps"
@@ -257,9 +258,7 @@ cp "assets/licenses.md" "${zed_dir}/licenses.md"
 arch=$(uname -m)
 archive="zed-linux-${arch}.tar.gz"
 
-rm -rf "${archive}"
-remove_match="zed(-[a-zA-Z0-9]+)?-linux-$(uname -m)\.tar\.gz"
-ls "${target_dir}/release" | grep -E ${remove_match} | xargs -d "\n" -I {} rm -f "${target_dir}/release/{}" || true
-tar -czvf "${target_dir}/release/$archive" -C ${temp_dir} "zed$suffix.app"
+mkdir -p "${target_dir}/release"
+tar -czvf "${target_dir}/release/$archive" -C "$temp_dir" "zed$suffix.app"
 
-gzip -f --stdout --best "${temp_dir}/remote_server" > "${target_dir}/zed-remote-server-linux-${arch}.gz"
+gzip --no-name --stdout --best "$remote_server" > "${target_dir}/zed-remote-server-linux-${arch}.gz"

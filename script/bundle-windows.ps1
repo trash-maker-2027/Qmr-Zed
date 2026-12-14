@@ -3,6 +3,7 @@ Param(
     [Parameter()][Alias('i')][switch]$Install,
     [Parameter()][Alias('h')][switch]$Help,
     [Parameter()][Alias('a')][string]$Architecture,
+    [Parameter()][switch]$SkipSentry,
     [Parameter()][string]$Name
 )
 
@@ -51,11 +52,12 @@ Pop-Location
 $target = "$Architecture-pc-windows-msvc"
 
 if ($Help) {
-    Write-Output "Usage: test.ps1 [-Install] [-Help]"
-    Write-Output "Build the installer for Windows.\n"
+    Write-Output "Usage: bundle-windows.ps1 [-Architecture <arch>] [-Install] [-SkipSentry] [-Help]"
+    Write-Output "Build the installer for Windows."
     Write-Output "Options:"
     Write-Output "  -Architecture, -a Which architecture to build (x86_64 or aarch64)"
     Write-Output "  -Install, -i      Run the installer after building."
+    Write-Output "  -SkipSentry       Skip uploading debug symbols in CI."
     Write-Output "  -Help, -h         Show this help message."
     exit 0
 }
@@ -89,8 +91,6 @@ function CheckEnvironmentVariables {
         }
     }
 
-    # On PRs from forks the signing secrets are not populated,
-    # so skip code signing instead of failing, like bundle-mac does.
     $signingVars = @(
         'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET',
         'ACCOUNT_NAME', 'CERT_PROFILE_NAME', 'ENDPOINT',
@@ -100,6 +100,8 @@ function CheckEnvironmentVariables {
     $missingVars = @($signingVars | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
     if ($missingVars.Count -eq 0) {
         $script:canCodeSign = $true
+    } elseif ($missingVars.Count -eq $signingVars.Count) {
+        Write-Host "Code signing is not configured. Building an unsigned installer."
     } else {
         Write-Host "====== WARNING ======"
         Write-Host "One or more of the following variables are missing: $($missingVars -join ', ')"
@@ -344,10 +346,7 @@ function BuildInstaller {
         }
     }
 
-    # Windows runner 2022 default has iscc in PATH, https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md
-    # Currently, we are using Windows 2022 runner.
-    # Windows runner 2025 doesn't have iscc in PATH for now, https://github.com/actions/runner-images/issues/11228
-    $innoSetupPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    $innoSetupPath = $env:QMR_ISCC ? $env:QMR_ISCC : "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 
     $definitions = @{
         "AppId"          = $appId
@@ -416,7 +415,7 @@ DownloadConpty
 CollectFiles
 BuildInstaller
 
-if($env:CI) {
+if ($env:CI -and -not $SkipSentry) {
     UploadToSentry
 }
 
