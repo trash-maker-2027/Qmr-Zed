@@ -5297,7 +5297,7 @@ pub mod test {
             view
         });
         let index = view.read_with(cx, |view, _| view.search_index.clone().unwrap());
-        for query in ["显示语言", "Language", "display_language"] {
+        for query in ["界面语言", "Language", "display_language"] {
             let matches = fuzzy::match_strings(
                 &index.fuzzy_match_candidates,
                 query,

@@ -4455,7 +4455,8 @@ async fn test_collapse_selected_entry_does_not_scroll_visible_parent(cx: &mut Te
                 "f.rs": "",
             }
         }),
-        size(px(800.), px(160.)),
+        // Even with the compact tree rows, placing the sixth row at the bottom must scroll.
+        size(px(800.), px(120.)),
         cx,
     )
     .await;
@@ -6393,7 +6394,7 @@ fn test_explain_move_error() {
             i18n::Locale::SimplifiedChinese,
         )
         .to_string(),
-        "无法将 `a/1.json` 移动到 `1.json`。目标位置已存在文件或文件夹。"
+        "无法将 `a/1.json` 移动到 `1.json`：目标位置已存在同名文件或文件夹。"
     );
 }
 

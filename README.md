@@ -12,7 +12,7 @@ servers, Git, collaboration and remote development.
 大纲、搜索和项目诊断位于“更多”。构建和测试可在所属项目的终端中运行。
 
 QMR Zed defaults to Simplified Chinese. Switch between **简体中文** and **English**
-in **Settings → General → Display Language** (设置 → 通用 → 显示语言), then restart
+in **Settings → General → Display Language** (设置 → 常规 → 界面语言), then restart
 to apply the change. The JSON setting is `"display_language": "zh-CN"` or `"en"`.
 Changing it in `settings.json` also shows a restart notification.
 
