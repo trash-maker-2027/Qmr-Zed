@@ -45,9 +45,14 @@ impl KeyContextView {
             let mut possibilities = cx.all_bindings_for_input(&pending);
             possibilities.reverse();
             this.last_keystrokes = Some(
-                json!(pending.iter().map(|p| p.unparse()).join(" "))
-                    .to_string()
-                    .into(),
+                json!(
+                    pending
+                        .iter()
+                        .map(|p| p.unparse(cx.platform_info().os))
+                        .join(" ")
+                )
+                .to_string()
+                .into(),
             );
             this.context_stack = e.context_stack.clone();
             this.last_possibilities = possibilities
@@ -247,7 +252,7 @@ impl Render for KeyContextView {
             .child(Label::localized("Last Keystroke").mt_4().size(LabelSize::Large))
             .when_some(self.pending_keystrokes.as_ref(), |el, keystrokes| {
                 el.child(
-                    Label::new(i18n::format("Waiting for more input: {argument0}", &[("argument0", &keystrokes.iter().map(|k| k.unparse()).join(" "))], cx).to_string())
+                    Label::new(i18n::format("Waiting for more input: {argument0}", &[("argument0", &keystrokes.iter().map(|k| k.unparse(cx.platform_info().os)).join(" "))], cx).to_string())
                     .ml(px(12.)),
                 )
             })

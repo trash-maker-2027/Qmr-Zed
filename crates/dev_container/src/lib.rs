@@ -1,11 +1,11 @@
 use std::path::Path;
 
+use anyhow::anyhow;
 use fs::Fs;
 use gpui::AppContext;
 use gpui::Entity;
 use gpui::Task;
 use gpui::WeakEntity;
-use http_client::anyhow;
 use picker::Picker;
 use picker::PickerDelegate;
 use project::ProjectEnvironment;

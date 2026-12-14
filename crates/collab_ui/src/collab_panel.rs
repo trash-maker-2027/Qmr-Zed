@@ -203,7 +203,7 @@ pub fn init(cx: &mut App) {
                             room.unshare_screen(true, cx).ok();
                         } else {
                             #[cfg(target_os = "linux")]
-                            let is_wayland = gpui::guess_compositor() == "Wayland";
+                            let is_wayland = cx.compositor_name() == "Wayland";
                             #[cfg(not(target_os = "linux"))]
                             let is_wayland = false;
 
@@ -2470,7 +2470,7 @@ impl CollabPanel {
     }
 
     fn dispatch_context(&self, window: &Window, cx: &Context<Self>) -> KeyContext {
-        let mut dispatch_context = KeyContext::new_with_defaults();
+        let mut dispatch_context = KeyContext::new_with_defaults(cx.platform_info().os);
         dispatch_context.add("CollabPanel");
         dispatch_context.add("menu");
 

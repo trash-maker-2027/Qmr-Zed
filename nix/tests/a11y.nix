@@ -23,34 +23,19 @@ let
 
   gpui-a11y-example =
     let
-      src = builtins.path {
-        path = ../../.;
-        filter =
-          path: type:
-          let
-            root = toString ../../. + "/";
-            relPath = lib.removePrefix root path;
-            firstComp = builtins.head (lib.path.subpath.components relPath);
-          in
-          builtins.elem firstComp [
-            "crates"
-            "assets"
-            "extensions"
-            "script"
-            "tooling"
-            "vendor"
-            "Cargo.toml"
-            ".config"
-            ".cargo"
-          ];
-        name = "gpui-a11y-source";
-      };
+      gpui = (builtins.fromTOML (builtins.readFile ../../Cargo.toml)).workspace.dependencies.gpui;
+      # The example, test fonts and lockfile must all come from the revision used by the editor.
+      src = (builtins.fetchGit {
+        url = gpui.git;
+        inherit (gpui) rev;
+        allRefs = true;
+      }).outPath;
       commonArgs = {
         pname = "gpui-a11y-example";
         version = "0.0.0";
         inherit src;
-        cargoLock = ../../Cargo.lock;
-        cargoExtraArgs = "-p gpui --example a11y --locked --features=gpui_platform/runtime_shaders";
+        cargoLock = src + "/Cargo.lock";
+        cargoExtraArgs = "-p gpui --example a11y --locked";
         CARGO_PROFILE = "dev";
 
         nativeBuildInputs = with pkgs; [
@@ -83,15 +68,15 @@ let
 
         cargoVendorDir = craneLib.vendorCargoDeps {
           inherit src;
-          cargoLock = ../../Cargo.lock;
+          cargoLock = src + "/Cargo.lock";
         };
 
         env = {
           ZSTD_SYS_USE_PKG_CONFIG = true;
           FONTCONFIG_FILE = pkgs.makeFontsConf {
             fontDirectories = [
-              ../../assets/fonts/lilex
-              ../../assets/fonts/ibm-plex-sans
+              (src + "/assets/fonts/lilex")
+              (src + "/assets/fonts/ibm-plex-sans")
             ];
           };
         };

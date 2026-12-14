@@ -1517,6 +1517,7 @@ fn open_about_window(cx: &mut App) {
         width: px(440.),
         height: px(300.),
     };
+    let display_id = cx.active_display().map(|display| display.id());
 
     let open_window = cx.open_window(
         WindowOptions {
@@ -1525,7 +1526,8 @@ fn open_about_window(cx: &mut App) {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),
-            window_bounds: Some(WindowBounds::centered(window_size, cx)),
+            window_bounds: Some(WindowBounds::centered(display_id, window_size, cx)),
+            display_id,
             is_resizable: false,
             is_minimizable: false,
             kind: WindowKind::Floating,
@@ -4653,7 +4655,7 @@ mod tests {
         let initial_font_size =
             cx.update(|_, cx| ThemeSettings::get_global(cx).buffer_font_size(cx).as_f32());
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: mouse_position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
             modifiers: event_modifiers,
@@ -4681,7 +4683,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: mouse_position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
             modifiers: event_modifiers,
@@ -4700,7 +4702,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: mouse_position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1.))),
             modifiers: event_modifiers,
@@ -4731,7 +4733,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: mouse_position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
             modifiers: event_modifiers,
@@ -5323,7 +5325,9 @@ mod tests {
                     (format!("{modifier}-shift-f8"), "editor::GoToPreviousHunk"),
                     (inlay_hints.to_string(), "editor::ToggleInlayHints"),
                 ] {
-                    let input = [gpui::Keystroke::parse(&keystroke).unwrap()];
+                    let input = [
+                        gpui::Keystroke::parse_with_os(&keystroke, cx.platform_info().os).unwrap(),
+                    ];
                     let (matches, _) = keymap.bindings_for_input(&input, &full_editor);
                     assert_eq!(
                         matches.first().map(|binding| binding.action().name()),
@@ -5380,7 +5384,10 @@ mod tests {
                 .map(|context| gpui::KeyContext::parse(context).unwrap())
                 .collect::<Vec<_>>();
             gpui::Keymap::new(bindings)
-                .bindings_for_input(&[gpui::Keystroke::parse(keystroke).unwrap()], &contexts)
+                .bindings_for_input(
+                    &[gpui::Keystroke::parse_with_os(keystroke, cx.platform_info().os).unwrap()],
+                    &contexts,
+                )
                 .0
                 .iter()
                 .map(|binding| binding.action().name().to_string())
