@@ -5,8 +5,11 @@ use collections::HashMap;
 use futures::future::BoxFuture;
 use futures::lock::OwnedMutexGuard;
 use futures::{AsyncBufReadExt, StreamExt as _};
+use github_releases::{
+    AssetKind, GitHubLspBinaryVersion, GithubBinaryMetadata, download_server_binary,
+    latest_github_release,
+};
 use gpui::{App, AsyncApp, Entity, SharedString};
-use http_client::github::{AssetKind, GitHubLspBinaryVersion, latest_github_release};
 use language::{DynLspInstaller, LspInstaller, Symbol};
 use language::{LanguageName, ManifestName, ManifestProvider, ManifestQuery};
 use language::{LspAdapter, LspAdapterDelegate};
@@ -36,7 +39,6 @@ use util::command::new_command;
 use util::fs::{make_file_executable, remove_matching};
 use util::rel_path::RelPath;
 
-use http_client::github_download::{GithubBinaryMetadata, download_server_binary};
 use parking_lot::Mutex;
 use std::{
     fmt::Write,
@@ -552,7 +554,8 @@ impl LspInstaller for TyLspAdapter {
             }
 
             download_server_binary(
-                &*delegate.http_client(),
+                delegate.background_executor(),
+                delegate.http_client(),
                 &url,
                 expected_digest.as_deref(),
                 &destination_path,
@@ -2391,7 +2394,8 @@ impl LspInstaller for RuffLspAdapter {
             }
 
             download_server_binary(
-                &*delegate.http_client(),
+                delegate.background_executor(),
+                delegate.http_client(),
                 &url,
                 expected_digest.as_deref(),
                 &destination_path,

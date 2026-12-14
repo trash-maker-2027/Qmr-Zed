@@ -1,8 +1,8 @@
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use futures::StreamExt;
+use github_releases::latest_github_release;
 use gpui::AsyncApp;
-use http_client::github::latest_github_release;
 pub use language::*;
 use language::{
     LanguageName, LspAdapterDelegate, LspInstaller, language_settings::LanguageSettings,
