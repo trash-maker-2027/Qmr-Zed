@@ -9,6 +9,11 @@ The `upstream` remote (`zed-industries/zed`) is fetch-only.
 - Never open, update, or merge a pull request on `zed-industries/zed`. Do not pass that repository to `gh pr create --repo`.
 - Push branches and open pull requests only on `origin` (`trash-maker-2027/Qmr-Zed`).
 
+GPUI is maintained in the separate [Qmr-GPUI fork](https://github.com/trash-maker-2027/Qmr-GPUI).
+Its checkout has its own `origin/dev` and fetch-only upstream. Do not recreate the
+framework in this workspace. Update all GPUI revisions and the lockfile together;
+see the [two-repository workflow](README.md#qmr-zed-与-qmr-gpui).
+
 # Development and releases
 
 Start feature, fix, and maintenance branches from the latest `origin/dev` and target `dev` in their pull requests.

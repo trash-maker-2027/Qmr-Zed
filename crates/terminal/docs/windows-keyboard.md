@@ -32,8 +32,8 @@ Windows 消息 → GPUI 分发 → 键盘编码器 ───┐
 
 | 所属模块 | 负责 | 不负责 |
 | --- | --- | --- |
-| [`gpui_windows`](../../gpui_windows/src/events.rs) | 采集 Win32 消息、键盘布局、修饰键、字符及输入法状态，决定是否调用 `TranslateMessage` | 识别 ConPTY 或拼转义序列 |
-| [`gpui::Window`](../../gpui/src/window.rs) | 在普通快捷键分发、等待多键快捷键、回放时保留事件来源及接收者 | 持有终端模式或依赖 `terminal` |
+| [`gpui_platform_windows`](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui_platform_windows/src/events.rs) | 采集 Win32 消息、键盘布局、修饰键、字符及输入法状态，决定是否调用 `TranslateMessage` | 识别 ConPTY 或拼转义序列 |
+| [`gpui::Window`](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui/src/window.rs) | 在普通快捷键分发、等待多键快捷键、回放时保留事件来源及接收者 | 持有终端模式或依赖 `terminal` |
 | [`terminal_view`](../../terminal_view/src/terminal_view.rs) | 处理焦点、只读、选择、vi、按键转交、粘贴等动作 | 引入 Alacritty 类型或自行判断编码协议 |
 | [`terminal`](../src/terminal.rs) | 维护会话、转换按键、区分用户操作与协议回复、统一排队写入 | 根据应用名称修补按键 |
 | [`terminal::alacritty`](../src/alacritty.rs) 及解析器 | 解析模式、维护屏幕相关状态、生成或转交查询回复 | 依靠最近一次绘制的快照选择键盘协议 |
@@ -64,11 +64,11 @@ ConPTY [在启动时向终端输出 `CSI ? 9001 h`][startup]。方向是 **ConPT
 
 ### 4.1 保留原始信息
 
-[GPUI 目前在翻译消息之前匹配快捷键](../../gpui_windows/src/platform.rs)，`handle_key_event` 会把单独的修饰键合并为 `ModifiersChanged`，`parse_char_message` 会过滤控制字符。到 [`Keystroke`](../../gpui/src/platform/keystroke.rs) 时，已经不能可靠地区分主键盘 Enter、数字键盘 Enter 或 Ctrl+J。
+[GPUI 目前在翻译消息之前匹配快捷键](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui_platform_windows/src/platform.rs)，`handle_key_event` 会把单独的修饰键合并为 `ModifiersChanged`，`parse_char_message` 会过滤控制字符。到 [`Keystroke`](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui/src/platform/keystroke.rs) 时，已经不能可靠地区分主键盘 Enter、数字键盘 Enter 或 Ctrl+J。
 
 在 Windows 平台输入回调中增加**可选的原生事件上下文**。它和现有 `PlatformInput` 一起分发，不加入 `Keystroke` 的哈希、相等比较、快捷键字符串或序列化。即使 GPUI 的左右修饰键合并结果未变，也要保留实际的左右键按下和松开。
 
-[`PlatformWindow`](../../gpui/src/platform.rs) 使用 [Windows 专用回调](../../gpui/src/window/windows_keyboard.rs)，携带原生消息和可选的普通 GPUI 事件。普通事件仍通过 `Window::dispatch_event_inner` 分发一次，不再额外调用旧回调。`Window` 只在本次分发期间向动作和监听器暴露原生上下文，嵌套分发结束时恢复外层上下文。由终端视图注册一个随焦点生效的接收接口；GPUI 只持有不透明标识和回调，视图通过弱引用检查目标会话是否仍存在。这样既能在动作和字符消息之间关联按键，又不用让 GPUI 依赖终端类型。
+[`PlatformWindow`](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui/src/platform.rs) 使用 [Windows 专用回调](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui/src/window/windows_keyboard.rs)，携带原生消息和可选的普通 GPUI 事件。普通事件仍通过 `Window::dispatch_event_inner` 分发一次，不再额外调用旧回调。`Window` 只在本次分发期间向动作和监听器暴露原生上下文，嵌套分发结束时恢复外层上下文。由终端视图注册一个随焦点生效的接收接口；GPUI 只持有不透明标识和回调，视图通过弱引用检查目标会话是否仍存在。这样既能在动作和字符消息之间关联按键，又不用让 GPUI 依赖终端类型。
 
 - 按键消息：时间戳、按下或松开、原始虚拟键码（VK）、扫描码、扩展位、重复次数、之前是否按下、修饰键及锁定状态、当前键盘布局和输入法状态。采集时机是消息到达 UI 线程时，不在 PTY 线程重新获取键盘状态。
 - 字符消息：传递原始 UTF-16 码元、扫描码、扩展位和当时的修饰键；保留 `WM_CHAR` 的 `lParam`。仅终端可在普通文本过滤之前接收控制字符。未接管的输入继续走 GPUI 原有流程。
@@ -92,7 +92,7 @@ ConPTY [在启动时向终端输出 `CSI ? 9001 h`][startup]。方向是 **ConPT
 | `Handled` | GPUI 停止冒泡，平台不再翻译或再次分发同一按键。适用于已直接编码的键和已执行的快捷键。 |
 | `Translate` | GPUI 停止冒泡；GPUI 记住目标，对原始消息仅调用一次 `TranslateMessage`，后续字符交给同一目标，不能再由普通文本处理器发送。 |
 
-`WM_CHAR` 不带 GPUI 事件编号。每次按下都有独立的 `Press`，按窗口、扫描码、扩展位和消息顺序关联字符。Windows 将字符放在队尾，松键消息可能排在前面。[`dispatch_queued_text`](../../gpui_windows/src/platform.rs) 按顺序分发本窗口的字符和死键消息，不因队首字符属于另一个扫描码而停止，也不提前处理按键或其他窗口的消息。如果松键仍然先到，就把它和原始按下一起保留，等最后一个码元到达再转交。这样即使快捷键已匹配，迟到的前缀字符也仍属于该快捷键。如果系统没有生成字符，下次在相同位置重新按下时结束旧的等待。
+`WM_CHAR` 不带 GPUI 事件编号。每次按下都有独立的 `Press`，按窗口、扫描码、扩展位和消息顺序关联字符。Windows 将字符放在队尾，松键消息可能排在前面。[`dispatch_queued_text`](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui_platform_windows/src/platform.rs) 按顺序分发本窗口的字符和死键消息，不因队首字符属于另一个扫描码而停止，也不提前处理按键或其他窗口的消息。如果松键仍然先到，就把它和原始按下一起保留，等最后一个码元到达再转交。这样即使快捷键已匹配，迟到的前缀字符也仍属于该快捷键。如果系统没有生成字符，下次在相同位置重新按下时结束旧的等待。
 
 **输入法确认。** `WM_IME_ENDCOMPOSITION` 和松键都可能早于确认键产生的 `WM_CHAR`。GPUI 记下输入法接管的按键位置，同一次长按的重复事件仍交给输入法。相同位置的下一次按下若预期得到控制字符，还要比对码元。例如 Ctrl+Enter 等待 LF（10），迟到的确认键 CR（13）仍由普通文本处理器过滤，不会替代 LF。普通按键的松开事件处理完后清除该位置的标记，窗口失活时全部清除。
 
@@ -123,7 +123,7 @@ ConPTY [在启动时向终端输出 `CSI ? 9001 h`][startup]。方向是 **ConPT
 
 ## 5. 快捷键和焦点归属
 
-[`Window::dispatch_key_event`](../../gpui/src/window.rs) 先处理拦截器和快捷键，再调用元素的按键监听器。很多 Enter、Esc、Ctrl 组合会通过动作到达终端，单加 `on_key_down` 或 `on_key_up` 都不够。
+[`Window::dispatch_key_event`](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui/src/window.rs) 先处理拦截器和快捷键，再调用元素的按键监听器。很多 Enter、Esc、Ctrl 组合会通过动作到达终端，单加 `on_key_down` 或 `on_key_up` 都不够。
 
 | 来源 | 设计行为 |
 | --- | --- |
@@ -137,7 +137,7 @@ ConPTY [在启动时向终端输出 `CSI ? 9001 h`][startup]。方向是 **ConPT
 
 不自动删除旧的个人配置。例如用户曾将 Shift+Enter 绑定到 `SendText "\n"`，该动作仍会发送 LF；曾在 Codex 中给 Ctrl+Enter 添加换行绑定，则新路径下真正的 Ctrl+Enter 也会换行。排查时先用干净配置和 `/keymap debug` 区分输入协议与用户绑定。
 
-[`PendingInput`](../../gpui/src/window.rs) 与 [`Replay`](../../gpui/src/key_dispatch.rs) 分别保留每个待定按键的来源和一次回放消耗的按键数；相同键连续出现时不能按键名匹配。等待多键快捷键期间可捕获字符、重复及已到达的松开，先不写 PTY。匹配本地动作后丢弃；失败或超时回放时按原顺序交给原终端一次，已转交的字符禁止再走 `dispatch_input`。不能把动作执行期间嵌套分发的另一个按键误认为原按键。
+[`PendingInput`](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui/src/window.rs) 与 [`Replay`](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui/src/key_dispatch.rs) 分别保留每个待定按键的来源和一次回放消耗的按键数；相同键连续出现时不能按键名匹配。等待多键快捷键期间可捕获字符、重复及已到达的松开，先不写 PTY。匹配本地动作后丢弃；失败或超时回放时按原顺序交给原终端一次，已转交的字符禁止再走 `dispatch_input`。不能把动作执行期间嵌套分发的另一个按键误认为原按键。
 
 按窗口维护按键归属，以扫描码和扩展位区分实体键，零扫描码补用 VK。接收接口记录原视图的弱引用、PTY 会话标识和焦点切换序号。已被本地动作消费的键不向终端单独发松开；已转交的独立修饰键仍需处理自己的松开。切换终端后，旧键的重复与字符不能进入新终端；同窗口仍能收到的松开只回原会话。窗口失焦、会话释放或视图变为只读时，取消未完成的翻译及回放，清理重复和组合状态。不要向新焦点补造按键，也不因失焦重置 9001。
 
@@ -245,7 +245,11 @@ ConPTY [在启动时向终端输出 `CSI ? 9001 h`][startup]。方向是 **ConPT
 在 Windows 上运行以下命令，可重放原生输入、消息排序和终端视图快捷键测试：
 
 ```powershell
-cargo test --locked -p terminal -p gpui -p gpui_windows -p terminal_view --lib -- windows_ translated_text_precedes
+# Qmr-Zed
+cargo test --locked -p terminal -p terminal_view --lib -- windows_
+
+# Qmr-GPUI，使用编辑器 Cargo.toml 锁定的提交
+cargo test --locked -p gpui -p gpui_platform_windows --lib -- windows_keyboard translated_text_precedes
 ```
 
 底层协议代码见 [WindowsInput](../src/windows_input.rs)、[VT 和 Kitty 编码](../src/windows_input/vt.rs)及[合成按键](../src/windows_input/synthetic.rs)。其中 `conpty_round_trip` 在独立的 ConPTY 内启动同一个测试程序，使用 `ReadConsoleInputW` 逐条核对 7 组样例中的 62 条按键记录。测试不需要额外安装微软控件、PowerShell 7 或 Codex。

@@ -3,6 +3,7 @@
 
 --mode sync-point  Where the fork last synced upstream (SYNC_STATE.md first, heuristic fallback).
 --mode pending     Raw list of upstream commits in the requested range.
+--mode gpui        Check the editor's GPUI aliases and lockfile at --target (Python 3.11+).
 """
 
 from __future__ import annotations
@@ -29,6 +30,17 @@ SUBJECT_PR_RE = re.compile(r"\(#(\d+)\)")
 HEX_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 MAINTAINER_MARKERS = ("qu mingrui", "sanstoolow", "3021018823")
 MAX_PATHS_SHOWN = 8
+GPUI_REPOSITORY = "https://github.com/trash-maker-2027/Qmr-GPUI"
+GPUI_PACKAGES = {
+    "gpui": "gpui",
+    "gpui_macros": "gpui-macros",
+    "gpui_platform": "gpui_platform",
+    "gpui_shared_string": "gpui_shared_string",
+    "gpui_util": "gpui_util",
+    "http_client": "gpui_http_client",
+    "refineable": "gpui_refineable",
+    "sum_tree": "gpui_sum_tree",
+}
 
 
 @dataclass
@@ -305,11 +317,55 @@ def render_pending(result: dict[str, Any], limit: int) -> str:
     return "\n".join(lines).rstrip()
 
 
+def gpui_pin(target: str) -> dict[str, Any]:
+    """Read the editor commit, not the sibling checkout or the working tree."""
+    import tomllib
+
+    commit = resolve_sha(target)
+    if not commit:
+        raise ValueError(f"无法解析编辑器提交：{target}")
+    manifest = tomllib.loads(run_git(["show", f"{commit}:Cargo.toml"]))
+    dependencies = manifest["workspace"]["dependencies"]
+    gpui = dependencies.get("gpui")
+    revision = gpui.get("rev") if isinstance(gpui, dict) else None
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError(f"{target} 未按完整提交 SHA 锁定 Qmr-GPUI")
+    for alias, package in GPUI_PACKAGES.items():
+        dependency = dependencies.get(alias, {})
+        if (
+            not isinstance(dependency, dict)
+            or dependency.get("package", alias) != package
+            or dependency.get("git") != GPUI_REPOSITORY
+            or dependency.get("rev") != revision
+        ):
+            raise ValueError(f"Cargo.toml 中 {alias} 的包名、仓库或版本与 Qmr-GPUI 不一致")
+
+    lock = tomllib.loads(run_git(["show", f"{commit}:Cargo.lock"]))
+    source = f"git+{GPUI_REPOSITORY}?rev={revision}#{revision}"
+    packages = set()
+    for item in lock["package"]:
+        name = item["name"]
+        origin = item.get("source", "")
+        if origin == source:
+            packages.add(name)
+        elif name in GPUI_PACKAGES.values() or (name.startswith("gpui_") and name != "gpui_tokio"):
+            raise ValueError(f"Cargo.lock 中 {name} 的来源冲突：{origin or '本地路径'}")
+    missing = set(GPUI_PACKAGES.values()) - packages
+    if missing:
+        raise ValueError(f"Cargo.lock 中的依赖未锁定到 {revision}：{', '.join(sorted(missing))}")
+    return {
+        "target": commit,
+        "repository": GPUI_REPOSITORY,
+        "revision": revision,
+        "packages": sorted(packages),
+    }
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Fetch QMR Zed upstream-sync facts (no classification).")
-    parser.add_argument("--mode", choices=("sync-point", "pending"), default="sync-point")
+    parser.add_argument("--mode", choices=("sync-point", "pending", "gpui"), default="sync-point")
     parser.add_argument("--target", default="origin/dev")
     parser.add_argument("--upstream", default="upstream/main")
     parser.add_argument("--state-file", default=STATE_FILE_DEFAULT)
@@ -320,6 +376,17 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0, help="markdown 每个表最多行数（0 为全部）")
     args = parser.parse_args()
 
+    if args.mode == "gpui":
+        try:
+            pin = gpui_pin(args.target)
+        except (ValueError, RuntimeError) as error:
+            parser.error(str(error))
+        if args.format == "json":
+            print(json.dumps(pin, ensure_ascii=False, indent=2))
+        else:
+            print(f"{pin['target']} → {pin['repository']}/commit/{pin['revision']} "
+                  f"（{len(pin['packages'])} 个包）")
+        return 0
     sync = detect_sync_point(args.target, args.upstream, args.state_file)
     if args.mode == "sync-point":
         print(json.dumps(sync, ensure_ascii=False, indent=2) if args.format == "json" else render_sync_point(sync))

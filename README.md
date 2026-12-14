@@ -23,6 +23,31 @@ The interface and editor use this family by default, and terminals inherit the
 editor font unless overridden. Custom font settings remain supported. The
 original [font license](assets/fonts/maple-mono-nf-cn/LICENSE.txt) is included.
 
+### QMR Zed 与 QMR GPUI
+
+界面框架在组织内的 [Qmr-GPUI](https://github.com/trash-maker-2027/Qmr-GPUI) 仓库维护。
+普通构建只需检出 Qmr-Zed。Cargo 按 [Cargo.toml](Cargo.toml) 和
+[Cargo.lock](Cargo.lock) 中的完整提交 SHA 下载 GPUI，无需手动克隆第二个仓库。
+
+| 仓库 | 维护内容 |
+| --- | --- |
+| Qmr-Zed | 编辑器、终端协议、协作、字体文件、GitHub 发布包下载与应用打包 |
+| Qmr-GPUI | 窗口生命周期、平台输入、文字和图形渲染、公共 HTTP 接口与调度器 |
+
+两边都从各自的 `origin/dev` 开分支，PR 目标均为所在仓库的 `dev`。跨仓库修改先在
+Qmr-GPUI 验证并推送分支，再把本仓库 8 个 GPUI 依赖的 `rev` 一起改为同一个完整
+SHA。用 `cargo tree -p zed -i gpui --depth 1` 刷新锁文件，提交后验证：
+
+```powershell
+python .agents/skills/qmr-upstream/scripts/upstream_status.py --mode gpui --target HEAD
+cargo check --locked --workspace --all-targets
+```
+
+先合并 GPUI，再合并编辑器。如果压缩合并或变基改变了 GPUI 的提交 SHA，先改为
+`Qmr-GPUI/dev` 中可获取的提交，重新生成锁文件并复测，再删除 GPUI 开发分支。
+需要回退时，先在编辑器仓库一起还原依赖、锁文件和调用代码。首次拆分还要恢复
+原工作区中的库和构建配置。不要重写 GPUI 历史，旧版仍需按原 SHA 构建。
+
 ### QMR Zed releases
 
 QMR Zed publishes x86_64 builds for Linux and Windows.

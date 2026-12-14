@@ -37,6 +37,6 @@ regular file here, not the link text.
 
 When refreshing, use the original versions for a three-way comparison of
 those files. Keep `Config::windows_input` off for non-ConPTY sessions. Run
-`cargo test --locked -p terminal -p terminal_view -p gpui -p gpui_windows --lib -- windows_ translated_text_precedes`
-on Windows. The [reference cases](../crates/terminal/docs/windows-keyboard.md)
+`cargo test --locked -p terminal -p terminal_view --lib -- windows_`
+on Windows. The [reference cases and matching GPUI tests](../crates/terminal/docs/windows-keyboard.md)
 exercise the patched parser without requiring Windows Terminal at runtime.

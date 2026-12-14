@@ -1,6 +1,6 @@
 ---
 name: qmr-upstream
-description: 跟进 Zed 上游（QMR Zed）。逐项核对上游有哪些改进、与 fork 当前实现有无冲突，以及需要哪些前置改动。执行同步时移植兼容的改动并更新 SYNC_STATE.md。适用于上游盘点、冲突核对和移植。
+description: 跟进 QMR Zed 上游，核对独立 QMR GPUI 依赖。逐项说明上游改进、与 fork 的冲突和前置改动。执行同步时移植兼容的改动并更新 SYNC_STATE.md。
 ---
 
 # 跟进 Zed 上游（QMR Zed）
@@ -24,6 +24,29 @@ description: 跟进 Zed 上游（QMR Zed）。逐项核对上游有哪些改进�
    ```powershell
    python $upstreamStatus --mode pending --target $forkHead --upstream $upstreamHead
    ```
+
+### 涉及 GPUI 的改动
+
+Qmr-Zed 和 [Qmr-GPUI](https://github.com/trash-maker-2027/Qmr-GPUI) 各自跟踪一个上游。
+先核对编辑器实际锁定的提交，不要把 GPUI 的 `main` 或 `dev` 分支头当作编辑器版本。
+以下命令读取 Git 中已提交的清单和锁文件；检查当前迁移分支时将 `$forkHead` 换成 `HEAD`。
+
+```powershell
+$pin = python $upstreamStatus --mode gpui --target $forkHead --format json | ConvertFrom-Json
+git -C ../Qmr-GPUI fetch origin
+git -C ../Qmr-GPUI fetch upstream
+$gpuiUpstream = git -C ../Qmr-GPUI rev-parse --verify upstream/main
+$gpuiBase = git -C ../Qmr-GPUI merge-base $pin.revision $gpuiUpstream
+git -C ../Qmr-GPUI log --oneline "$gpuiBase..$($pin.revision)"
+git -C ../Qmr-GPUI log --reverse --oneline "$gpuiBase..$gpuiUpstream"
+```
+
+上述命令假定相邻目录是组织 fork，`upstream` 指向只读的 `zed-industries/gpui`。
+没有相邻检出时可在临时目录核对，不要在编辑器仓库引入另一套 GPUI 源码。
+Zed 更新 GPUI 版本时，先比较它的新旧依赖，再核对 QMR 的原生键盘输入、窗口退出、
+字体、屏幕共享及受影响的平台。GPUI 的 PR 和 SHA 单列，不计入 Zed 的连续评审范围。
+仅在请求移植时按 [双仓库流程](../../../README.md#qmr-zed-与-qmr-gpui) 更新依赖；
+GPUI 的分支与 PR 只发到 `trash-maker-2027/Qmr-GPUI`，目标为其 `dev`。
 
 ## 2. 逐项核对改进和冲突
 
