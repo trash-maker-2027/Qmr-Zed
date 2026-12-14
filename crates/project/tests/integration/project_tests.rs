@@ -22348,10 +22348,9 @@ mod disable_ai_settings_tests {
         cx.update(|cx| {
             settings::init(cx);
 
-            // Test 1: Default is false (AI enabled)
             assert!(
-                !DisableAiSettings::get_global(cx).disable_ai,
-                "Default should allow AI"
+                DisableAiSettings::get_global(cx).disable_ai,
+                "QMR Zed disables built-in AI by default"
             );
         });
 
@@ -22366,12 +22365,22 @@ mod disable_ai_settings_tests {
 
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.set_user_settings(&disable_false, cx).unwrap();
+            store.set_global_settings(&disable_false, cx).unwrap();
+        });
+        cx.update(|cx| {
+            assert!(
+                DisableAiSettings::get_global(cx).disable_ai,
+                "Legacy global and user settings cannot re-enable built-in AI"
+            );
+        });
+
+        cx.update_global::<SettingsStore, _>(|store, cx| {
             store.set_global_settings(&disable_true, cx).unwrap();
         });
         cx.update(|cx| {
             assert!(
                 DisableAiSettings::get_global(cx).disable_ai,
-                "Local false cannot override global true"
+                "User settings cannot enable built-in AI"
             );
         });
 
@@ -22383,7 +22392,7 @@ mod disable_ai_settings_tests {
         cx.update(|cx| {
             assert!(
                 DisableAiSettings::get_global(cx).disable_ai,
-                "Local false cannot override global true"
+                "Global settings cannot enable built-in AI"
             );
         });
     }
@@ -22396,10 +22405,9 @@ mod disable_ai_settings_tests {
         cx.update(|cx| {
             settings::init(cx);
 
-            // Default should allow AI
             assert!(
-                !DisableAiSettings::get_global(cx).disable_ai,
-                "Default should allow AI"
+                DisableAiSettings::get_global(cx).disable_ai,
+                "QMR Zed disables built-in AI by default"
             );
         });
 
@@ -22413,7 +22421,6 @@ mod disable_ai_settings_tests {
             path: project_path.as_ref(),
         };
 
-        // Test: Project-level disable_ai=true should disable AI for files in that project
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store
                 .set_local_settings(
@@ -22432,14 +22439,12 @@ mod disable_ai_settings_tests {
                 settings.disable_ai,
                 "Project-level disable_ai=true should disable AI for files in that project"
             );
-            // Global should now also be true since project-level disable_ai is merged into global
             assert!(
                 DisableAiSettings::get_global(cx).disable_ai,
-                "Global setting should be affected by project-level disable_ai=true"
+                "Project settings must keep built-in AI disabled globally"
             );
         });
 
-        // Test: Setting project-level to false should allow AI for that project
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store
                 .set_local_settings(
@@ -22454,18 +22459,13 @@ mod disable_ai_settings_tests {
 
         cx.update(|cx| {
             let settings = DisableAiSettings::get(Some(settings_location), cx);
+            assert!(settings.disable_ai, "A project cannot enable built-in AI");
             assert!(
-                !settings.disable_ai,
-                "Project-level disable_ai=false should allow AI"
-            );
-            // Global should also be false now
-            assert!(
-                !DisableAiSettings::get_global(cx).disable_ai,
-                "Global setting should be false when project-level is false"
+                DisableAiSettings::get_global(cx).disable_ai,
+                "A project cannot enable built-in AI globally"
             );
         });
 
-        // Test: User-level true + project-level false = AI disabled (saturation)
         let disable_true = serde_json::json!({ "disable_ai": true }).to_string();
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.set_user_settings(&disable_true, cx).unwrap();
@@ -22484,7 +22484,7 @@ mod disable_ai_settings_tests {
             let settings = DisableAiSettings::get(Some(settings_location), cx);
             assert!(
                 settings.disable_ai,
-                "Project-level false cannot override user-level true (SaturatingBool)"
+                "Project settings cannot override the user disabling AI"
             );
         });
     }
