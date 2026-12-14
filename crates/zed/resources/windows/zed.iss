@@ -93,7 +93,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; Tasks: de
 Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExeName}.exe"""; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: WizardNotSilent
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-AppxPackage -Name '{#AppxName}' | Remove-AppxPackage"""; Check: IsWindows11OrLater; Flags: waituntilterminated runhidden
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-AppxPackage -Name '{#AppxName}' | Remove-AppxPackage"""; RunOnceId: "Remove-{#AppxName}"; Check: IsWindows11OrLater; Flags: waituntilterminated runhidden
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\.ascx\OpenWithProgids"; ValueType: none; ValueName: "{#RegValueName}"; Flags: deletevalue uninsdeletevalue; Tasks: associatewithfiles

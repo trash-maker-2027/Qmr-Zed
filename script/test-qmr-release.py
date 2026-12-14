@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
 import gzip
 import importlib.util
 import io
@@ -9,7 +9,9 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import call, patch
 import zipfile
 
 
@@ -180,6 +182,39 @@ class ReleaseValidationTests(unittest.TestCase):
     def validate(self):
         return release.validate_assets(self.directory, self.version, self.commit)
 
+    def test_linux_package_checks_and_compresses_the_stripped_server(self):
+        target = "x86_64-unknown-linux-musl"
+        build = self.directory / "target" / target / "release"
+        build.mkdir(parents=True)
+        (build / "remote_server").write_bytes(b"server with debug info")
+        stripped = build / "remote_server.stripped"
+        stripped.write_bytes(b"server")
+        arguments = SimpleNamespace(
+            tag=f"v{self.version}", commit=self.commit, target=target, directory=self.directory,
+        )
+
+        with (
+            chdir(self.directory),
+            redirect_stdout(io.StringIO()),
+            patch.object(release, "release_identity", return_value=(self.version, self.commit)),
+            patch.object(release, "run", side_effect=[self.version, "", ""]) as run,
+        ):
+            release.package_server(arguments)
+            staged = str(stripped.relative_to(self.directory))
+            self.assertEqual(run.call_args_list, [
+                call(str(stripped.resolve()), "version"),
+                call("readelf", "--program-headers", staged),
+                call("readelf", "--dynamic", staged),
+            ])
+            stripped.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing server binary"):
+                release.package_server(arguments)
+
+        archive = self.directory / release.asset_name(target)
+        self.assertEqual(gzip.decompress(archive.read_bytes()), b"server")
+        metadata = json.loads(archive.with_name(archive.name + ".json").read_text())
+        self.assertEqual(metadata["sha256"], release.sha256(archive))
+
     def test_complete_matching_release(self):
         files = self.validate()
         self.assertEqual({path.name for path in files}, {
@@ -191,8 +226,10 @@ class ReleaseValidationTests(unittest.TestCase):
             "zed-remote-server-windows-x86_64.zip",
             "zed-remote-server-windows-x86_64.zip.json",
         })
-        checksums = (self.directory / "SHA256SUMS.txt").read_text().splitlines()
-        self.assertCountEqual(checksums, [f"{release.sha256(path)}  {path.name}" for path in files])
+        checksums = (self.directory / "SHA256SUMS.txt").read_bytes()
+        expected = "".join(f"{release.sha256(self.directory / name)}  {name}\n"
+                           for name in sorted(path.name for path in files))
+        self.assertEqual(checksums, expected.encode("ascii"))
         self.assertEqual(self.validate(), files)
 
     def test_unexpected_asset_prevents_release(self):

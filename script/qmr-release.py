@@ -128,7 +128,7 @@ def asset_name(target):
 def package_server(arguments):
     version, commit = release_identity(arguments.tag, arguments.commit)
     system, _, extension = TARGETS[arguments.target]
-    binary_name = "remote_server.exe" if system == "windows" else "remote_server"
+    binary_name = "remote_server.exe" if system == "windows" else "remote_server.stripped"
     binary = Path("target") / arguments.target / "release" / binary_name
     require(binary.is_file(), f"Missing server binary: {binary}")
     binary_version = run(str(binary.resolve()), "version")
@@ -213,9 +213,11 @@ def validate_assets(directory, version, commit):
     unexpected_files = set(directory.iterdir()).difference(expected_files, [checksums_path])
     require(not unexpected_files,
             f"Unexpected release assets: {', '.join(sorted(path.name for path in unexpected_files))}")
+    # Windows paths sort case-insensitively; match the Linux publisher byte for byte.
+    ordered_files = sorted(expected_files, key=lambda path: path.name)
     checksums_path.write_text(
-        "".join(f"{sha256(path)}  {path.name}\n" for path in sorted(expected_files)),
-        encoding="ascii",
+        "".join(f"{sha256(path)}  {path.name}\n" for path in ordered_files),
+        encoding="ascii", newline="\n",
     )
     return expected_files
 

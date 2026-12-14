@@ -88,8 +88,9 @@ export ZED_RELEASE_CHANNEL=stable
 ```
 
 Windows needs PowerShell 7, the MSVC Rust toolchain, Visual Studio C++ and
-CMake, the Windows SDK, and Inno Setup 6. Linux needs the
-packages installed by `script/linux`, including LLD 12 or newer.
+CMake, the Windows SDK, and Inno Setup 6. The Chinese messages match 6.7.
+For a portable installation, set `QMR_ISCC` to the full path to `ISCC.exe`.
+Linux needs the packages installed by `script/linux`, including LLD 12 or newer.
 
 SSH, WSL, and dev-container connections download matching remote servers from
 this fork's GitHub Release. QMR Zed uses `YYYY.M.D` for stable versions and
@@ -119,6 +120,11 @@ reports an error when the matching fork Release is missing.
 | [`stable`](https://github.com/trash-maker-2027/Qmr-Zed/tree/stable) 稳定版 | `main` | `vYYYY.M.D` | `stable` | GitHub 正式版，设为 Latest，发布后同步回 `dev` |
 
 测试版在 Windows 上显示为 **QMR Zed Preview**，Linux 压缩包解压为 `zed-preview.app`。两种版本默认共用用户配置；如需隔离，启动测试版时加上 `--user-data-dir <独立目录>`。
+
+发布工作流使用预编译的 `cargo-about` 生成许可证清单。升级时，更新
+[`script/licenses/cargo-about-version`](script/licenses/cargo-about-version) 和
+[工作流](.github/workflows/qmr_release.yml) 中 Windows、Linux 两个压缩包的 `cargo_about_sha256`。
+本地脚本在找不到对应版本时会用 Cargo 安装。
 
 1. **准备版本。** 日常开发从最新的 `origin/dev` 开分支，通过 PR 合回 `dev`。发版时从选定的 `dev` 提交开 `release/<版本号>` 分支，更新 `crates/zed/Cargo.toml` 和 `Cargo.lock` 中的 `zed` 版本。日期不补零；测试版的 `N` 从 1 开始，同日递增，最大为 65535。转为稳定版时另开正式发版 PR，使用不带后缀的版本，重新构建；不移动已有版本标签。
 2. **撰写公告。** 准备发版 PR 的助手对照上一版标签，写入 `release-notes/v<版本号>.md`。稳定版对比上一稳定版，测试版对比最近一次测试版或其后发布的稳定版。使用 `## New Feats` 和 `## Bug Fix`，每条用一句中文说明用户能看到的变化，省略没有内容的栏目。[公告示例](release-notes/v2026.12.2.md)
