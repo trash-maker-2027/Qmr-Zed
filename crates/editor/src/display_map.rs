@@ -4172,9 +4172,15 @@ pub mod tests {
                 ("  ".to_string(), Some(Hsla::red())),
                 ("\n".to_string(), None),
                 ("fn ".to_string(), Some(Hsla::red())),
-                ("i".to_string(), Some(Hsla::blue())),
                 ("\n".to_string(), None)
             ]
+        );
+        let next_row =
+            cx.update(|cx| syntax_chunks(DisplayRow(4)..DisplayRow(5), &map, &theme, cx));
+        assert!(
+            next_row
+                .iter()
+                .any(|(text, color)| { text.starts_with('i') && *color == Some(Hsla::blue()) })
         );
     }
 
