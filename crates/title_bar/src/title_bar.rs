@@ -91,21 +91,21 @@ pub fn init(cx: &mut App) {
         });
 
         #[cfg(not(target_os = "macos"))]
-        workspace.register_action(|workspace, action: &OpenApplicationMenu, window, cx| {
+        workspace.register_action(|workspace, action: &OpenApplicationMenu, _, cx| {
             if let Some(titlebar) = workspace
                 .titlebar_item()
                 .and_then(|item| item.downcast::<TitleBar>().ok())
             {
                 titlebar.update(cx, |titlebar, cx| {
                     if let Some(ref menu) = titlebar.application_menu {
-                        menu.update(cx, |menu, cx| menu.open_menu(action, window, cx));
+                        menu.update(cx, |menu, cx| menu.open_menu(action, cx));
                     }
                 });
             }
         });
 
         #[cfg(not(target_os = "macos"))]
-        workspace.register_action(|workspace, _: &ActivateMenuRight, window, cx| {
+        workspace.register_action(|workspace, _: &ActivateMenuRight, _, cx| {
             if let Some(titlebar) = workspace
                 .titlebar_item()
                 .and_then(|item| item.downcast::<TitleBar>().ok())
@@ -113,7 +113,7 @@ pub fn init(cx: &mut App) {
                 titlebar.update(cx, |titlebar, cx| {
                     if let Some(ref menu) = titlebar.application_menu {
                         menu.update(cx, |menu, cx| {
-                            menu.navigate_menus_in_direction(ActivateDirection::Right, window, cx)
+                            menu.navigate_menus_in_direction(ActivateDirection::Right, cx)
                         });
                     }
                 });
@@ -121,7 +121,7 @@ pub fn init(cx: &mut App) {
         });
 
         #[cfg(not(target_os = "macos"))]
-        workspace.register_action(|workspace, _: &ActivateMenuLeft, window, cx| {
+        workspace.register_action(|workspace, _: &ActivateMenuLeft, _, cx| {
             if let Some(titlebar) = workspace
                 .titlebar_item()
                 .and_then(|item| item.downcast::<TitleBar>().ok())
@@ -129,7 +129,7 @@ pub fn init(cx: &mut App) {
                 titlebar.update(cx, |titlebar, cx| {
                     if let Some(ref menu) = titlebar.application_menu {
                         menu.update(cx, |menu, cx| {
-                            menu.navigate_menus_in_direction(ActivateDirection::Left, window, cx)
+                            menu.navigate_menus_in_direction(ActivateDirection::Left, cx)
                         });
                     }
                 });
@@ -185,6 +185,7 @@ impl TitleBarItemFocus {
 fn scrollable_item(
     id: impl Into<ElementId>,
     scroll: &ScrollHandle,
+    active_menu: Option<&ElementId>,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<Div> {
@@ -195,10 +196,14 @@ fn scrollable_item(
         bounds: Cell::default(),
     });
     let item = state.read(cx);
-    // Reveal a trigger or its popover before layout, without undoing manual scrolling.
+    // Switching menus briefly restores the previous focus. Keep the target button in view
+    // instead of scrolling back to that control while the new popover takes focus.
     let focused = scroll.max_offset().x > px(0.)
         && window.last_input_was_keyboard()
-        && item.handle.contains_focused(window, cx);
+        && match active_menu {
+            Some(menu) => menu == &id,
+            None => item.handle.contains_focused(window, cx),
+        };
     let was_focused = item.was_focused.replace(focused);
     if focused && !was_focused {
         item.reveal(scroll);
@@ -284,6 +289,13 @@ impl Render for TitleBar {
             }
         }
 
+        let active_menu = self
+            .application_menu
+            .as_ref()
+            .and_then(|menu| menu.read(cx).active_item_id());
+        let item = |id: &'static str, window: &mut Window, cx: &mut App| {
+            scrollable_item(id, &self.items_scroll, active_menu.as_ref(), window, cx)
+        };
         children.push(
             h_flex()
                 .id("title-bar-items")
@@ -295,22 +307,22 @@ impl Render for TitleBar {
                 .gap_0p5()
                 .children(
                     self.render_sidebar_toggle(SidebarSide::Left, cx)
-                        .map(|toggle| {
-                            scrollable_item("sidebar-toggle-item", &self.items_scroll, window, cx)
-                                .child(toggle)
-                        }),
+                        .map(|toggle| item("sidebar-toggle-item", window, cx).child(toggle)),
                 )
                 .children(self.application_menu.clone())
                 .children(self.render_restricted_mode(cx))
                 .when(title_bar_settings.show_project_items, |title_bar| {
                     title_bar
-                        .children(self.render_project_host(cx).map(|host| {
-                            scrollable_item("project-host-item", &self.items_scroll, window, cx)
-                                .child(host)
-                        }))
+                        .children(
+                            self.render_project_host(cx)
+                                .map(|host| item("project-host-item", window, cx).child(host)),
+                        )
                         .child(
-                            scrollable_item("project-name-item", &self.items_scroll, window, cx)
-                                .child(self.render_project_name(project_name, window, cx)),
+                            item("project-name-item", window, cx).child(self.render_project_name(
+                                project_name,
+                                window,
+                                cx,
+                            )),
                         )
                 })
                 .child(self.render_scroll_fades(window, cx))
@@ -1138,12 +1150,16 @@ mod tests {
         assert_eq!(cx.debug_bounds("workspace-tools"), Some(tools));
         for (key, index) in [("f10", 0), ("down left", menu_count - 1), ("right", 0)] {
             cx.simulate_keystrokes(key);
-            // Opening a menu defers focus until its popover is in the dispatch tree.
-            for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            assert_visible(index, cx);
+            let popup = cx.debug_bounds("MENU_ITEM-Settings").expect("open menu");
+            // The popover must not jump when it takes focus two frames later.
+            for _ in 0..2 {
                 cx.update(|window, cx| window.simulate_next_frame(cx));
             }
             cx.run_until_parked();
             assert_visible(index, cx);
+            assert_eq!(cx.debug_bounds("MENU_ITEM-Settings"), Some(popup));
         }
 
         cx.simulate_keystrokes("escape");
