@@ -26,6 +26,7 @@ let
         "extensions"
         "script"
         "tooling"
+        "vendor"
         "Cargo.toml"
         ".config"
         ".cargo"

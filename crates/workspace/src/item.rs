@@ -242,6 +242,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         ItemBufferKind::None
     }
 
+    /// A file diff can own a single file for saving and discarding edits while
+    /// remaining a distinct tab when that file is opened in an editor.
+    fn has_single_file_save_target(&self, cx: &App) -> bool {
+        self.buffer_kind(cx) == ItemBufferKind::Singleton
+    }
+
     /// Returns the project path that should be treated as active for this item.
     ///
     /// Singleton items use their only project item by default. Items backed by
@@ -506,6 +512,9 @@ pub trait ItemHandle: 'static + Send {
         _: &mut dyn FnMut(EntityId, &dyn project::ProjectItem),
     );
     fn buffer_kind(&self, cx: &App) -> ItemBufferKind;
+    fn has_single_file_save_target(&self, cx: &App) -> bool {
+        self.buffer_kind(cx) == ItemBufferKind::Singleton
+    }
     fn boxed_clone(&self) -> Box<dyn ItemHandle>;
     fn can_split(&self, cx: &App) -> bool;
     fn clone_on_split(
@@ -606,6 +615,16 @@ impl dyn ItemHandle {
     pub fn act_as<V: 'static>(&self, cx: &App) -> Option<Entity<V>> {
         self.act_as_type(TypeId::of::<V>(), cx)
             .and_then(|t| t.downcast().ok())
+    }
+
+    /// Returns the project path of the single file this item stands for.
+    ///
+    /// Returns `None` for items like multibuffers, whose project path is just
+    /// the file under the cursor.
+    pub fn single_file_project_path(&self, cx: &App) -> Option<ProjectPath> {
+        (self.buffer_kind(cx) == ItemBufferKind::Singleton)
+            .then(|| self.project_path(cx))
+            .flatten()
     }
 }
 
@@ -724,6 +743,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn buffer_kind(&self, cx: &App) -> ItemBufferKind {
         self.read(cx).buffer_kind(cx)
+    }
+
+    fn has_single_file_save_target(&self, cx: &App) -> bool {
+        self.read(cx).has_single_file_save_target(cx)
     }
 
     fn boxed_clone(&self) -> Box<dyn ItemHandle> {

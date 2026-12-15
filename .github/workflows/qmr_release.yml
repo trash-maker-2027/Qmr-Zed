@@ -2,11 +2,13 @@ name: QMR Zed release
 
 on:
   push:
-    tags: ['v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+']
+    tags:
+      - 'v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+'
+      - 'v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+-pre.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing immutable release tag (v followed by the Cargo version)
+        description: Existing version tag (vYYYY.M.D or vYYYY.M.D-pre.N, never stable or test)
         required: true
         type: string
 
@@ -21,18 +23,19 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: '2'
   CARGO_INCREMENTAL: '0'
-  ZED_RELEASE_CHANNEL: stable
-  RELEASE_CHANNEL: stable
-  ZED_UPDATE_EXPLANATION: QMR Zed is an independent fork. Download updates from https://github.com/Sanstoolow0513/qmr-zed/releases.
+  ZED_UPDATE_EXPLANATION: QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases.
 
 jobs:
   prepare:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
       commit: ${{ steps.release.outputs.commit }}
       tag: ${{ steps.release.outputs.tag }}
+      channel: ${{ steps.release.outputs.channel }}
+      alias: ${{ steps.release.outputs.alias }}
+      notes_file: ${{ steps.announcement.outputs.file }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -46,15 +49,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 script/qmr-release.py check-tag --tag "$RELEASE_TAG"
-          if gh release view "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed >/dev/null 2>&1; then
             echo 'Refusing to replace an existing release.' >&2
             exit 1
           fi
+      - name: Check the release announcement
+        id: announcement
+        run: |
+          notes_file=$(python3 script/qmr-release.py check-notes)
+          echo "file=$notes_file" >> "$GITHUB_OUTPUT"
       - name: Test release validation
         run: python3 script/test-qmr-release.py
 
   bundle:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    name: Bundle ${{ matrix.os }} ${{ matrix.arch }}
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: prepare
     strategy:
       fail-fast: false
@@ -65,31 +74,13 @@ jobs:
             arch: x86_64
             target: x86_64-pc-windows-msvc
             client: QMRZed-x86_64.exe
-          - runner: windows-11-arm
-            os: windows
-            arch: aarch64
-            target: aarch64-pc-windows-msvc
-            client: QMRZed-aarch64.exe
-          - runner: macos-15-intel
-            os: macos
-            arch: x86_64
-            target: x86_64-apple-darwin
-            client: Zed-x86_64.dmg
-          - runner: macos-15
-            os: macos
-            arch: aarch64
-            target: aarch64-apple-darwin
-            client: Zed-aarch64.dmg
+            cargo_about_sha256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
           - runner: ubuntu-24.04
             os: linux
             arch: x86_64
             target: x86_64-unknown-linux-musl
             client: zed-linux-x86_64.tar.gz
-          - runner: ubuntu-24.04-arm
-            os: linux
-            arch: aarch64
-            target: aarch64-unknown-linux-musl
-            client: zed-linux-aarch64.tar.gz
+            cargo_about_sha256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     env:
@@ -97,6 +88,8 @@ jobs:
       ARCHITECTURE: ${{ matrix.arch }}
       CLIENT_OS: ${{ matrix.os }}
       CLIENT_ASSET: ${{ matrix.client }}
+      ZED_RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
@@ -110,13 +103,9 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Test Windows bundling contracts
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./script/test-windows-bundle.ps1
       - name: Install Inno Setup when the runner image does not include it
         if: runner.os == 'Windows'
         shell: pwsh
@@ -124,10 +113,23 @@ jobs:
           $inno = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path -LiteralPath $inno)) {
             $setup = Join-Path $env:RUNNER_TEMP "innosetup.exe"
-            Invoke-WebRequest "https://jrsoftware.org/download.php/is.exe" -OutFile $setup
-            Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" -Wait
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe"
+            Invoke-WebRequest $url -OutFile $setup -MaximumRetryCount 3 -RetryIntervalSec 2
+            if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+              throw "Inno Setup checksum mismatch."
+            }
+            $directory = Join-Path $env:RUNNER_TEMP "Inno Setup 6"
+            $options = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /PORTABLE=1 /CURRENTUSER /NOICONS /DIR=`"$directory`""
+            $install = Start-Process $setup -ArgumentList $options -WindowStyle Hidden -Wait -PassThru
+            if ($install.ExitCode) { throw "Inno Setup installer exited with $($install.ExitCode)." }
+            $inno = Join-Path $directory "ISCC.exe"
           }
           if (-not (Test-Path -LiteralPath $inno)) { throw "Inno Setup was not installed." }
+          "QMR_ISCC=$inno" >> $env:GITHUB_ENV
+      - name: Test Windows bundling contracts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./script/test-windows-bundle.ps1
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -141,16 +143,28 @@ jobs:
             echo "CXX=clang++"
             echo "LLD=$lld"
           } >> "$GITHUB_ENV"
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install cargo-about
+        shell: bash
+        env:
+          CARGO_ABOUT_SHA256: ${{ matrix.cargo_about_sha256 }}
+        run: |
+          version=$(tr -d '\r\n' < script/licenses/cargo-about-version)
+          package="cargo-about-$version-$TARGET"
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --retry-all-errors -o "$package.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/$version/$package.tar.gz"
+          echo "$CARGO_ABOUT_SHA256  $package.tar.gz" | sha256sum --check
+          tar -xzf "$package.tar.gz"
+          echo "$RUNNER_TEMP/$package" >> "$GITHUB_PATH"
       - name: Download the WASI SDK used by release builds
         shell: bash
         run: ./script/download-wasi-sdk
       - name: Build Windows installer and remote server
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./script/bundle-windows.ps1 -Architecture $env:ARCHITECTURE
-      - name: Build macOS disk image and remote server
-        if: runner.os == 'macOS'
-        run: ./script/bundle-mac "$TARGET"
+        run: ./script/bundle-windows.ps1 -Architecture $env:ARCHITECTURE -SkipSentry
       - name: Build Linux archive and remote server
         if: runner.os == 'Linux'
         run: ./script/bundle-linux --skip-sentry
@@ -170,7 +184,6 @@ jobs:
           python script/qmr-release.py package-server --target "$TARGET" --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT"
           case "$CLIENT_OS" in
             windows) client="target/$CLIENT_ASSET" ;;
-            macos) client="target/$TARGET/release/$CLIENT_ASSET" ;;
             linux) client="target/release/$CLIENT_ASSET" ;;
           esac
           test -f "$client"
@@ -182,39 +195,50 @@ jobs:
           if-no-files-found: error
 
   bwrap:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      ARCHITECTURE: ${{ matrix.arch }}
+      ARCHITECTURE: x86_64
     steps:
-      - uses: cachix/install-nix-action@02a151ada4993995686f9ed4f1be7cfbb229e56f
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           github_access_token: ${{ github.token }}
       - name: Build static bubblewrap
         run: |
-          nix build nixpkgs#pkgsStatic.bubblewrap -L
+          # Only bwrap and the C library are needed. The Go helpers assume /bin/bash
+          # in the Nix sandbox, and the manual tries to fetch a DocBook DTD.
+          nix build -L --expr '
+            let
+              pkgs = (builtins.getFlake "github:NixOS/nixpkgs/5845f98838c97f955775009bea141c8e442b692c").legacyPackages.x86_64-linux;
+              bubblewrap = pkgs.pkgsStatic.bubblewrap.override {
+                libcap = pkgs.pkgsStatic.libcap.override { withGo = false; };
+                docbook_xsl = null;
+                libxslt = null;
+                bash-completion = null;
+              };
+            in bubblewrap.overrideAttrs (old: {
+              mesonFlags = (old.mesonFlags or []) ++ [
+                "-Dman=disabled" "-Dbash_completion=disabled" "-Dzsh_completion=disabled"
+              ];
+            })'
+          headers=$(readelf --program-headers --dynamic result/bin/bwrap)
+          if [[ "$headers" == *INTERP* || "$headers" == *'(NEEDED)'* ]]; then
+            echo "The bundled bwrap must be statically linked." >&2
+            exit 1
+          fi
+          result/bin/bwrap --version
           mkdir -p target/qmr-release
-          cp result/bin/bwrap "bwrap-linux-$ARCHITECTURE"
-          chmod 755 "bwrap-linux-$ARCHITECTURE"
-          gzip -f --stdout --best "bwrap-linux-$ARCHITECTURE" > "target/qmr-release/bwrap-linux-$ARCHITECTURE.gz"
+          gzip --no-name --stdout --best result/bin/bwrap > "target/qmr-release/bwrap-linux-$ARCHITECTURE.gz"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: qmr-bwrap-${{ matrix.arch }}
+          name: qmr-bwrap-${{ env.ARCHITECTURE }}
           path: target/qmr-release/*
           if-no-files-found: error
 
   publish:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
     needs: [prepare, bundle, bwrap]
     runs-on: ubuntu-24.04
     permissions:
@@ -222,6 +246,9 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+      RELEASE_NOTES_FILE: ${{ needs.prepare.outputs.notes_file }}
+      RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      CHANNEL_TAG: ${{ needs.prepare.outputs.alias }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -229,13 +256,18 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: qmr-*
-          merge-multiple: true
-          path: target/qmr-release
+          skip-decompress: true
+          path: target/qmr-artifacts
       - name: Verify complete release
-        run: python3 script/qmr-release.py verify-assets --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT"
+        run: |
+          # download-artifact verifies each digest first. Its own ZIP extractor still uses Node's deprecated Buffer().
+          for archive in target/qmr-artifacts/qmr-*/*; do
+            python3 -m zipfile -e "$archive" target/qmr-release
+          done
+          python3 script/qmr-release.py verify-assets --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT"
       - name: Publish matching client and servers
         run: |
           verify_remote_tag() {
@@ -251,9 +283,80 @@ jobs:
               return 1
             fi
           }
+          if git show-ref --verify --quiet "refs/tags/$CHANNEL_TAG"; then
+            git merge-base --is-ancestor "refs/tags/$CHANNEL_TAG" "$RELEASE_COMMIT" || {
+              echo "Refusing to publish an older or unrelated build over $CHANNEL_TAG." >&2
+              exit 1
+            }
+          fi
+          case "$RELEASE_CHANNEL" in
+            preview) title="QMR Zed Preview $RELEASE_TAG"; prerelease=true; latest=false ;;
+            stable)  title="QMR Zed $RELEASE_TAG"; prerelease=false; latest=true ;;
+            *) exit 1 ;;
+          esac
           verify_remote_tag
           gh release create "$RELEASE_TAG" target/qmr-release/* \
-            --repo Sanstoolow0513/qmr-zed --verify-tag --draft \
-            --title "QMR Zed $RELEASE_TAG" --generate-notes
+            --repo trash-maker-2027/Qmr-Zed --verify-tag --draft \
+            --target "$RELEASE_COMMIT" --prerelease="$prerelease" \
+            --title "$title" --notes-file "$RELEASE_NOTES_FILE"
           verify_remote_tag
-          gh release edit "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed --draft=false
+          gh release edit "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed \
+            --draft=false --prerelease="$prerelease" --latest="$latest"
+
+  update-channel:
+    if: github.repository == 'trash-maker-2027/Qmr-Zed'
+    needs: [prepare, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+      - name: Advance only the published channel
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          CHANNEL_TAG: ${{ needs.prepare.outputs.alias }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$CHANNEL_TAG" in
+            test) prerelease=true ;;
+            stable) prerelease=false ;;
+            *) exit 1 ;;
+          esac
+          gh release view "$RELEASE_TAG" --repo trash-maker-2027/Qmr-Zed --json isDraft,isPrerelease,tagName |
+            jq -e --argjson pre "$prerelease" '.isDraft == false and .isPrerelease == $pre and .tagName == env.RELEASE_TAG'
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_COMMIT"
+          ref="refs/tags/$CHANNEL_TAG"
+          previous=$(git rev-parse --verify --quiet "$ref" || true)
+          if [[ -n "$previous" ]]; then
+            git merge-base --is-ancestor "$previous" "$RELEASE_COMMIT"
+          fi
+          git push --force-with-lease="$ref:$previous" origin "$RELEASE_COMMIT:$ref"
+
+  sync-dev:
+    if: github.repository == 'trash-maker-2027/Qmr-Zed' && needs.prepare.outputs.channel == 'stable'
+    needs: [prepare, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: refs/heads/dev
+          fetch-depth: 0
+      - name: Merge the published version into dev
+        env:
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --ff -m "Merge $RELEASE_TAG into dev" "$RELEASE_COMMIT"; then
+            echo "Resolve the merge of $RELEASE_TAG on a branch from dev and open a PR targeting dev." >&2
+            exit 1
+          fi
+          git push origin HEAD:refs/heads/dev

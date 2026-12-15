@@ -481,7 +481,17 @@ impl RemoteClient {
                     status = (&mut io_task).fuse() => Err(Some(status)),
                 };
                 match ready {
-                    Ok(Some(_)) => {}
+                    Ok(Some(started)) => {
+                        if !started.supports_resource_policy_status
+                            && cx.update(|cx| cx.try_global::<settings::SettingsStore>().is_some_and(
+                                settings::SettingsStore::resource_policy_unavailable,
+                            ))
+                        {
+                            anyhow::bail!(
+                                "The remote server cannot suspend operations while desktop resource permissions are unavailable. Repair the desktop settings or update the remote server."
+                            );
+                        }
+                    }
                     Ok(None) => {
                         let mut error = "remote client exited before becoming ready".to_owned();
                         if let Some(status) = io_task.now_or_never() {
@@ -1579,7 +1589,7 @@ pub(crate) struct ChannelClient {
     max_received: AtomicU32,
     name: &'static str,
     task: Mutex<Task<Result<()>>>,
-    remote_started: Signal<()>,
+    remote_started: Signal<proto::RemoteStarted>,
     has_wsl_interop: bool,
     executor: BackgroundExecutor,
 }
@@ -1612,13 +1622,16 @@ impl ChannelClient {
         })
     }
 
-    fn wait_for_remote_started(&self) -> Shared<Task<Option<()>>> {
+    fn wait_for_remote_started(&self) -> Shared<Task<Option<proto::RemoteStarted>>> {
         self.remote_started.wait()
     }
 
     fn send_handshake(&self) -> Result<u32> {
         let handshake_id = self.next_message_id.fetch_add(1, SeqCst);
-        let envelope = proto::RemoteStarted {}.into_envelope(handshake_id, None, None);
+        let envelope = proto::RemoteStarted {
+            supports_resource_policy_status: true,
+        }
+        .into_envelope(handshake_id, None, None);
         self.outgoing_tx.lock().unbounded_send(envelope)?;
         Ok(handshake_id)
     }
@@ -1688,8 +1701,8 @@ impl ChannelClient {
             return;
         }
 
-        if let Some(proto::envelope::Payload::RemoteStarted(_)) = &incoming.payload {
-            this.remote_started.set(());
+        if let Some(proto::envelope::Payload::RemoteStarted(started)) = &incoming.payload {
+            this.remote_started.set(*started);
             let mut envelope = proto::Ack {}.into_envelope(0, Some(incoming.id), None);
             envelope.id = this.next_message_id.fetch_add(1, SeqCst);
             this.outgoing_tx.lock().unbounded_send(envelope).ok();
@@ -2111,6 +2124,12 @@ mod tests {
         let (_cancellation_tx, cancellation_rx) = oneshot::channel();
         let initial_connection = cx.update(|cx| {
             release_channel::init_test(Version::new(0, 0, 0), ReleaseChannel::Dev, cx);
+            settings::init(cx);
+            settings::SettingsStore::update(cx, |store, cx| {
+                store
+                    .set_user_settings("{}", cx)
+                    .expect("valid desktop settings");
+            });
             cx.default_global::<ConnectionPool>().connections.insert(
                 connection.connection_options(),
                 ConnectionPoolEntry::Connected(Arc::downgrade(&connection)),
@@ -2131,7 +2150,7 @@ mod tests {
             Some(proto::envelope::Payload::RemoteStarted(_))
         ));
         incoming_tx
-            .unbounded_send(proto::RemoteStarted {}.into_envelope(0, None, None))
+            .unbounded_send(proto::RemoteStarted::default().into_envelope(0, None, None))
             .unwrap();
         outgoing_rx.next().await.unwrap();
 
@@ -2173,7 +2192,11 @@ mod tests {
 
         let server_greeting_id = 99;
         incoming_tx
-            .unbounded_send(proto::RemoteStarted {}.into_envelope(server_greeting_id, None, None))
+            .unbounded_send(proto::RemoteStarted::default().into_envelope(
+                server_greeting_id,
+                None,
+                None,
+            ))
             .unwrap();
         let greeting_ack = outgoing_rx.next().await.unwrap();
         assert_eq!(greeting_ack.responding_to, Some(server_greeting_id));
@@ -2217,6 +2240,56 @@ mod tests {
         }
         assert_eq!(outgoing_rx.next().await.unwrap(), message_during_resync);
         assert!(outgoing_rx.next().now_or_never().is_none());
+    }
+
+    #[gpui::test]
+    async fn legacy_remote_server_rejects_unavailable_desktop_policy_during_handshake(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let (options, _server, connect_guard) = MockConnection::new(cx, server_cx);
+        drop(connect_guard);
+        cx.update(|cx| {
+            release_channel::init_test(Version::new(0, 0, 0), ReleaseChannel::Dev, cx);
+            settings::init(cx);
+            settings::SettingsStore::update(cx, |store, cx| {
+                assert!(store.set_user_settings("{", cx).result().is_err());
+            });
+            MockConnection::intercept_messages(
+                &RemoteConnectionOptions::Mock(options.clone()),
+                cx,
+                |_| {},
+                |envelope| {
+                    if let Some(proto::envelope::Payload::RemoteStarted(started)) =
+                        &mut envelope.payload
+                    {
+                        started.supports_resource_policy_status = false;
+                    }
+                },
+            );
+        });
+        let connection = cx
+            .update(|cx| {
+                cx.default_global::<MockConnectionRegistry>()
+                    .take(&options)
+                    .unwrap()
+            })
+            .await;
+        let (_cancel, cancellation) = oneshot::channel();
+        let error = cx
+            .update(|cx| {
+                RemoteClient::new(
+                    ConnectionIdentifier::setup(),
+                    connection,
+                    cancellation,
+                    Arc::new(MockDelegate),
+                    cx,
+                )
+            })
+            .await
+            .err()
+            .expect("unavailable policy must prevent connection to a legacy server");
+        assert!(error.to_string().contains("Repair the desktop settings"));
     }
 
     #[gpui::test]

@@ -54,9 +54,7 @@ use onboarding::multibuffer_hint::MultibufferHint;
 pub use open_listener::*;
 use outline_panel::OutlinePanel;
 use paths::local_settings_file_relative_path;
-use project::{
-    DirectoryLister, DisableAiSettings, ProjectItem,
-};
+use project::{DirectoryLister, DisableAiSettings, ProjectItem};
 use project_panel::ProjectPanel;
 use quick_action_bar::QuickActionBar;
 use recent_projects::open_remote_project;
@@ -300,30 +298,6 @@ pub fn init(cx: &mut App) {
     });
 }
 
-fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
-    #[cfg(target_os = "macos")]
-    {
-        WorkspaceSettings::get_global(cx)
-            .on_last_window_closed
-            .is_quit_app()
-            .then(|| {
-                cx.on_window_closed(|cx, _window_id| {
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                })
-            })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Some(cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        }))
-    }
-}
-
 pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowOptions {
     let display = display_uuid.and_then(|uuid| {
         cx.displays()
@@ -394,13 +368,23 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
 }
 
 pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
-    let mut _on_close_subscription = bind_on_window_closed(cx);
-    cx.observe_global::<SettingsStore>(move |cx| {
-        // A 1.92 regression causes unused-assignment to trigger on this variable.
-        _ = _on_close_subscription.is_some();
-        _on_close_subscription = bind_on_window_closed(cx);
-    })
-    .detach();
+    #[cfg(target_os = "macos")]
+    {
+        let update_quit_mode = |cx: &mut App| {
+            let mode = if WorkspaceSettings::get_global(cx)
+                .on_last_window_closed
+                .is_quit_app()
+            {
+                gpui::QuitMode::LastWindowClosed
+            } else {
+                gpui::QuitMode::Explicit
+            };
+            cx.set_quit_mode(mode);
+        };
+        update_quit_mode(cx);
+        cx.observe_global::<SettingsStore>(update_quit_mode)
+            .detach();
+    }
 
     init_cursor_hide_mode(cx);
     init_app_appearance(cx);
@@ -1337,6 +1321,10 @@ fn initialize_pane(
     });
 }
 
+struct PendingAboutWindow;
+
+impl gpui::Global for PendingAboutWindow {}
+
 fn open_about_window(cx: &mut App) {
     fn about_window_icon(release_channel: ReleaseChannel) -> Arc<Image> {
         let bytes = match release_channel {
@@ -1520,20 +1508,26 @@ fn open_about_window(cx: &mut App) {
             .log_err();
         return;
     }
+    if cx.has_global::<PendingAboutWindow>() {
+        return;
+    }
+    cx.set_global(PendingAboutWindow);
 
     let window_size = Size {
         width: px(440.),
         height: px(300.),
     };
+    let display_id = cx.active_display().map(|display| display.id());
 
-    cx.open_window(
+    let open_window = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(i18n::text("About QMR Zed", cx)),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),
-            window_bounds: Some(WindowBounds::centered(window_size, cx)),
+            window_bounds: Some(WindowBounds::centered(display_id, window_size, cx)),
+            display_id,
             is_resizable: false,
             is_minimizable: false,
             kind: WindowKind::Floating,
@@ -1547,8 +1541,15 @@ fn open_about_window(cx: &mut App) {
             focus_handle.focus(window, cx);
             about_window
         },
-    )
-    .log_err();
+    );
+    cx.spawn(async move |cx| {
+        let result = open_window.await;
+        cx.update(|cx| {
+            cx.remove_global::<PendingAboutWindow>();
+        });
+        result.map(|_| ())
+    })
+    .detach_and_log_err(cx);
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2581,7 +2582,6 @@ mod tests {
     use http_client::BlockedHttpClient;
     use language::LanguageRegistry;
     use languages::{markdown_lang, rust_lang};
-    use node_runtime::NodeRuntime;
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
 
@@ -2856,16 +2856,18 @@ mod tests {
 
         server_cx.update(HeadlessProject::init);
         let http_client = Arc::new(BlockedHttpClient);
-        let node_runtime = NodeRuntime::unavailable();
         let languages = Arc::new(LanguageRegistry::new(server_cx.executor()));
         let extension_host_proxy = Arc::new(ExtensionHostProxy::new());
         let _headless = server_cx.new(|cx| {
             HeadlessProject::new(
                 HeadlessAppState {
-                    session: server_session,
+                    session: server_session.clone(),
                     fs: remote_fs,
                     http_client,
-                    node_runtime,
+                    managed_resources: HeadlessProject::create_managed_resources(
+                        server_session,
+                        cx,
+                    ),
                     languages,
                     extension_host_proxy,
                     startup_time: std::time::Instant::now(),
@@ -4653,7 +4655,7 @@ mod tests {
         let initial_font_size =
             cx.update(|_, cx| ThemeSettings::get_global(cx).buffer_font_size(cx).as_f32());
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: mouse_position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
             modifiers: event_modifiers,
@@ -4681,7 +4683,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: mouse_position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
             modifiers: event_modifiers,
@@ -4700,7 +4702,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: mouse_position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1.))),
             modifiers: event_modifiers,
@@ -4731,7 +4733,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: mouse_position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
             modifiers: event_modifiers,
@@ -5323,7 +5325,9 @@ mod tests {
                     (format!("{modifier}-shift-f8"), "editor::GoToPreviousHunk"),
                     (inlay_hints.to_string(), "editor::ToggleInlayHints"),
                 ] {
-                    let input = [gpui::Keystroke::parse(&keystroke).unwrap()];
+                    let input = [
+                        gpui::Keystroke::parse_with_os(&keystroke, cx.platform_info().os).unwrap(),
+                    ];
                     let (matches, _) = keymap.bindings_for_input(&input, &full_editor);
                     assert_eq!(
                         matches.first().map(|binding| binding.action().name()),
@@ -5344,29 +5348,45 @@ mod tests {
 
     /// The actions the emacs keymap resolves for `keystroke` in `context`.
     fn emacs_bindings_for(keystroke: &str, context: &str, cx: &mut TestAppContext) -> Vec<String> {
+        base_keymap_bindings_for(
+            "keymaps/default-linux.json",
+            "keymaps/linux/emacs.json",
+            keystroke,
+            context,
+            cx,
+        )
+    }
+
+    /// The actions `base_keymap`, layered over `default_keymap`, resolves for `keystroke` in
+    /// `context_stack`, which lists contexts outermost first, separated by ` > `.
+    fn base_keymap_bindings_for(
+        default_keymap: &str,
+        base_keymap: &str,
+        keystroke: &str,
+        context_stack: &str,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
         cx.update(|cx| {
-            let mut bindings = settings::KeymapFile::load_asset_allow_partial_failure(
-                "keymaps/default-linux.json",
-                cx,
-            )
-            .unwrap();
+            let mut bindings =
+                settings::KeymapFile::load_asset_allow_partial_failure(default_keymap, cx).unwrap();
             for binding in &mut bindings {
                 binding.set_meta(settings::KeybindSource::Default.meta());
             }
-            let mut emacs_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
-                "keymaps/linux/emacs.json",
-                cx,
-            )
-            .unwrap();
-            for binding in &mut emacs_bindings {
+            let mut base_bindings =
+                settings::KeymapFile::load_asset_allow_partial_failure(base_keymap, cx).unwrap();
+            for binding in &mut base_bindings {
                 binding.set_meta(settings::KeybindSource::Base.meta());
             }
-            bindings.extend(emacs_bindings);
+            bindings.extend(base_bindings);
 
+            let contexts = context_stack
+                .split(" > ")
+                .map(|context| gpui::KeyContext::parse(context).unwrap())
+                .collect::<Vec<_>>();
             gpui::Keymap::new(bindings)
                 .bindings_for_input(
-                    &[gpui::Keystroke::parse(keystroke).unwrap()],
-                    &[gpui::KeyContext::parse(context).unwrap()],
+                    &[gpui::Keystroke::parse_with_os(keystroke, cx.platform_info().os).unwrap()],
+                    &contexts,
                 )
                 .0
                 .iter()
@@ -5428,6 +5448,38 @@ mod tests {
             emacs_bindings_for("ctrl-p", selection_mode, cx).first(),
             Some(&"editor::SelectUp".to_string())
         );
+    }
+
+    /// The jetbrains keymap's `"shift-escape": null` has no context, so it matches at the focused
+    /// element and hides any binding that only matches an ancestor, such as the panel around a
+    /// focused child.
+    #[gpui::test]
+    fn test_jetbrains_shift_escape_closes_active_dock(cx: &mut TestAppContext) {
+        init_keymap_test(cx);
+
+        for (default_keymap, jetbrains_keymap) in [
+            ("keymaps/default-linux.json", "keymaps/linux/jetbrains.json"),
+            ("keymaps/default-macos.json", "keymaps/macos/jetbrains.json"),
+        ] {
+            for context_stack in [
+                "Workspace > Dock > ProjectPanel",
+                "Workspace > Dock > GitPanel",
+                "Workspace > Dock > GitPanel CommitEditor > Editor",
+            ] {
+                let bindings = base_keymap_bindings_for(
+                    default_keymap,
+                    jetbrains_keymap,
+                    "shift-escape",
+                    context_stack,
+                    cx,
+                );
+                assert_eq!(
+                    bindings,
+                    ["workspace::CloseActiveDock"],
+                    "{jetbrains_keymap} in {context_stack}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
@@ -5935,7 +5987,7 @@ mod tests {
         cx.set_global(settings);
         let languages = LanguageRegistry::test(cx.executor());
         let languages = Arc::new(languages);
-        let node_runtime = node_runtime::NodeRuntime::unavailable();
+        let node_runtime = cx.new(|_| managed_resources::ManagedResourceStore::default());
         cx.update(|cx| {
             languages::init(languages.clone(), fs, node_runtime, cx);
         });

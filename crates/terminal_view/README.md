@@ -24,6 +24,9 @@ This keeps the user-facing terminal behavior unchanged while making future backe
 
 ## Input
 
+For the native Windows keyboard path and its Windows Terminal reference cases,
+see [Windows 键盘输入设计](../terminal/docs/windows-keyboard.md).
+
 There are currently many distinct paths for getting keystrokes to the terminal:
 
 1. Terminal specific characters and bindings. Things like ctrl-a mapping to ASCII control character 1, ANSI escape codes associated with the function keys, etc. These are caught with a raw key-down handler in the element and are processed immediately. This is done with the `try_keystroke()` method on Terminal

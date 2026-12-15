@@ -18,7 +18,7 @@ $repository = Split-Path -Parent $PSScriptRoot
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $repository 'target'))
 $testRoot = Join-Path $taskRoot "windows-bundle-test-$([guid]::NewGuid().ToString('N'))"
 $savedEnvironment = @{}
-foreach ($name in @('ZED_WORKSPACE', 'RELEASE_VERSION', 'GITHUB_ENV')) {
+foreach ($name in @('ZED_WORKSPACE', 'RELEASE_VERSION', 'GITHUB_ENV', 'ALLOW_MISSING_LICENSES')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 
@@ -61,8 +61,49 @@ function Start-Process {
     [pscustomobject]@{ ExitCode = 0 }
 }
 
+function Test-LicenseNotices {
+    function cargo {
+        if ($args[0] -eq 'install') { return }
+        if ($args[1] -eq '--version') { return "cargo-about $CARGO_ABOUT_VERSION" }
+        Assert-Equal ($args -contains '--fail') (-not $env:ALLOW_MISSING_LICENSES) 'Require licenses by default'
+        Assert-Equal $args[[Array]::IndexOf($args, '-o') + 1] $output 'License output path'
+        Set-Content -LiteralPath $output -Value 'Code &quot;license&quot;'
+    }
+    $output = Join-Path $testRoot 'licenses.md'
+    foreach ($allowMissing in @($null, '1')) {
+        $env:ALLOW_MISSING_LICENSES = $allowMissing
+        & "$PSScriptRoot/generate-licenses.ps1" $output 6>$null
+        $notices = (Get-Content -LiteralPath $output) -join "`n"
+        foreach ($path in @('assets/themes/LICENSES', 'assets/icons/LICENSES')) {
+            $notice = (Get-Content -LiteralPath $path) -join "`n"
+            Assert-Equal $notices.Contains($notice) $true "Preserve $path"
+        }
+        Assert-Equal $notices.Contains('Code "license"') $true 'Include decoded code licenses'
+    }
+    Write-Host 'PASS: License notices and missing-license handling'
+}
+
+function Test-InstallerMessages {
+    $resources = Join-Path $repository 'crates/zed/resources/windows'
+    Copy-Item -Path "$resources/messages", "$resources/*.ico" -Destination $innoDir -Recurse
+    $definitions = $compilerDefinitions.Clone()
+    $definitions.SourceDir = $repository
+    $arguments = foreach ($key in $definitions.Keys) { "/d$key=$($definitions[$key])" }
+    $output = & $env:QMR_ISCC /O- "$innoDir/zed.iss" @arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ($output -join "`n") }
+    $warnings = $output -match '^Warning: .*?(simplifiedChinese|\.isl|UninstallRun)'
+    if ($warnings) { throw ($warnings -join "`n") }
+    Write-Host 'PASS: Inno Setup translations and uninstall entries'
+}
+
 try {
     New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
+    Push-Location $repository
+    try {
+        Test-LicenseNotices
+    } finally {
+        Pop-Location
+    }
     $fakeMakeAppx = Join-Path $testRoot 'sdk\x64\makeappx.exe'
     Set-Item -LiteralPath "Function:$fakeMakeAppx" -Value {
         Assert-Equal $args[0] 'pack' 'Appx command'
@@ -75,7 +116,7 @@ try {
         foreach ($channel in @('stable', 'preview', 'nightly', 'dev')) {
             $caseRoot = Join-Path $testRoot "$Architecture-$channel"
             $env:ZED_WORKSPACE = $caseRoot
-            $env:RELEASE_VERSION = '1.2.3'
+            $env:RELEASE_VERSION = if ($channel -eq 'preview') { '2026.12.13-pre.2' } else { '2026.12.13' }
             $env:GITHUB_ENV = $null
             $CargoOutDir = "target/$Architecture-pc-windows-msvc/release"
             $target = "$Architecture-pc-windows-msvc"
@@ -110,6 +151,9 @@ try {
                 MakeAppx | Out-Null
                 CollectFiles | Out-Null
                 BuildInstaller 6>$null | Out-Null
+                if ($env:QMR_ISCC -and $Architecture -eq 'x86_64' -and $channel -eq 'preview') {
+                    Test-InstallerMessages
+                }
             } finally {
                 Pop-Location
             }
@@ -136,6 +180,9 @@ try {
             Assert-Equal $compilerDefinitions['AppxName'] $identity 'Installer package identity'
             Assert-Equal $compilerDefinitions['AppExeName'] ([IO.Path]::GetFileNameWithoutExtension($application.Executable)) 'Installer executable matches manifest'
             Assert-Equal $compilerDefinitions['AppSetupName'] "QMRZed-$Architecture" 'Branded installer filename'
+            $numericVersion = if ($channel -eq 'preview') { '2026.12.13.2' } else { '2026.12.13' }
+            Assert-Equal $compilerDefinitions['Version'] $env:RELEASE_VERSION 'Displayed package version'
+            Assert-Equal $compilerDefinitions['NumericVersion'] $numericVersion 'Windows numeric file version'
             Assert-Equal $setupPath (Join-Path $caseRoot "target/QMRZed-$Architecture.exe") 'Local installer path without GITHUB_ENV'
             Assert-Equal $buildSuccess $true 'Installer success'
             Assert-Equal $cargoCalls.Count 2 'Build editor and Explorer integration'

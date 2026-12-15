@@ -3,9 +3,9 @@ AppId={#AppId}
 AppName={#AppName}
 AppVerName={#AppDisplayName}
 AppPublisher=QMR Zed
-AppPublisherURL=https://github.com/Sanstoolow0513/qmr-zed
-AppSupportURL=https://github.com/Sanstoolow0513/qmr-zed/releases
-AppUpdatesURL=https://github.com/Sanstoolow0513/qmr-zed/releases
+AppPublisherURL=https://github.com/trash-maker-2027/Qmr-Zed
+AppSupportURL=https://github.com/trash-maker-2027/Qmr-Zed/releases
+AppUpdatesURL=https://github.com/trash-maker-2027/Qmr-Zed/releases
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
@@ -25,7 +25,8 @@ ChangesAssociations=true
 MinVersion=10.0.16299
 SourceDir={#SourceDir}
 AppVersion={#Version}
-VersionInfoVersion={#Version}
+VersionInfoVersion={#NumericVersion}
+VersionInfoTextVersion={#Version}
 ShowLanguageDialog=auto
 WizardStyle=modern
 
@@ -75,9 +76,6 @@ Source: "{#ResourcesDir}\{#AppExeName}.exe"; DestDir: "{code:GetInstallDir}"; Fl
 Source: "{#ResourcesDir}\bin\*"; DestDir: "{code:GetInstallDir}\bin"; Flags: ignoreversion
 Source: "{#ResourcesDir}\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ResourcesDir}\appx\*"; DestDir: "{app}\appx"; Flags: ignoreversion; Check: IsWindows11OrLater
-#ifexist ResourcesDir + "\amd_ags_x64.dll"
-Source: "{#ResourcesDir}\amd_ags_x64.dll"; DestDir: "{app}"; Flags: ignoreversion
-#endif
 #ifexist ResourcesDir + "\x64\OpenConsole.exe"
 Source: "{#ResourcesDir}\x64\OpenConsole.exe"; DestDir: "{code:GetInstallDir}\x64"; Flags: ignoreversion
 #endif
@@ -91,10 +89,11 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; AppUserModelID:
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; Tasks: desktopicon; AppUserModelID: "{#AppUserId}"
 
 [Run]
-Filename: "{app}\{#AppExeName}.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: WizardNotSilent
+; Launch from the desktop so the editor and its terminals don't inherit Setup's PATH or RedirectionGuard.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExeName}.exe"""; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: WizardNotSilent
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-AppxPackage -Name '{#AppxName}' | Remove-AppxPackage"""; Check: IsWindows11OrLater; Flags: waituntilterminated runhidden
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-AppxPackage -Name '{#AppxName}' | Remove-AppxPackage"""; RunOnceId: "Remove-{#AppxName}"; Check: IsWindows11OrLater; Flags: waituntilterminated runhidden
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\.ascx\OpenWithProgids"; ValueType: none; ValueName: "{#RegValueName}"; Flags: deletevalue uninsdeletevalue; Tasks: associatewithfiles

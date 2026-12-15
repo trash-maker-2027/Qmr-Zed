@@ -78,8 +78,9 @@ pub use item::{
 };
 use itertools::Itertools;
 use language::{LanguageRegistry, Rope};
+use managed_resources::ResourcePermission;
+use managed_resources::{ManagedResourceStore, PermissionEdit, ResourcePermissions};
 pub use modal_layer::*;
-use node_runtime::NodeRuntime;
 use notifications::{
     DetachAndPromptErr, Notifications, dismiss_app_notification,
     simple_message_notification::MessageNotification,
@@ -162,7 +163,7 @@ pub use workspace_settings::{
     WorkspaceSidebarSettings, WorkspaceTerminalSettings, closing_last_window_quits_app,
     observe_accessible_mode,
 };
-use zed_actions::{feedback::FileBugReport, theme::ToggleMode};
+use zed_actions::{auto_update::Check, feedback::FileBugReport, theme::ToggleMode};
 
 use crate::{dock::PanelSizeState, item::ItemBufferKind, notifications::NotificationId};
 use crate::{
@@ -1285,7 +1286,7 @@ pub struct AppState {
     pub workspace_store: Entity<WorkspaceStore>,
     pub fs: Arc<dyn fs::Fs>,
     pub build_window_options: fn(Option<Uuid>, &mut App) -> WindowOptions,
-    pub node_runtime: NodeRuntime,
+    pub managed_resources: Entity<ManagedResourceStore>,
     pub session: Entity<AppSession>,
 }
 
@@ -1323,7 +1324,54 @@ struct Follower {
     peer_id: PeerId,
 }
 
+#[derive(settings::RegisterSetting)]
+struct ManagedResourceSettings(ResourcePermissions);
+
+impl Settings for ManagedResourceSettings {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        Self(
+            content
+                .experimental
+                .permissions
+                .clone()
+                .expect("default resource permissions")
+                .into(),
+        )
+    }
+}
+
 impl AppState {
+    pub fn create_managed_resources(
+        fs: Arc<dyn fs::Fs>,
+        cx: &mut App,
+    ) -> Entity<ManagedResourceStore> {
+        cx.new(|cx: &mut Context<ManagedResourceStore>| {
+            cx.subscribe_self(move |_, event: &PermissionEdit, cx| {
+                let edit = event.clone();
+                cx.global::<SettingsStore>().update_settings_file(
+                    fs.clone(),
+                    move |settings, _| {
+                        edit.apply_to_file(&mut settings.experimental.permissions);
+                    },
+                );
+            })
+            .detach();
+            cx.observe_global::<SettingsStore>(|store, cx| {
+                let snapshot = ManagedResourceSettings::get_global(cx).0.clone();
+                store.replace_state(snapshot, cx);
+            })
+            .detach();
+
+            let store = cx.weak_entity();
+            ManagedResourceStore::new(
+                ManagedResourceSettings::get_global(cx).0.clone(),
+                move |request, cx| {
+                    notifications::request_resource_approval(request, store.clone(), cx)
+                },
+            )
+        })
+    }
+
     #[track_caller]
     pub fn global(cx: &App) -> Arc<Self> {
         cx.global::<GlobalAppState>().0.clone()
@@ -1339,7 +1387,6 @@ impl AppState {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test(cx: &mut App) -> Arc<Self> {
         use fs::Fs;
-        use node_runtime::NodeRuntime;
         use session::Session;
         use settings::SettingsStore;
 
@@ -1369,11 +1416,11 @@ impl AppState {
 
         Arc::new(Self {
             client,
+            managed_resources: Self::create_managed_resources(fs.clone(), cx),
             fs,
             languages,
             user_store,
             workspace_store,
-            node_runtime: NodeRuntime::unavailable(),
             build_window_options: |_, _| Default::default(),
             session,
         })
@@ -1589,6 +1636,7 @@ pub struct Workspace {
     persisted_recent_navigation_history: Vec<PathBuf>,
     last_active_project_path: Option<ProjectPath>,
     restoring_workspace: bool,
+    pending_workspace_restore: Rc<Cell<bool>>,
 }
 
 impl EventEmitter<Event> for Workspace {}
@@ -1773,6 +1821,30 @@ impl Workspace {
 
                 project::Event::HideToast { notification_id } => {
                     this.dismiss_notification(&NotificationId::named(notification_id.clone()), cx)
+                }
+
+                project::Event::ResourceApproval(request) => {
+                    let host = match this.project.read(cx).remote_connection_options(cx) {
+                        Some(RemoteConnectionOptions::Ssh(options)) => {
+                            Some(options.connection_string().into())
+                        }
+                        Some(options) => Some(options.display_name().into()),
+                        None => None,
+                    };
+                    let answer = this.request_resource_approval(
+                        request.request.clone(),
+                        host,
+                        request
+                            .can_persist_in_user_settings
+                            .then(|| this.app_state.managed_resources.downgrade()),
+                        cx,
+                    );
+                    let response = request.response.clone();
+                    cx.spawn(async move |_, _| {
+                        let allowed = answer.await == ResourcePermission::Allowed;
+                        response.send(allowed).await.log_err();
+                    })
+                    .detach();
                 }
 
                 project::Event::LanguageServerPrompt(request) => {
@@ -2084,6 +2156,7 @@ impl Workspace {
             persisted_recent_navigation_history: Vec::new(),
             last_active_project_path: None,
             restoring_workspace: false,
+            pending_workspace_restore: Rc::default(),
         }
     }
 
@@ -2098,7 +2171,7 @@ impl Workspace {
     ) -> Task<anyhow::Result<OpenResult>> {
         let project_handle = Project::local(
             app_state.client.clone(),
-            app_state.node_runtime.clone(),
+            app_state.managed_resources.clone(),
             app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
@@ -2191,14 +2264,19 @@ impl Workspace {
                 _ => requesting_window,
             };
 
-            let (window, workspace): (WindowHandle<MultiWorkspace>, Entity<Workspace>) =
-                if let Some(window) = window_to_replace {
-                    let centered_layout = serialized_workspace
-                        .as_ref()
-                        .map(|w| w.centered_layout)
-                        .unwrap_or(false);
+            let is_empty_workspace = project_paths.is_empty();
+            let serialized_workspace_has_paths = serialized_workspace
+                .as_ref()
+                .is_some_and(|workspace| !workspace.paths.is_empty());
 
-                    let workspace = window.update(cx, |multi_workspace, window, cx| {
+            let (window, workspace, opening_items) = if let Some(window) = window_to_replace {
+                let centered_layout = serialized_workspace
+                    .as_ref()
+                    .map(|w| w.centered_layout)
+                    .unwrap_or(false);
+
+                let (workspace, opening_items) =
+                    window.update(cx, |multi_workspace, window, cx| {
                         let workspace = cx.new(|cx| {
                             let mut workspace = Workspace::new(
                                 Some(workspace_id),
@@ -2217,6 +2295,13 @@ impl Workspace {
 
                             workspace
                         });
+                        let opening_items = workspace.update(cx, |workspace, _| {
+                            PendingWorkspaceItems::new(
+                                workspace,
+                                serialized_workspace,
+                                project_paths,
+                            )
+                        });
                         match open_mode {
                             OpenMode::Activate => {
                                 multi_workspace.activate(workspace.clone(), None, window, cx);
@@ -2228,83 +2313,64 @@ impl Workspace {
                                 unreachable!()
                             }
                         }
-                        workspace
+                        (workspace, opening_items)
                     })?;
-                    (window, workspace)
+                (window, workspace, opening_items)
+            } else {
+                let window_bounds_override = window_bounds_env_override();
+
+                let (window_bounds, display) = if let Some(bounds) = window_bounds_override {
+                    (Some(WindowBounds::Windowed(bounds)), None)
+                } else if let Some(workspace) = serialized_workspace.as_ref()
+                    && let Some(display) = workspace.display
+                    && let Some(bounds) = workspace.window_bounds.as_ref()
+                {
+                    // Reopening an existing workspace - restore its saved bounds
+                    (Some(bounds.0), Some(display))
+                } else if let Some((display, bounds)) =
+                    persistence::read_default_window_bounds(&kvp)
+                {
+                    // New or empty workspace - use the last known window bounds
+                    (Some(bounds), Some(display))
                 } else {
-                    let window_bounds_override = window_bounds_env_override();
-
-                    let (window_bounds, display) = if let Some(bounds) = window_bounds_override {
-                        (Some(WindowBounds::Windowed(bounds)), None)
-                    } else if let Some(workspace) = serialized_workspace.as_ref()
-                        && let Some(display) = workspace.display
-                        && let Some(bounds) = workspace.window_bounds.as_ref()
-                    {
-                        // Reopening an existing workspace - restore its saved bounds
-                        (Some(bounds.0), Some(display))
-                    } else if let Some((display, bounds)) =
-                        persistence::read_default_window_bounds(&kvp)
-                    {
-                        // New or empty workspace - use the last known window bounds
-                        (Some(bounds), Some(display))
-                    } else {
-                        // New window - let GPUI's default_bounds() handle cascading
-                        (None, None)
-                    };
-
-                    // Use the serialized workspace to construct the new window
-                    let mut options = cx.update(|cx| (app_state.build_window_options)(display, cx));
-                    options.window_bounds = window_bounds;
-                    let centered_layout = serialized_workspace
-                        .as_ref()
-                        .map(|w| w.centered_layout)
-                        .unwrap_or(false);
-                    let window = cx.open_window(options, {
-                        let app_state = app_state.clone();
-                        let project_handle = project_handle.clone();
-                        move |window, cx| {
-                            let workspace = cx.new(|cx| {
-                                let mut workspace = Workspace::new(
-                                    Some(workspace_id),
-                                    project_handle,
-                                    app_state,
-                                    window,
-                                    cx,
-                                );
-                                workspace.centered_layout = centered_layout;
-
-                                // Call init callback to add items before window renders
-                                if let Some(init) = init {
-                                    init(&mut workspace, window, cx);
-                                }
-
-                                workspace
-                            });
-                            cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
-                        }
-                    })?;
-                    let workspace =
-                        window.update(cx, |multi_workspace: &mut MultiWorkspace, _, _cx| {
-                            multi_workspace.workspace().clone()
-                        })?;
-                    (window, workspace)
+                    // New window - let GPUI's default_bounds() handle cascading
+                    (None, None)
                 };
 
-            notify_if_database_failed(window, cx);
-            // Check if this is an empty workspace (no paths to open)
-            // An empty workspace is one where project_paths is empty
-            let is_empty_workspace = project_paths.is_empty();
-            // Check if serialized workspace has paths before it's moved
-            let serialized_workspace_has_paths = serialized_workspace
-                .as_ref()
-                .map(|ws| !ws.paths.is_empty())
-                .unwrap_or(false);
+                // Use the serialized workspace to construct the new window
+                let mut options = cx.update(|cx| (app_state.build_window_options)(display, cx));
+                options.window_bounds = window_bounds;
+                let centered_layout = serialized_workspace
+                    .as_ref()
+                    .map(|w| w.centered_layout)
+                    .unwrap_or(false);
+                open_workspace_window(
+                    options,
+                    move |window, cx| {
+                        let mut workspace = Workspace::new(
+                            Some(workspace_id),
+                            project_handle,
+                            app_state,
+                            window,
+                            cx,
+                        );
+                        workspace.centered_layout = centered_layout;
+                        if let Some(init) = init {
+                            init(&mut workspace, window, cx);
+                        }
+                        workspace
+                    },
+                    serialized_workspace,
+                    project_paths,
+                    cx,
+                )
+                .await?
+            };
 
+            notify_if_database_failed(window, cx);
             let opened_items = window
                 .update(cx, |_, window, cx| {
-                    workspace.update(cx, |_workspace: &mut Workspace, cx| {
-                        open_items(serialized_workspace, project_paths, window, cx)
-                    })
+                    workspace.update(cx, |_, cx| opening_items.open(window, cx))
                 })?
                 .await
                 .unwrap_or_default();
@@ -2809,7 +2875,7 @@ impl Workspace {
     }
 
     pub fn is_restoring(&self) -> bool {
-        self.restoring_workspace
+        self.restoring_workspace || self.pending_workspace_restore.get()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -2922,7 +2988,7 @@ impl Workspace {
                         .insert(project_path.clone());
                 }
 
-                history.insert(project_path, (fs_path, std::usize::MAX));
+                history.insert(project_path, (fs_path, usize::MAX));
             }
         }
 
@@ -3766,7 +3832,7 @@ impl Workspace {
         let keystrokes: Vec<Keystroke> = action
             .0
             .split(' ')
-            .flat_map(|k| Keystroke::parse(k).log_err())
+            .flat_map(|k| Keystroke::parse_with_os(k, cx.platform_info().os).log_err())
             .map(|k| {
                 cx.keyboard_mapper()
                     .map_key_equivalent(k, false)
@@ -3944,13 +4010,10 @@ impl Workspace {
             };
 
             for (pane, item) in dirty_items {
-                let (singleton, project_entry_ids) = cx.update(|_, cx| {
-                    (
-                        item.buffer_kind(cx) == ItemBufferKind::Singleton,
-                        item.project_entry_ids(cx),
-                    )
+                let has_save_target = cx.update(|_, cx| {
+                    item.has_single_file_save_target(cx) || !item.project_entry_ids(cx).is_empty()
                 })?;
-                if (singleton || !project_entry_ids.is_empty())
+                if has_save_target
                     && !Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await?
                 {
                     return Ok(false);
@@ -4435,7 +4498,13 @@ impl Workspace {
         }
     }
 
-    /// Closes the active item across all panes.
+    /// Closes the active item, along with every other item for the same file,
+    /// across all panes.
+    ///
+    /// Items are matched across panes by `single_file_project_path`, so only
+    /// items that stand for a single file are closed together.
+    /// Any other item, such as a multibuffer, whose project path is just the
+    /// file under its cursor, is closed on its own in the active pane.
     pub fn close_item_in_all_panes(
         &mut self,
         action: &CloseItemInAllPanes,
@@ -4449,7 +4518,7 @@ impl Workspace {
         let save_intent = action.save_intent.unwrap_or(SaveIntent::Close);
         let close_pinned = action.close_pinned;
 
-        if let Some(project_path) = active_item.project_path(cx) {
+        if let Some(project_path) = active_item.single_file_project_path(cx) {
             self.close_items_with_project_path(
                 &project_path,
                 save_intent,
@@ -6425,11 +6494,10 @@ impl Workspace {
 
     pub fn focused_pane(&self, window: &Window, cx: &App) -> Entity<Pane> {
         for dock in self.all_docks() {
-            if dock.focus_handle(cx).contains_focused(window, cx)
-                && let Some(pane) = dock
-                    .read(cx)
-                    .active_panel()
-                    .and_then(|panel| panel.pane(cx))
+            // A zoomed panel renders outside its dock.
+            if let Some(panel) = dock.read(cx).active_panel()
+                && panel.panel_focus_handle(cx).contains_focused(window, cx)
+                && let Some(pane) = panel.pane(cx)
             {
                 return pane;
             }
@@ -7762,6 +7830,10 @@ impl Workspace {
     }
 
     fn serialize_workspace_internal(&self, window: &mut Window, cx: &mut App) -> Task<()> {
+        // The empty window may be closed before the queued restore has populated its panes.
+        if self.pending_workspace_restore.get() {
+            return Task::ready(());
+        }
         let Some(database_id) = self.database_id() else {
             return Task::ready(());
         };
@@ -8075,7 +8147,7 @@ impl Workspace {
     }
 
     pub fn key_context(&self, cx: &App) -> KeyContext {
-        let mut context = KeyContext::new_with_defaults();
+        let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
         context.add("Workspace");
         context.set("keyboard_layout", cx.keyboard_layout().name().to_string());
         if self.left_dock.read(cx).is_open() {
@@ -8504,7 +8576,6 @@ impl Workspace {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        use node_runtime::NodeRuntime;
         use session::Session;
 
         let client = project.read(cx).client();
@@ -8514,12 +8585,15 @@ impl Workspace {
         window.activate_window();
         let app_state = Arc::new(AppState {
             languages: project.read(cx).languages().clone(),
+            managed_resources: AppState::create_managed_resources(
+                project.read(cx).fs().clone(),
+                cx,
+            ),
             workspace_store,
             client,
             user_store,
             fs: project.read(cx).fs().clone(),
             build_window_options: |_, _| Default::default(),
-            node_runtime: NodeRuntime::unavailable(),
             session,
         });
         let workspace = Self::new(Default::default(), project, app_state, window, cx);
@@ -9371,26 +9445,118 @@ fn window_bounds_env_override() -> Option<Bounds<Pixels>> {
         })
 }
 
-fn open_items(
+struct StopRestoringOnDrop {
+    restoring_workspace: Rc<Cell<bool>>,
+}
+
+impl Drop for StopRestoringOnDrop {
+    fn drop(&mut self) {
+        self.restoring_workspace.set(false);
+    }
+}
+
+type OpenedItems = Vec<Option<Result<Box<dyn ItemHandle>>>>;
+
+struct PendingWorkspaceItems {
     serialized_workspace: Option<SerializedWorkspace>,
-    mut project_paths_to_open: Vec<(PathBuf, Option<ProjectPath>)>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> impl 'static + Future<Output = Result<Vec<Option<Result<Box<dyn ItemHandle>>>>>> + use<> {
-    let restored_items = serialized_workspace.map(|serialized_workspace| {
-        Workspace::load_workspace(
+    project_paths: Vec<(PathBuf, Option<ProjectPath>)>,
+    restoring: Option<StopRestoringOnDrop>,
+}
+
+async fn open_workspace_window(
+    options: WindowOptions,
+    build_workspace: impl FnOnce(&mut Window, &mut Context<Workspace>) -> Workspace + 'static,
+    serialized_workspace: Option<SerializedWorkspace>,
+    project_paths: Vec<(PathBuf, Option<ProjectPath>)>,
+    cx: &mut AsyncApp,
+) -> Result<(
+    WindowHandle<MultiWorkspace>,
+    Entity<Workspace>,
+    PendingWorkspaceItems,
+)> {
+    let initialized = Rc::new(Cell::new(None));
+    let window = cx
+        .open_window(options, {
+            let initialized = initialized.clone();
+            move |window, cx| {
+                let workspace = cx.new(|cx| build_workspace(window, cx));
+                // The window can be saved or closed as soon as GPUI publishes it, before
+                // this task resumes. Install the restore state while building the window.
+                let opening_items = workspace.update(cx, |workspace, _| {
+                    PendingWorkspaceItems::new(workspace, serialized_workspace, project_paths)
+                });
+                initialized.set(Some((workspace.clone(), opening_items)));
+                cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
+            }
+        })
+        .await?;
+    let (workspace, opening_items) = initialized
+        .take()
+        .context("workspace window was opened without initializing its workspace")?;
+    Ok((window, workspace, opening_items))
+}
+
+impl PendingWorkspaceItems {
+    fn new(
+        workspace: &mut Workspace,
+        serialized_workspace: Option<SerializedWorkspace>,
+        project_paths: Vec<(PathBuf, Option<ProjectPath>)>,
+    ) -> Self {
+        let restoring = serialized_workspace.as_ref().map(|_| {
+            workspace.pending_workspace_restore.set(true);
+            StopRestoringOnDrop {
+                restoring_workspace: workspace.pending_workspace_restore.clone(),
+            }
+        });
+        Self {
             serialized_workspace,
-            project_paths_to_open
-                .iter()
-                .map(|(_, project_path)| project_path)
-                .cloned()
-                .collect(),
+            project_paths,
+            restoring,
+        }
+    }
+
+    fn open(self, window: &mut Window, cx: &mut Context<Workspace>) -> Task<Result<OpenedItems>> {
+        let restored_items = self.serialized_workspace.map(|serialized_workspace| {
+            Workspace::load_workspace(
+                serialized_workspace,
+                self.project_paths
+                    .iter()
+                    .map(|(_, project_path)| project_path)
+                    .cloned()
+                    .collect(),
+                window,
+                cx,
+            )
+        });
+        finish_opening_items(
+            restored_items,
+            self.project_paths,
+            self.restoring,
             window,
             cx,
         )
-    });
+    }
+}
 
+fn open_items(
+    workspace: &mut Workspace,
+    serialized_workspace: Option<SerializedWorkspace>,
+    project_paths: Vec<(PathBuf, Option<ProjectPath>)>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Task<Result<OpenedItems>> {
+    PendingWorkspaceItems::new(workspace, serialized_workspace, project_paths).open(window, cx)
+}
+
+fn finish_opening_items(
+    restored_items: Option<Task<Result<Vec<Option<Box<dyn ItemHandle>>>>>>,
+    mut project_paths_to_open: Vec<(PathBuf, Option<ProjectPath>)>,
+    restoring: Option<StopRestoringOnDrop>,
+    window: &Window,
+    cx: &Context<Workspace>,
+) -> Task<Result<OpenedItems>> {
     cx.spawn_in(window, async move |workspace, cx| {
+        let _restoring = restoring;
         let mut opened_items = Vec::with_capacity(project_paths_to_open.len());
 
         if let Some(restored_items) = restored_items {
@@ -9574,19 +9740,42 @@ fn notify_if_database_failed(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
         .update(cx, |multi_workspace, _, cx| {
             let workspace = multi_workspace.workspace().clone();
             workspace.update(cx, |workspace, cx| {
-                if (*db::ALL_FILE_DB_FAILED).load(std::sync::atomic::Ordering::Acquire) {
-                    struct DatabaseFailedNotification;
-
+                if let Some(failure) = db::file_db_failure() {
                     workspace.show_notification(
-                        NotificationId::unique::<DatabaseFailedNotification>(),
+                        NotificationId::unique::<db::FileDbFailure>(),
                         cx,
-                        |cx| {
+                        move |cx| {
                             cx.new(|cx| {
-                                MessageNotification::new("Failed to load the database file.", cx)
-                                    .primary_message("File an Issue")
-                                    .primary_icon(IconName::Plus)
-                                    .primary_on_click(|window, cx| {
-                                        window.dispatch_action(Box::new(FileBugReport), cx)
+                                let (message, action_label, action): (_, _, Box<dyn Action>) = match failure {
+                                    db::FileDbFailure::NewerVersion => (
+                                        "A newer version of QMR Zed changed the database.",
+                                        "Check for Updates",
+                                        Box::new(Check),
+                                    ),
+                                    db::FileDbFailure::Other => (
+                                        "Failed to load the database file.",
+                                        "File an Issue",
+                                        Box::new(FileBugReport),
+                                    ),
+                                };
+                                let message = i18n::static_text(message, cx);
+                                MessageNotification::new(message, cx)
+                                    .content_icon(IconName::Warning, Color::Error)
+                                    .button_style(ButtonStyle::Outlined)
+                                    .copy_text(message)
+                                    .show_suppress_button(false)
+                                    .primary_message(i18n::static_text(action_label, cx))
+                                    .primary_on_click(move |window, cx| {
+                                        window.dispatch_action(action.boxed_clone(), cx)
+                                    })
+                                    .when(failure == db::FileDbFailure::NewerVersion, |notification| {
+                                        notification.secondary_content(i18n::static_text(
+                                            "Update QMR Zed to restore your workspace. Until then, nothing is saved.",
+                                            cx,
+                                        ))
+                                    })
+                                    .when(failure == db::FileDbFailure::Other, |notification| {
+                                        notification.primary_icon(IconName::Plus)
                                     })
                             })
                         },
@@ -11192,7 +11381,7 @@ pub fn open_workspace_by_id(
 ) -> Task<anyhow::Result<WindowHandle<MultiWorkspace>>> {
     let project_handle = Project::local(
         app_state.client.clone(),
-        app_state.node_runtime.clone(),
+        app_state.managed_resources.clone(),
         app_state.user_store.clone(),
         app_state.languages.clone(),
         app_state.fs.clone(),
@@ -11213,8 +11402,8 @@ pub fn open_workspace_by_id(
 
         let centered_layout = serialized_workspace.centered_layout;
 
-        let (window, workspace) = if let Some(window) = requesting_window {
-            let workspace = window.update(cx, |multi_workspace, window, cx| {
+        let (window, workspace, opening_items) = if let Some(window) = requesting_window {
+            let (workspace, opening_items) = window.update(cx, |multi_workspace, window, cx| {
                 let workspace = cx.new(|cx| {
                     let mut workspace = Workspace::new(
                         Some(workspace_id),
@@ -11226,10 +11415,13 @@ pub fn open_workspace_by_id(
                     workspace.centered_layout = centered_layout;
                     workspace
                 });
+                let opening_items = workspace.update(cx, |workspace, _| {
+                    PendingWorkspaceItems::new(workspace, Some(serialized_workspace), Vec::new())
+                });
                 multi_workspace.add(workspace.clone(), &*window, cx);
-                workspace
+                (workspace, opening_items)
             })?;
-            (window, workspace)
+            (window, workspace, opening_items)
         } else {
             let window_bounds_override = window_bounds_env_override();
 
@@ -11251,40 +11443,25 @@ pub fn open_workspace_by_id(
                 options
             });
 
-            let window = cx.open_window(options, {
-                let app_state = app_state.clone();
-                let project_handle = project_handle.clone();
+            open_workspace_window(
+                options,
                 move |window, cx| {
-                    let workspace = cx.new(|cx| {
-                        let mut workspace = Workspace::new(
-                            Some(workspace_id),
-                            project_handle,
-                            app_state,
-                            window,
-                            cx,
-                        );
-                        workspace.centered_layout = centered_layout;
-                        workspace
-                    });
-                    cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
-                }
-            })?;
-
-            let workspace = window.update(cx, |multi_workspace: &mut MultiWorkspace, _, _cx| {
-                multi_workspace.workspace().clone()
-            })?;
-
-            (window, workspace)
+                    let mut workspace =
+                        Workspace::new(Some(workspace_id), project_handle, app_state, window, cx);
+                    workspace.centered_layout = centered_layout;
+                    workspace
+                },
+                Some(serialized_workspace),
+                Vec::new(),
+                cx,
+            )
+            .await?
         };
 
         notify_if_database_failed(window, cx);
-
-        // Restore items from the serialized workspace
         window
             .update(cx, |_, window, cx| {
-                workspace.update(cx, |_workspace, cx| {
-                    open_items(Some(serialized_workspace), vec![], window, cx)
-                })
+                workspace.update(cx, |_, cx| opening_items.open(window, cx))
             })?
             .await?;
 
@@ -11615,7 +11792,7 @@ pub fn open_remote_project_with_new_connection(
             project::Project::remote(
                 session,
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -11760,8 +11937,14 @@ async fn open_remote_project_inner(
     let items = window
         .update(cx, |_, window, cx| {
             window.activate_window();
-            workspace.update(cx, |_workspace, cx| {
-                open_items(serialized_workspace, project_paths_to_open, window, cx)
+            workspace.update(cx, |workspace, cx| {
+                open_items(
+                    workspace,
+                    serialized_workspace,
+                    project_paths_to_open,
+                    window,
+                    cx,
+                )
             })
         })?
         .await?;
@@ -11838,40 +12021,47 @@ pub fn join_in_room_project(
                 })
         });
 
-        let multi_workspace_window = if let Some((existing_window, target_workspace)) =
-            existing_window_and_workspace
-        {
-            existing_window
-                .update(cx, |multi_workspace, window, cx| {
-                    multi_workspace.activate(target_workspace, None, window, cx);
-                })
-                .ok();
-            existing_window
-        } else {
-            let active_call = cx.update(|cx| GlobalAnyActiveCall::global(cx).clone());
-            let project = cx
-                .update(|cx| {
-                    active_call.0.join_project(
-                        project_id,
-                        app_state.languages.clone(),
-                        app_state.fs.clone(),
-                        cx,
-                    )
-                })
-                .await?;
+        let multi_workspace_window =
+            if let Some((existing_window, target_workspace)) = existing_window_and_workspace {
+                existing_window
+                    .update(cx, |multi_workspace, window, cx| {
+                        multi_workspace.activate(target_workspace, None, window, cx);
+                    })
+                    .ok();
+                existing_window
+            } else {
+                let active_call = cx.update(|cx| GlobalAnyActiveCall::global(cx).clone());
+                let project = cx
+                    .update(|cx| {
+                        active_call.0.join_project(
+                            project_id,
+                            app_state.languages.clone(),
+                            app_state.fs.clone(),
+                            cx,
+                        )
+                    })
+                    .await?;
 
-            let window_bounds_override = window_bounds_env_override();
-            cx.update(|cx| {
-                let mut options = (app_state.build_window_options)(None, cx);
-                options.window_bounds = window_bounds_override.map(WindowBounds::Windowed);
-                cx.open_window(options, |window, cx| {
-                    let workspace = cx.new(|cx| {
-                        Workspace::new(Default::default(), project, app_state.clone(), window, cx)
-                    });
-                    cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
+                let window_bounds_override = window_bounds_env_override();
+                let app_state_for_window = app_state.clone();
+                cx.update(|cx| {
+                    let mut options = (app_state.build_window_options)(None, cx);
+                    options.window_bounds = window_bounds_override.map(WindowBounds::Windowed);
+                    cx.open_window(options, move |window, cx| {
+                        let workspace = cx.new(|cx| {
+                            Workspace::new(
+                                Default::default(),
+                                project,
+                                app_state_for_window,
+                                window,
+                                cx,
+                            )
+                        });
+                        cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
+                    })
                 })
-            })?
-        };
+                .await?
+            };
 
         multi_workspace_window.update(cx, |multi_workspace, window, cx| {
             cx.activate(true);
@@ -12124,9 +12314,6 @@ pub fn client_side_decorations(
         Decorations::Server => window.set_client_inset(px(0.0)),
     }
 
-    struct GlobalResizeEdge(ResizeEdge);
-    impl Global for GlobalResizeEdge {}
-
     div()
         .id("window-backdrop")
         .bg(transparent_black())
@@ -12147,24 +12334,7 @@ pub fn client_side_decorations(
                     div.pr(theme::CLIENT_SIDE_DECORATION_SHADOW)
                 })
                 .when(is_resizable, |div| {
-                    div.on_mouse_move(move |e, window, cx| {
-                        let size = window.window_bounds().get_bounds().size;
-                        let pos = e.position;
-
-                        let new_edge =
-                            resize_edge(pos, theme::CLIENT_SIDE_DECORATION_SHADOW, size, tiling);
-
-                        let edge = cx.try_global::<GlobalResizeEdge>();
-                        if new_edge != edge.map(|edge| edge.0) {
-                            window
-                                .window_handle()
-                                .update(cx, |workspace, _, cx| {
-                                    cx.notify(workspace.entity_id());
-                                })
-                                .ok();
-                        }
-                    })
-                    .on_mouse_down(MouseButton::Left, move |e, window, _| {
+                    div.on_mouse_down(MouseButton::Left, move |e, window, _| {
                         let size = window.window_bounds().get_bounds().size;
                         let pos = e.position;
 
@@ -12228,40 +12398,24 @@ pub fn client_side_decorations(
         .map(|div| match decorations {
             Decorations::Server => div,
             Decorations::Client { tiling, .. } if is_resizable => div.child(
+                // Cursor requests are resolved against hitboxes on every mouse move, so each
+                // resize region needs its own hitbox. Choosing one from the pointer position at
+                // paint time leaves the cursor stale until the next frame, because moving the
+                // pointer within the window does not necessarily invalidate it.
                 canvas(
-                    |_bounds, window, _| {
-                        window.insert_hitbox(
-                            Bounds::new(
-                                point(px(0.0), px(0.0)),
-                                window.window_bounds().get_bounds().size,
-                            ),
-                            HitboxBehavior::Normal,
-                        )
-                    },
-                    move |_bounds, hitbox, window, cx| {
-                        let mouse = window.mouse_position();
+                    move |_bounds, window, _| {
                         let size = window.window_bounds().get_bounds().size;
-                        let Some(edge) =
-                            resize_edge(mouse, theme::CLIENT_SIDE_DECORATION_SHADOW, size, tiling)
-                        else {
-                            return;
-                        };
-                        cx.set_global(GlobalResizeEdge(edge));
-                        window.set_cursor_style(
-                            match edge {
-                                ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
-                                ResizeEdge::Left | ResizeEdge::Right => {
-                                    CursorStyle::ResizeLeftRight
-                                }
-                                ResizeEdge::TopLeft | ResizeEdge::BottomRight => {
-                                    CursorStyle::ResizeUpLeftDownRight
-                                }
-                                ResizeEdge::TopRight | ResizeEdge::BottomLeft => {
-                                    CursorStyle::ResizeUpRightDownLeft
-                                }
-                            },
-                            &hitbox,
-                        );
+                        resize_edge_regions(size, theme::CLIENT_SIDE_DECORATION_SHADOW, tiling)
+                            .map(|(bounds, edge)| {
+                                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                                (hitbox, resize_edge_cursor(edge))
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                    |_bounds, resize_hitboxes, window, _| {
+                        for (hitbox, cursor) in resize_hitboxes {
+                            window.set_cursor_style(cursor, &hitbox);
+                        }
                     },
                 )
                 .size_full()
@@ -12277,54 +12431,74 @@ fn resize_edge(
     window_size: Size<Pixels>,
     tiling: Tiling,
 ) -> Option<ResizeEdge> {
-    let bounds = Bounds::new(Point::default(), window_size).inset(shadow_size * 1.5);
-    if bounds.contains(&pos) {
-        return None;
-    }
+    resize_edge_regions(window_size, shadow_size, tiling)
+        .rfind(|(bounds, _)| bounds.contains(&pos))
+        .map(|(_, edge)| edge)
+}
 
+fn resize_edge_cursor(edge: ResizeEdge) -> CursorStyle {
+    match edge {
+        ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+        ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+        ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+/// Regions are in hitbox registration order: the last match wins for both hover and drag.
+fn resize_edge_regions(
+    window_size: Size<Pixels>,
+    shadow_size: Pixels,
+    tiling: Tiling,
+) -> impl DoubleEndedIterator<Item = (Bounds<Pixels>, ResizeEdge)> {
+    [
+        (ResizeEdge::Top, !tiling.top),
+        (ResizeEdge::Bottom, !tiling.bottom),
+        (ResizeEdge::Left, !tiling.left),
+        (ResizeEdge::Right, !tiling.right),
+        (ResizeEdge::TopLeft, !tiling.top),
+        (ResizeEdge::TopRight, !tiling.top),
+        (ResizeEdge::BottomLeft, !tiling.bottom),
+        (ResizeEdge::BottomRight, !tiling.bottom),
+    ]
+    .into_iter()
+    .filter(|(_, enabled)| *enabled)
+    .map(move |(edge, _)| (resize_edge_bounds(edge, window_size, shadow_size), edge))
+}
+
+fn resize_edge_bounds(
+    edge: ResizeEdge,
+    window_size: Size<Pixels>,
+    shadow_size: Pixels,
+) -> Bounds<Pixels> {
     let corner_size = size(shadow_size * 1.5, shadow_size * 1.5);
-    let top_left_bounds = Bounds::new(Point::new(px(0.), px(0.)), corner_size);
-    if !tiling.top && top_left_bounds.contains(&pos) {
-        return Some(ResizeEdge::TopLeft);
-    }
-
-    let top_right_bounds = Bounds::new(
-        Point::new(window_size.width - corner_size.width, px(0.)),
-        corner_size,
-    );
-    if !tiling.top && top_right_bounds.contains(&pos) {
-        return Some(ResizeEdge::TopRight);
-    }
-
-    let bottom_left_bounds = Bounds::new(
-        Point::new(px(0.), window_size.height - corner_size.height),
-        corner_size,
-    );
-    if !tiling.bottom && bottom_left_bounds.contains(&pos) {
-        return Some(ResizeEdge::BottomLeft);
-    }
-
-    let bottom_right_bounds = Bounds::new(
-        Point::new(
-            window_size.width - corner_size.width,
-            window_size.height - corner_size.height,
+    match edge {
+        ResizeEdge::Top => Bounds::new(Point::default(), size(window_size.width, shadow_size)),
+        ResizeEdge::Bottom => Bounds::new(
+            point(px(0.), window_size.height - shadow_size),
+            size(window_size.width, shadow_size),
         ),
-        corner_size,
-    );
-    if !tiling.bottom && bottom_right_bounds.contains(&pos) {
-        return Some(ResizeEdge::BottomRight);
-    }
-
-    if !tiling.top && pos.y < shadow_size {
-        Some(ResizeEdge::Top)
-    } else if !tiling.bottom && pos.y > window_size.height - shadow_size {
-        Some(ResizeEdge::Bottom)
-    } else if !tiling.left && pos.x < shadow_size {
-        Some(ResizeEdge::Left)
-    } else if !tiling.right && pos.x > window_size.width - shadow_size {
-        Some(ResizeEdge::Right)
-    } else {
-        None
+        ResizeEdge::Left => Bounds::new(Point::default(), size(shadow_size, window_size.height)),
+        ResizeEdge::Right => Bounds::new(
+            point(window_size.width - shadow_size, px(0.)),
+            size(shadow_size, window_size.height),
+        ),
+        ResizeEdge::TopLeft => Bounds::new(Point::default(), corner_size),
+        ResizeEdge::TopRight => Bounds::new(
+            point(window_size.width - corner_size.width, px(0.)),
+            corner_size,
+        ),
+        ResizeEdge::BottomLeft => Bounds::new(
+            point(px(0.), window_size.height - corner_size.height),
+            corner_size,
+        ),
+        ResizeEdge::BottomRight => Bounds::new(
+            point(
+                window_size.width - corner_size.width,
+                window_size.height - corner_size.height,
+            ),
+            corner_size,
+        ),
     }
 }
 
@@ -12643,14 +12817,669 @@ mod tests {
     };
     use fs::{FakeFs, RemoveOptions};
     use gpui::{
-        DismissEvent, Empty, EventEmitter, FocusHandle, Focusable, Render, TestAppContext,
-        UpdateGlobal, VisualTestContext, px,
+        DismissEvent, Empty, EventEmitter, FocusHandle, Focusable, Modifiers, Render,
+        TestAppContext, UpdateGlobal, VisualTestContext, px,
     };
     use project::{Project, ProjectEntryId, WorktreeId};
     use serde_json::json;
     use settings::{SettingsStore, SplicingVec};
     use util::path;
     use util::rel_path::rel_path;
+
+    #[gpui::test]
+    async fn managed_resource_approvals_respect_user_settings(cx: &mut TestAppContext) {
+        use managed_resources::{
+            ExecutionBillRoot, ManagedResource, ManagedResourceCommand, NpmResourceId,
+            ResourceAccessError, ResourceAcquisition, ResourceExecutionBill, ResourceId,
+        };
+        use settings::RootUserSettings as _;
+
+        struct TestResource;
+        impl ManagedResource for TestResource {
+            type Key = ();
+            type Context = ();
+            type CommandKind = managed_resources::NpmCommandKind;
+            fn context(_: &mut App) -> Task<Result<Rc<()>>> {
+                Task::ready(Ok(Rc::new(())))
+            }
+            fn id(_: &()) -> ResourceId {
+                ResourceId::Npm {
+                    payload: NpmResourceId {
+                        name: "approval-test".into(),
+                    },
+                }
+            }
+            async fn obtain(
+                _: &(),
+                _: &(),
+                _: managed_resources::AuthorizeResourceCommand,
+            ) -> Result<ResourceAcquisition<Self>> {
+                Ok(ResourceAcquisition::RequiresAction(Box::new(|| {
+                    async { Ok(Self) }.boxed_local()
+                })))
+            }
+        }
+        impl ManagedResourceCommand<Self> for TestResource {
+            type Output = bool;
+            fn command_kind(&self) -> managed_resources::NpmCommandKind {
+                managed_resources::NpmCommandKind::Run
+            }
+            fn permission_command(&self) -> managed_resources::ResourceCommand {
+                managed_resources::ResourceCommand::RunNpmSubcommand(
+                    managed_resources::RunNpmSubcommand {
+                        directory: None,
+                        subcommand: "test".into(),
+                        args: vec![],
+                    },
+                )
+            }
+            async fn run(self, _: &Self, _: &gpui::BackgroundExecutor) -> bool {
+                true
+            }
+        }
+
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs.clone(), [], cx).await;
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
+            MultiWorkspace::new(workspace, window, cx)
+        });
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        for (settings, answers, expected) in [
+            (r#"{}"#, vec![], Ok(true)),
+            (
+                r#"{"experimental":{"permissions":{"management":"ask"}}}"#,
+                vec!["Deny"],
+                Err(false),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"management":"ask"}}}"#,
+                vec!["Deny Always"],
+                Err(false),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"default":"prompt"}}}"#,
+                vec!["Deny Always"],
+                Err(true),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"management":"ask"}}}"#,
+                vec!["Dismiss"],
+                Err(false),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"management":"ask","default":"prompt"}}}"#,
+                vec!["Allow Always", "Allow Always"],
+                Ok(true),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"management":"ask","default":"prompt"}}}"#,
+                vec!["Allow", "Dismiss"],
+                Err(true),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"management":"ask","default":"prompt"}}}"#,
+                vec!["Allow", "Allow"],
+                Ok(true),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"default":"allowed","resources":[{"resource":"npm","management":"ask"}]}}}"#,
+                vec!["Allow"],
+                Ok(true),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"resources":[{"resource":"npm","commands":[{"command":"run","permission":"prompt"}]}]}}}"#,
+                vec!["Dismiss"],
+                Err(true),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"resources":[{"resource":"npm","commands":[{"command":"run","permission":"allowed"}]}]}}}"#,
+                vec![],
+                Ok(true),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"default":"denied"}}}"#,
+                vec![],
+                Err(true),
+            ),
+            (
+                r#"{"experimental":{"permissions":{"management":"never"}}}"#,
+                vec![],
+                Err(false),
+            ),
+        ] {
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                store
+                    .set_user_settings(settings, cx)
+                    .expect("valid settings");
+            });
+            cx.run_until_parked();
+            let store = cx.update(|_, cx| AppState::create_managed_resources(fs.clone(), cx));
+            let mut task = store.update(cx, |store, cx| {
+                store.execute_command::<TestResource, _>(
+                    (),
+                    Rc::new(()),
+                    ResourceExecutionBill {
+                        root: ExecutionBillRoot::Extension {
+                            id: "test-extension".into(),
+                        },
+                        reasoning: vec!["Test approval".into()],
+                        source: None,
+                    },
+                    TestResource,
+                    cx,
+                )
+            });
+            let deny_persist = answers.contains(&"Deny Always");
+            let persist = answers.contains(&"Allow Always") || deny_persist;
+            let initial_permissions = store.read_with(cx, |store, _| store.permissions());
+            for answer in answers {
+                cx.run_until_parked();
+                assert!(
+                    (&mut task).now_or_never().is_none(),
+                    "must await the answer"
+                );
+                assert!(!cx.has_pending_prompt());
+                let notification = workspace.read_with(cx, |workspace, _| {
+                    assert_eq!(workspace.notification_views().len(), 1);
+                    workspace.notification_views()[0]
+                        .clone()
+                        .downcast::<crate::notifications::ResourceApprovalNotification>()
+                        .expect("approval notification")
+                });
+                if answer == "Dismiss" {
+                    notification.update(cx, |notification, cx| notification.dismiss(cx));
+                } else {
+                    assert!(cx.debug_bounds("Permission details").is_none());
+                    let toggle = cx
+                        .debug_bounds("Permission details toggle")
+                        .expect("details toggle");
+                    cx.simulate_click(toggle.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    assert!(cx.debug_bounds("Permission details").is_some());
+                    assert!((&mut task).now_or_never().is_none());
+                    let toggle = cx
+                        .debug_bounds("Permission details toggle")
+                        .expect("details toggle");
+                    cx.simulate_click(toggle.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    assert!(cx.debug_bounds("Permission details").is_none());
+                    let bounds = cx.debug_bounds(answer).expect("visible approval button");
+                    let position = if answer.ends_with("Always") {
+                        bounds.center()
+                    } else {
+                        gpui::point(bounds.left() + px(12.), bounds.center().y)
+                    };
+                    cx.simulate_click(position, Modifiers::none());
+                }
+            }
+            match expected {
+                Ok(_) => assert!(task.await.expect("allowed")),
+                Err(true) => assert!(matches!(
+                    task.await,
+                    Err(ResourceAccessError::CommandDenied(_))
+                )),
+                Err(false) => assert!(matches!(task.await, Err(ResourceAccessError::Denied))),
+            }
+            assert!(!cx.has_pending_prompt());
+            if persist {
+                cx.run_until_parked();
+                let persisted = fs
+                    .load(paths::settings_file())
+                    .await
+                    .expect("saved settings");
+                let persisted = settings::SettingsContent::parse_json_with_comments(&persisted)
+                    .expect("settings JSONC");
+                let permissions = serde_json::to_value(persisted.experimental.permissions)
+                    .expect("permission settings");
+                let rules = &permissions["resources"];
+                assert_eq!(
+                    rules[0]["resource"],
+                    json!({"kind":"npm","payload":{"name":"approval-test"}})
+                );
+                if deny_persist && expected == Err(false) {
+                    assert_eq!(rules[0]["management"], "never");
+                } else {
+                    let permission = if deny_persist { "denied" } else { "allowed" };
+                    assert_eq!(
+                        rules[0]["commands"],
+                        json!([{"command":"run","permission":permission}])
+                    );
+                    if !deny_persist {
+                        assert_eq!(rules[0]["management"], "automatic");
+                    }
+                }
+                let repeated = store.update(cx, |store, cx| {
+                    store.execute_command::<TestResource, _>(
+                        (),
+                        Rc::new(()),
+                        ResourceExecutionBill {
+                            root: ExecutionBillRoot::Extension {
+                                id: "another-extension".into(),
+                            },
+                            reasoning: vec![],
+                            source: None,
+                        },
+                        TestResource,
+                        cx,
+                    )
+                });
+                cx.run_until_parked();
+                let repeated = repeated.now_or_never().expect("must not prompt again");
+                match expected {
+                    Ok(_) => assert!(repeated.expect("remembered approval")),
+                    Err(true) => {
+                        assert!(matches!(
+                            repeated,
+                            Err(ResourceAccessError::CommandDenied(_))
+                        ))
+                    }
+                    Err(false) => assert!(matches!(repeated, Err(ResourceAccessError::Denied))),
+                }
+                assert!(
+                    workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty())
+                );
+            } else {
+                assert_eq!(
+                    store.read_with(cx, |store, _| store.permissions()),
+                    initial_permissions
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn managed_resource_approvals_share_a_queue(cx: &mut TestAppContext) {
+        use managed_resources::{
+            ExecutionBillRoot, NpmResourceId, ResourceExecutionBill, ResourceId,
+            ResourcePermissionRequest,
+        };
+
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs.clone(), [], cx).await;
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
+            MultiWorkspace::new(workspace, window, cx)
+        });
+        let workspace = multi_workspace.read_with(cx, |workspace, _| workspace.workspace().clone());
+        let store = cx.update(|_, cx| AppState::create_managed_resources(fs, cx));
+        let request = |name: &str, cx: &mut gpui::VisualTestContext| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.request_resource_approval(
+                    ResourcePermissionRequest::ExecuteCommand {
+                        resource: ResourceId::Npm {
+                            payload: NpmResourceId {
+                                name: "node".into(),
+                            },
+                        },
+                        command: managed_resources::ResourceCommand::RunNpmSubcommand(
+                            managed_resources::RunNpmSubcommand {
+                                directory: None,
+                                subcommand: name.into(),
+                                args: vec![],
+                            },
+                        ),
+                        bill: ResourceExecutionBill {
+                            root: ExecutionBillRoot::Extension { id: name.into() },
+                            reasoning: vec![format!("Set up {name}").into()],
+                            source: None,
+                        },
+                    },
+                    (name == "tailwind").then(|| {
+                        "developer@very-long-build-host.production.example.com:2222".into()
+                    }),
+                    Some(store.downgrade()),
+                    cx,
+                )
+            })
+        };
+        let click = |label, cx: &mut gpui::VisualTestContext| {
+            let bounds = cx.debug_bounds(label).expect("visible button");
+            cx.simulate_click(
+                gpui::point(bounds.left() + px(12.), bounds.center().y),
+                Modifiers::none(),
+            );
+            cx.run_until_parked();
+        };
+
+        let mut first = request("eslint", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Resource approval host").is_none());
+        let notification_ids = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
+        assert_eq!(notification_ids.len(), 1);
+        click("Permission details toggle", cx);
+        let cancelled = request("cancelled", cx);
+        let mut second = request("tailwind", cx);
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(cx, |workspace, _| workspace.notification_ids()),
+            notification_ids
+        );
+        assert!(cx.debug_bounds("Resource approvals: 3").is_some());
+        assert!(
+            cx.debug_bounds("Permission details").is_some(),
+            "new requests must not reset the current card"
+        );
+        click("ICON-ChevronLeft", cx);
+        assert!(cx.debug_bounds("Approval 1 of 3").is_some());
+        click("ICON-ChevronRight", cx);
+        assert!(cx.debug_bounds("Approval 2 of 3").is_some());
+        assert!(cx.debug_bounds("Permission details").is_none());
+        click("ICON-ChevronRight", cx);
+        assert!(cx.debug_bounds("Approval 3 of 3").is_some());
+        let host = cx
+            .debug_bounds("Resource approval host")
+            .expect("SSH address");
+        let previous = cx
+            .debug_bounds("ICON-ChevronLeft")
+            .expect("previous request");
+        let close = cx.debug_bounds("ICON-Close").expect("close control");
+        assert!(
+            host.right() <= previous.left(),
+            "address must leave room for queue controls"
+        );
+        assert!(
+            host.top() < close.bottom() && host.bottom() > close.top(),
+            "address must share the header row"
+        );
+        click("ICON-ChevronRight", cx);
+        assert!(cx.debug_bounds("Approval 3 of 3").is_some());
+        click("ICON-ChevronLeft", cx);
+        assert!(cx.debug_bounds("Approval 2 of 3").is_some());
+        assert!(cx.debug_bounds("Resource approval host").is_none());
+        click("ICON-ChevronRight", cx);
+        click("Permission details toggle", cx);
+        assert!((&mut first).now_or_never().is_none());
+        assert!(
+            (&mut second).now_or_never().is_none(),
+            "navigation must not answer a request"
+        );
+        drop(cancelled);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Approval 2 of 2").is_some());
+        assert!(
+            cx.debug_bounds("Permission details").is_some(),
+            "removing an earlier request must preserve the selection"
+        );
+        let arriving = request("arriving", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Approval 2 of 3").is_some());
+        drop(arriving);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Approval 2 of 2").is_some());
+        click("Allow", cx);
+        assert_eq!(second.await, ResourcePermission::Allowed);
+        assert!(
+            (&mut first).now_or_never().is_none(),
+            "allow only the displayed request"
+        );
+        assert!(cx.debug_bounds("Resource approvals: 1").is_some());
+        assert!(cx.debug_bounds("ICON-ChevronRight").is_none());
+        assert!(cx.debug_bounds("Resource approval host").is_none());
+        assert!(cx.debug_bounds("Permission details").is_none());
+        click("Deny", cx);
+        assert_eq!(first.await, ResourcePermission::Denied);
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty()));
+
+        let cancelled_front = request("cancelled-front", cx);
+        let third = request("json", cx);
+        cx.run_until_parked();
+        drop(cancelled_front);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Resource approvals: 1").is_some());
+        let fourth = request("emmet", cx);
+        cx.run_until_parked();
+        click("ICON-Close", cx);
+        assert_eq!(third.await, ResourcePermission::Denied);
+        assert_eq!(fourth.await, ResourcePermission::Denied);
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty()));
+
+        let remaining = request("remaining", cx);
+        let cancelled_last = request("cancelled-last", cx);
+        cx.run_until_parked();
+        click("ICON-ChevronRight", cx);
+        drop(cancelled_last);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Resource approvals: 1").is_some());
+        click("Deny", cx);
+        assert_eq!(remaining.await, ResourcePermission::Denied);
+
+        drop(request("cancelled-before-poll", cx));
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty()));
+    }
+
+    #[gpui::test]
+    async fn managed_resource_edits_preserve_settings_layers(cx: &mut TestAppContext) {
+        use fs::Fs as _;
+        use managed_resources::{
+            ExecutionBillRoot, NodeBinaryPath, NpmResourceId, ResourceCommand,
+            ResourceExecutionBill, ResourceId, ResourcePermissionRequest,
+        };
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.create_dir(paths::settings_file().parent().expect("settings directory"))
+            .await
+            .expect("create settings directory");
+        let initial = json!({
+            "proxy": "http://localhost:1234",
+            "experimental": {"permissions": {
+                "management": "automatic",
+                "resources": [{"resource": "npm","unrelated_field": 42,"commands": [{"command":"install","permission":"denied"}]}]
+            }},
+            "profiles": {"review":{"settings":{"experimental":{"permissions":{"management":"ask"}}}}}
+        });
+        let contents = initial.to_string();
+        fs.insert_file(paths::settings_file(), contents.as_bytes().to_vec())
+            .await;
+        cx.update(|cx| {
+            cx.set_global(settings::ActiveSettingsProfileName("review".into()));
+            let mut settings = SettingsStore::test(cx);
+            settings
+                .set_user_settings(&contents, cx)
+                .expect("valid user settings");
+            cx.set_global(settings);
+        });
+        let store = cx.update(|cx| AppState::create_managed_resources(fs.clone(), cx));
+        let id = ResourceId::Npm {
+            payload: NpmResourceId {
+                name: "test-runtime".into(),
+            },
+        };
+        assert_eq!(
+            store.read_with(cx, |store, _| store.permission(&id)),
+            Some(ResourcePermission::Prompt),
+            "the active profile should supply the management policy"
+        );
+        let other_id = ResourceId::Npm {
+            payload: NpmResourceId {
+                name: "second-runtime".into(),
+            },
+        };
+        store.update(cx, |store, cx| {
+            store.remember_permission(
+                &ResourcePermissionRequest::ExecuteCommand {
+                    resource: id.clone(),
+                    bill: ResourceExecutionBill {
+                        root: ExecutionBillRoot::Extension { id: "test".into() },
+                        reasoning: vec![],
+                        source: None,
+                    },
+                    command: ResourceCommand::NodeBinaryPath(NodeBinaryPath),
+                },
+                ResourcePermission::Allowed,
+                cx,
+            );
+            store.set_permission(other_id.clone(), ResourcePermission::Denied, cx);
+        });
+        cx.run_until_parked();
+        let persisted = fs
+            .load(paths::settings_file())
+            .await
+            .expect("settings persisted");
+        let persisted: serde_json::Value =
+            serde_json::from_str(&persisted).expect("valid settings");
+        assert_eq!(persisted["proxy"], "http://localhost:1234");
+        assert_eq!(persisted["profiles"], initial["profiles"]);
+        let permissions = &persisted["experimental"]["permissions"];
+        assert_eq!(permissions["management"], "automatic");
+        assert!(permissions.get("default").is_none());
+        let rules = permissions["resources"].as_array().expect("resource rules");
+        assert_eq!(rules.len(), 3);
+        assert_eq!(
+            rules.last(),
+            Some(&initial["experimental"]["permissions"]["resources"][0])
+        );
+        assert_eq!(rules[0]["resource"], json!(id));
+        assert_eq!(
+            rules[0]["commands"],
+            json!([
+                {"command":"binary_path","permission":"allowed"},
+                {"command":"install","permission":"denied"}
+            ])
+        );
+        assert_eq!(rules[1]["resource"], json!(other_id));
+        assert_eq!(rules[1]["management"], "never");
+        assert_eq!(
+            rules[1]["commands"],
+            initial["experimental"]["permissions"]["resources"][0]["commands"]
+        );
+
+        cx.update(|cx| {
+            cx.set_global(settings::ActiveSettingsProfileName(String::new()));
+            let mut reopened = SettingsStore::test(cx);
+            reopened
+                .set_user_settings(&persisted.to_string(), cx)
+                .expect("reload saved settings");
+            cx.set_global(reopened);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            store.read_with(cx, |store, _| store.permission(&id)),
+            Some(ResourcePermission::Allowed)
+        );
+        assert_eq!(
+            store.read_with(cx, |store, _| store.permission(&other_id)),
+            Some(ResourcePermission::Denied)
+        );
+
+        let updates = Rc::new(RefCell::new(0));
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&store, {
+                let updates = updates.clone();
+                move |_, _: &PermissionEdit, _| *updates.borrow_mut() += 1
+            })
+        });
+        let written = cx.update(|cx| {
+            cx.global::<SettingsStore>()
+                .update_settings_file_with_completion(fs.clone(), |settings, _| {
+                    settings.experimental.permissions = Some(
+                        serde_json::from_value(json!({"default":"allowed","resources":[]}))
+                            .expect("replacement state"),
+                    );
+                })
+        });
+        written
+            .await
+            .expect("write completed")
+            .expect("write succeeded");
+        cx.run_until_parked();
+        assert_eq!(
+            store.read_with(cx, |store, _| store.permission(&id)),
+            Some(ResourcePermission::Allowed)
+        );
+        assert_eq!(*updates.borrow(), 0, "settings updates must not echo");
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|settings, cx| {
+                settings
+                    .set_local_settings(
+                        WorktreeId::from_usize(1),
+                        settings::LocalSettingsPath::InWorktree(rel_path("project").into()),
+                        settings::LocalSettingsKind::Settings,
+                        Some(r#"{"experimental":{"permissions":{"default":"denied"}}}"#),
+                        cx,
+                    )
+                    .expect("project settings");
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            store.read_with(cx, |store, _| store.permission(&id)),
+            Some(ResourcePermission::Allowed),
+            "project settings must not override global permissions"
+        );
+        let weak = store.downgrade();
+        drop(store);
+        cx.run_until_parked();
+        assert!(
+            weak.upgrade().is_none(),
+            "settings subscriptions must not retain the store"
+        );
+    }
+
+    #[test]
+    fn test_resize_edge_corners_and_tiling() {
+        let shadow_size = theme::CLIENT_SIDE_DECORATION_SHADOW;
+        let window_size = size(px(60.), px(60.));
+        let untiled = Tiling::default();
+        let tiled_top = Tiling {
+            top: true,
+            ..untiled
+        };
+        for (x, y, tiling, expected) in [
+            (5., 5., untiled, Some(ResizeEdge::TopLeft)),
+            (14.5, 14.5, untiled, Some(ResizeEdge::TopLeft)),
+            (15., 5., untiled, Some(ResizeEdge::Top)),
+            (15., 15., untiled, None),
+            (55., 5., untiled, Some(ResizeEdge::TopRight)),
+            (5., 55., untiled, Some(ResizeEdge::BottomLeft)),
+            (55., 55., untiled, Some(ResizeEdge::BottomRight)),
+            (5., 5., tiled_top, Some(ResizeEdge::Left)),
+            (30., 5., tiled_top, None),
+            (55., 55., Tiling::tiled(), None),
+        ] {
+            assert_eq!(
+                resize_edge(point(px(x), px(y)), shadow_size, window_size, tiling),
+                expected,
+                "resize edge at ({x}, {y}) with {tiling:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_resize_edge_includes_bottom_and_right_boundaries() {
+        let window_size = size(px(800.), px(600.));
+        let shadow_size = theme::CLIENT_SIDE_DECORATION_SHADOW;
+        let tiling = Tiling::default();
+
+        assert_eq!(
+            resize_edge(point(px(400.), px(0.)), shadow_size, window_size, tiling),
+            Some(ResizeEdge::Top)
+        );
+        assert_eq!(
+            resize_edge(
+                point(px(400.), window_size.height - shadow_size),
+                shadow_size,
+                window_size,
+                tiling
+            ),
+            Some(ResizeEdge::Bottom)
+        );
+        assert_eq!(
+            resize_edge(
+                point(window_size.width - shadow_size, px(300.)),
+                shadow_size,
+                window_size,
+                tiling
+            ),
+            Some(ResizeEdge::Right)
+        );
+    }
 
     #[test]
     fn test_render_window_title_format_omits_empty_segments() {
@@ -18568,6 +19397,46 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_close_item_in_all_panes_only_closes_active_invalid_item(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/root"), json!({ "file.bin": "" }))
+            .await;
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        let pane_a = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let pane_b = split_pane(cx, &workspace);
+        for pane in [&pane_a, &pane_b] {
+            pane.update_in(cx, |pane, window, cx| {
+                let item = cx.new(|cx| {
+                    InvalidItemView::new(
+                        path!("/root/file.bin").as_ref(),
+                        true,
+                        &anyhow::anyhow!("binary file"),
+                        window,
+                        cx,
+                    )
+                });
+                pane.add_item(Box::new(item), true, true, None, window, cx);
+            });
+        }
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert_eq!(workspace.active_pane(), &pane_b);
+            let item = pane_b.read(cx).active_item().unwrap();
+            assert!(item.single_file_project_path(cx).is_none());
+            workspace.close_item_in_all_panes(&CloseItemInAllPanes::default(), window, cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(pane_a.read_with(cx, |pane, _| pane.items_len()), 1);
+        assert_eq!(pane_b.read_with(cx, |pane, _| pane.items_len()), 0);
+    }
+
+    #[gpui::test]
     async fn test_restoring_pinned_tabs_when_items_fail_to_deserialize(cx: &mut TestAppContext) {
         init_test(cx);
         cx.update(|cx| {
@@ -18627,6 +19496,42 @@ mod tests {
             pinned_count, 2,
             "an unpinned item failing to restore should not unpin anything"
         );
+    }
+
+    #[gpui::test]
+    async fn test_restoring_pinned_tabs_past_max_tabs(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            register_serializable_item::<TestItem>(cx);
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.max_tabs = std::num::NonZero::new(1);
+                });
+            });
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/root", json!({ "test.txt": "" })).await;
+        let project = Project::test(fs, ["root".as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        let (item, missing) = ("TestItem", "Unrestorable");
+        for (kinds, pinned_count, expected) in [
+            (vec![item; 3], 3, (3, 3)),
+            // A pinned item that fails to restore must not shield the tab that shifts into its place.
+            (vec![missing, item, item, item], 1, (1, 0)),
+        ] {
+            let children = kinds
+                .iter()
+                .enumerate()
+                .map(|(id, kind)| SerializedItem::new(kind, id as u64, false, false))
+                .collect();
+            let serialized_pane = SerializedPane::new(children, true, pinned_count);
+            let pane = restore_pane(&workspace, serialized_pane, cx).await;
+            let restored = pane.read_with(cx, |pane, _| (pane.items_len(), pane.pinned_count()));
+            assert_eq!(restored, expected);
+        }
     }
 
     #[gpui::test]

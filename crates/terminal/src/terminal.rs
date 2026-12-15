@@ -3,6 +3,8 @@ mod mappings;
 mod alacritty;
 mod pty_info;
 pub mod terminal_settings;
+#[cfg(windows)]
+mod windows_input;
 
 #[cfg(not(windows))]
 use anyhow::Context as _;
@@ -40,6 +42,7 @@ use util::{
 
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     cmp::{self, min},
     fmt::{self, Display, Formatter},
     ops::{BitOr, BitOrAssign, Deref, Range as StdRange},
@@ -58,7 +61,7 @@ pub use vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{
     App, AppContext as _, BackgroundExecutor, Bounds, ClipboardItem, Context, EventEmitter, Hsla,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point as GpuiPoint, Rgba, ScrollWheelEvent, Size, Task, TouchPhase, Window, actions, black, px,
+    Point as GpuiPoint, Rgba, ScrollEvent, Size, Task, TouchPhase, Window, actions, black, px,
 };
 
 #[cfg(not(windows))]
@@ -496,7 +499,7 @@ pub struct Content {
     pub display_offset: usize,
     pub columns: usize,
     pub screen_lines: usize,
-    pub selection_text: Option<String>,
+    selection_text: OnceCell<Option<String>>,
     pub selection: Option<SelectionRange>,
     pub cursor: Cursor,
     pub cursor_char: char,
@@ -723,15 +726,20 @@ type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
 type TextAreaSizeFormatter = Arc<dyn Fn(TerminalBounds) -> String + Sync + Send + 'static>;
 
 #[derive(Clone)]
+pub(crate) enum PtyRequest {
+    Clipboard(ClipboardFormatter),
+    Color(usize, ColorFormatter),
+    TextAreaSize(TextAreaSizeFormatter),
+}
+
+#[derive(Clone)]
 pub(crate) enum TerminalBackendEvent {
     MouseCursorDirty,
     Title(String),
     ResetTitle,
     ClipboardStore(String),
-    ClipboardLoad(ClipboardFormatter),
-    ColorRequest(usize, ColorFormatter),
+    Request(PtyRequest),
     PtyWrite(String),
-    TextAreaSizeRequest(TextAreaSizeFormatter),
     CursorBlinkingChange,
     Wakeup,
     Bell,
@@ -746,10 +754,10 @@ impl fmt::Debug for TerminalBackendEvent {
             Self::Title(title) => write!(f, "Title({title})"),
             Self::ResetTitle => f.write_str("ResetTitle"),
             Self::ClipboardStore(data) => write!(f, "ClipboardStore({data})"),
-            Self::ClipboardLoad(_) => f.write_str("ClipboardLoad"),
-            Self::ColorRequest(index, _) => write!(f, "ColorRequest({index})"),
+            Self::Request(PtyRequest::Clipboard(_)) => f.write_str("ClipboardLoad"),
+            Self::Request(PtyRequest::Color(index, _)) => write!(f, "ColorRequest({index})"),
             Self::PtyWrite(output) => write!(f, "PtyWrite({output})"),
-            Self::TextAreaSizeRequest(_) => f.write_str("TextAreaSizeRequest"),
+            Self::Request(PtyRequest::TextAreaSize(_)) => f.write_str("TextAreaSizeRequest"),
             Self::CursorBlinkingChange => f.write_str("CursorBlinkingChange"),
             Self::Wakeup => f.write_str("Wakeup"),
             Self::Bell => f.write_str("Bell"),
@@ -1008,6 +1016,8 @@ impl TerminalBuilder {
 
         let terminal = Terminal {
             terminal_type: TerminalType::DisplayOnly,
+            #[cfg(windows)]
+            windows_input: Default::default(),
             subprocess: None,
             completion_tx: None,
             term,
@@ -1186,6 +1196,12 @@ impl TerminalBuilder {
                 .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
                 .min(MAX_SCROLL_HISTORY_LINES);
             let config = pty_term_config(scrolling_history, cursor_shape);
+            #[cfg(windows)]
+            let config = AlacrittyTermConfig {
+                windows_input: !no_pty,
+                kitty_keyboard: !no_pty,
+                ..config
+            };
 
             //Spawn a task so the Alacritty EventLoop (or the subprocess reader) can communicate with us
             //TODO: Remove with a bounded sender which can be dispatched on &self
@@ -1269,8 +1285,7 @@ impl TerminalBuilder {
                 let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
 
                 //And connect them together
-                let pty_tx =
-                    spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
+                let pty_tx = spawn_event_loop(term.clone(), pty, pty_options.drain_on_exit)?;
 
                 (
                     TerminalType::Pty {
@@ -1283,6 +1298,8 @@ impl TerminalBuilder {
 
             let terminal = Terminal {
                 terminal_type,
+                #[cfg(windows)]
+                windows_input: Default::default(),
                 subprocess,
                 completion_tx,
                 term,
@@ -1472,7 +1489,7 @@ impl TerminalBuilder {
 /// Separates retained PTY process metadata from resources needed only while
 /// the terminal is live.
 enum PtyResources {
-    Active(PtySender),
+    Active(Arc<PtySender>),
     Released,
 }
 
@@ -1486,6 +1503,8 @@ enum TerminalType {
 
 pub struct Terminal {
     terminal_type: TerminalType,
+    #[cfg(windows)]
+    windows_input: windows_input::WindowsInput,
     /// Set for non-PTY terminals (see [`HeadlessTerminal`]); owns the spawned
     /// subprocess and the task pumping its output into the grid.
     subprocess: Option<SubprocessHandle>,
@@ -1600,20 +1619,33 @@ impl Terminal {
             TerminalBackendEvent::ClipboardStore(data) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(data))
             }
-            TerminalBackendEvent::ClipboardLoad(format) => {
-                self.write_to_pty(
-                    match &cx.read_from_clipboard().and_then(|item| item.text()) {
-                        // The terminal only supports pasting strings, not images.
-                        Some(text) => format(text),
-                        _ => format(""),
+            TerminalBackendEvent::Request(request) => {
+                let response = match request {
+                    PtyRequest::Clipboard(format) => {
+                        let text = cx.read_from_clipboard().and_then(|item| item.text());
+                        format(text.as_deref().unwrap_or_default())
                     }
-                    .into_bytes(),
-                )
+                    PtyRequest::TextAreaSize(format) => format(self.last_content.terminal_bounds),
+                    PtyRequest::Color(index, format) => {
+                        // A preceding OSC can change this color between frames.
+                        let color = self.term.lock().colors()[index].unwrap_or_else(|| {
+                            to_vte_rgb(get_color_at_index(index, cx.theme().as_ref()))
+                        });
+                        format(color)
+                    }
+                };
+                #[cfg(windows)]
+                if let TerminalType::Pty {
+                    resources: PtyResources::Active(pty),
+                    ..
+                } = &self.terminal_type
+                {
+                    pty.finish_reply(response.into_bytes());
+                    return;
+                }
+                self.write_to_pty(response.into_bytes());
             }
             TerminalBackendEvent::PtyWrite(out) => self.write_to_pty(out.into_bytes()),
-            TerminalBackendEvent::TextAreaSizeRequest(format) => {
-                self.write_to_pty(format(self.last_content.terminal_bounds).into_bytes())
-            }
             TerminalBackendEvent::CursorBlinkingChange => {
                 let terminal = self.term.lock();
                 let blinking = terminal.cursor_style().blinking;
@@ -1643,20 +1675,6 @@ impl Terminal {
                     info.emit_title_changed_if_changed(cx);
                 }
             }
-            TerminalBackendEvent::ColorRequest(index, format) => {
-                // It's important that the color request is processed here to retain relative order
-                // with other PTY writes. Otherwise applications might witness out-of-order
-                // responses to requests. For example: An application sending `OSC 11 ; ? ST`
-                // (color request) followed by `CSI c` (request device attributes) would receive
-                // the response to `CSI c` first.
-                // Instead of locking, we could store the colors in `self.last_content`. But then
-                // we might respond with out of date value if a "set color" sequence is immediately
-                // followed by a color request sequence.
-
-                let color = self.term.lock().colors()[index]
-                    .unwrap_or_else(|| to_vte_rgb(get_color_at_index(index, cx.theme().as_ref())));
-                self.write_to_pty(format(color).into_bytes());
-            }
             TerminalBackendEvent::ChildExit(exit_status) => {
                 self.register_shell_exit(Some(exit_status), cx);
             }
@@ -1671,6 +1689,7 @@ impl Terminal {
         &mut self,
         event: &InternalEvent,
         term: &mut AlacrittyTerm,
+        mode: MouseInputMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1711,7 +1730,7 @@ impl Terminal {
             InternalEvent::Scroll(scroll) => {
                 trace!("Scrolling: scroll={scroll:?}");
                 scroll_display(term, *scroll);
-                self.refresh_hovered_word(window, cx);
+                self.refresh_hovered_word(mode, window, cx);
 
                 if self.vi_mode_enabled {
                     update_vi_cursor_for_scroll(term, *scroll);
@@ -1774,12 +1793,12 @@ impl Terminal {
             InternalEvent::ScrollToPoint(point) => {
                 trace!("Scrolling to point: point={point:?}");
                 scroll_to_point(term, *point);
-                self.refresh_hovered_word(window, cx);
+                self.refresh_hovered_word(mode, window, cx);
             }
             InternalEvent::MoveViCursorToPoint(point) => {
                 trace!("Move vi cursor to point: point={point:?}");
                 vi_goto_point(term, *point);
-                self.refresh_hovered_word(window, cx);
+                self.refresh_hovered_word(mode, window, cx);
             }
             InternalEvent::ToggleViMode => {
                 trace!("Toggling vi mode");
@@ -1917,6 +1936,15 @@ impl Terminal {
         &self.last_content
     }
 
+    /// The selected text as of the first call after the latest sync, which locks the terminal.
+    /// Sync doesn't build it, since copying a large selection on every frame is slow.
+    pub fn selection_text(&self) -> Option<&str> {
+        self.last_content
+            .selection_text
+            .get_or_init(|| selection_text(&self.term.lock_unfair()))
+            .as_deref()
+    }
+
     pub fn set_cursor_shape(&mut self, cursor_shape: SettingsCursorShape) {
         set_default_cursor_style(&mut self.term_config, cursor_shape);
         apply_config(&self.term, &self.term_config);
@@ -2048,6 +2076,10 @@ impl Terminal {
             .push_back(InternalEvent::SetSelection(selection));
     }
 
+    pub fn clear_selection(&mut self) {
+        self.set_selection(None);
+    }
+
     pub fn copy(&mut self, keep_selection: Option<bool>) {
         self.events.push_back(InternalEvent::Copy(keep_selection));
     }
@@ -2140,21 +2172,19 @@ impl Terminal {
             ..
         } = &self.terminal_type
         {
-            if log::log_enabled!(log::Level::Debug) {
-                if let Ok(str) = str::from_utf8(&input) {
-                    log::debug!("Writing to PTY: {:?}", str);
-                } else {
-                    log::debug!("Writing to PTY: {:?}", input);
-                }
-            }
+            log::trace!("Writing {} bytes to PTY", input.len());
             pty_tx.notify(input);
         }
     }
 
     pub fn input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
+        self.begin_user_input();
+        self.write_input(input);
+    }
+
+    fn begin_user_input(&mut self) {
         self.keyboard_input_sent = true;
         self.complete_init_command_startup_handshake();
-        self.write_input(input);
     }
 
     /// Sends a shell-level marker command and returns a task that completes when
@@ -2257,18 +2287,28 @@ impl Terminal {
         cx.emit(Event::Wakeup);
     }
 
-    fn write_input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
-        let input = input.into();
-        if !self.is_remote_terminal && input.contains(&b'\r') {
-            let term = self.term.lock_unfair();
+    fn record_input_boundary(&mut self, term: &AlacrittyTerm) {
+        if !self.is_remote_terminal {
             self.pending_cwd_boundary = Some(Self::scrollback_position(
                 term.grid().cursor.point.line.0,
                 term.history_size(),
             ));
         }
+    }
 
+    fn scroll_on_input(&mut self) {
         self.events.push_back(InternalEvent::Scroll(Scroll::Bottom));
         self.events.push_back(InternalEvent::SetSelection(None));
+    }
+
+    fn write_input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
+        let input = input.into();
+        if !self.is_remote_terminal && input.contains(&b'\r') {
+            let term = self.term.clone();
+            self.record_input_boundary(&term.lock_unfair());
+        }
+
+        self.scroll_on_input();
         #[cfg(any(test, feature = "test-support"))]
         self.input_log.push(input.to_vec());
 
@@ -2399,7 +2439,11 @@ impl Terminal {
             return true;
         }
 
-        // Keep default terminal behavior
+        #[cfg(windows)]
+        if self.windows_keyboard_enabled() {
+            return self.send_windows_keystroke(keystroke);
+        }
+
         let esc = to_esc_str(keystroke, self.last_content.mode, option_as_meta);
         if let Some(esc) = esc {
             match esc {
@@ -2415,14 +2459,19 @@ impl Terminal {
     pub fn try_modifiers_change(
         &mut self,
         modifiers: &Modifiers,
+        mode: MouseInputMode,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.schedule_find_hyperlink(*modifiers, window.mouse_position(), cx);
+        self.schedule_find_hyperlink(*modifiers, window.mouse_position(), mode, cx);
     }
 
     ///Paste text into the terminal
     pub fn paste(&mut self, text: &str) {
+        #[cfg(windows)]
+        if self.windows_keyboard_enabled() {
+            return self.windows_paste(text);
+        }
         let paste_text = if self.last_content.mode.contains(Modes::BRACKETED_PASTE) {
             format!("{}{}{}", "\x1b[200~", text.replace('\x1b', ""), "\x1b[201~")
         } else {
@@ -2432,18 +2481,24 @@ impl Terminal {
         self.input(paste_text.into_bytes());
     }
 
-    pub fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn sync(&mut self, mode: MouseInputMode, window: &mut Window, cx: &mut Context<Self>) {
         let term = self.term.clone();
         let mut terminal = term.lock_unfair();
         //Note that the ordering of events matters for event processing
         while let Some(e) = self.events.pop_front() {
-            self.process_terminal_event(&e, &mut terminal, window, cx)
+            self.process_terminal_event(&e, &mut terminal, mode, window, cx)
         }
 
-        self.last_content = make_content(&terminal, &self.last_content);
+        #[cfg(windows)]
+        let Some(content) = alacritty::take_completed_frame(&terminal, &self.last_content) else {
+            return;
+        };
+        #[cfg(not(windows))]
+        let content = make_content(&terminal, &self.last_content);
+        self.last_content = content;
         if self.last_content.grid_lines_change == GridLinesChange::Changed {
             debug_assert!(self.last_content.last_hovered_word.is_none());
-            self.refresh_hovered_word(window, cx);
+            self.refresh_hovered_word(mode, window, cx);
 
             // Because refresh_hovered_word() may result
             // in new events, but will not trigger a repaint
@@ -2470,12 +2525,21 @@ impl Terminal {
     }
 
     pub fn focus_in(&self) {
+        #[cfg(windows)]
+        if self.windows_keyboard_enabled() {
+            return self.windows_focus(true);
+        }
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
             self.write_to_pty("\x1b[I".as_bytes());
         }
     }
 
     pub fn focus_out(&mut self) {
+        #[cfg(windows)]
+        if self.windows_keyboard_enabled() {
+            self.cancel_windows_keys();
+            return self.windows_focus(false);
+        }
         if self.last_content.mode.contains(Modes::FOCUS_IN_OUT) {
             self.write_to_pty("\x1b[O".as_bytes());
         }
@@ -2502,6 +2566,10 @@ impl Terminal {
         mode == MouseInputMode::ReportToTerminal
             && self.last_content.mode.intersects(Modes::MOUSE_MODE)
             && !shift
+    }
+
+    fn can_open_links(&self, shift: bool, mode: MouseInputMode, cx: &App) -> bool {
+        TerminalSettings::get_global(cx).open_links_in_mouse_mode || !self.mouse_mode(shift, mode)
     }
 
     pub fn mouse_move(&mut self, e: &MouseMoveEvent, mode: MouseInputMode, cx: &mut Context<Self>) {
@@ -2533,9 +2601,23 @@ impl Terminal {
                     }
                 }
             }
-        } else {
-            self.schedule_find_hyperlink(e.modifiers, e.position, cx);
+            // A drag that did not start on a link belongs to the app, so
+            // releasing over a link will not open it.
+            if e.pressed_button.is_some()
+                && !self.mouse_down_hyperlink.as_ref().is_some_and(|hyperlink| {
+                    hyperlink.range.contains(grid_point(
+                        position,
+                        self.last_content.terminal_bounds,
+                        self.last_content.display_offset,
+                    ))
+                })
+            {
+                self.clear_hyperlink(cx);
+                cx.notify();
+                return;
+            }
         }
+        self.schedule_find_hyperlink(e.modifiers, e.position, mode, cx);
         cx.notify();
     }
 
@@ -2543,11 +2625,13 @@ impl Terminal {
         &mut self,
         modifiers: Modifiers,
         position: GpuiPoint<Pixels>,
+        mode: MouseInputMode,
         cx: &mut Context<Self>,
     ) {
         if self.selection_phase == SelectionPhase::Selecting
-            || !modifiers.secondary()
+            || !modifiers.secondary(cx)
             || !self.last_content.terminal_bounds.bounds.contains(&position)
+            || !self.can_open_links(modifiers.shift, mode, cx)
         {
             self.clear_hyperlink(cx);
             return;
@@ -2680,9 +2764,8 @@ impl Terminal {
         );
 
         if e.button == MouseButton::Left
-            && e.modifiers.secondary()
-            && (TerminalSettings::get_global(cx).open_links_in_mouse_mode
-                || !self.mouse_mode(e.modifiers.shift, mode))
+            && e.modifiers.secondary(cx)
+            && self.can_open_links(e.modifiers.shift, mode, cx)
         {
             self.mouse_down_hyperlink = self.find_hyperlink_at_point(point);
 
@@ -2814,7 +2897,7 @@ impl Terminal {
                     .and_then(|cell| cell.hyperlink())
                 {
                     cx.open_url(link.uri());
-                } else if e.modifiers.secondary() {
+                } else if e.modifiers.secondary(cx) {
                     self.events
                         .push_back(InternalEvent::FindHyperlink(position, true));
                 }
@@ -2827,12 +2910,7 @@ impl Terminal {
     }
 
     ///Scroll the terminal
-    pub fn scroll_wheel(
-        &mut self,
-        e: &ScrollWheelEvent,
-        scroll_multiplier: f32,
-        mode: MouseInputMode,
-    ) {
+    pub fn scroll_wheel(&mut self, e: &ScrollEvent, scroll_multiplier: f32, mode: MouseInputMode) {
         let mouse_mode = self.mouse_mode(e.shift, mode);
         let scroll_multiplier = if mouse_mode { 1. } else { scroll_multiplier };
 
@@ -2867,15 +2945,16 @@ impl Terminal {
         }
     }
 
-    fn refresh_hovered_word(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.schedule_find_hyperlink(window.modifiers(), window.mouse_position(), cx);
+    fn refresh_hovered_word(
+        &mut self,
+        mode: MouseInputMode,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.schedule_find_hyperlink(window.modifiers(), window.mouse_position(), mode, cx);
     }
 
-    fn determine_scroll_lines(
-        &mut self,
-        e: &ScrollWheelEvent,
-        scroll_multiplier: f32,
-    ) -> Option<i32> {
+    fn determine_scroll_lines(&mut self, e: &ScrollEvent, scroll_multiplier: f32) -> Option<i32> {
         let line_height = self.last_content.terminal_bounds.line_height;
         match e.touch_phase {
             /* Reset scroll state on started */
@@ -3946,18 +4025,18 @@ mod tests {
         cx.run_until_parked();
 
         cx.update_window_entity(&terminal, |terminal, window, cx| {
-            terminal.sync(window, cx);
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
             assert!(terminal.last_content.mode.intersects(Modes::MOUSE_MODE));
             assert_eq!(display_offset(&terminal.term.lock()), 0);
 
-            let scroll_event = ScrollWheelEvent {
+            let scroll_event = ScrollEvent {
                 position: point(px(50.0), px(10.0)),
                 delta: ScrollDelta::Lines(point(0.0, 1.0)),
                 ..Default::default()
             };
 
             terminal.scroll_wheel(&scroll_event, 1.0, MouseInputMode::LocalSelection);
-            terminal.sync(window, cx);
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
             assert!(display_offset(&terminal.term.lock()) > 0);
             assert!(terminal.take_input_log().is_empty());
             assert!(terminal.take_pty_write_log().is_empty());
@@ -3970,7 +4049,7 @@ mod tests {
         cx.run_until_parked();
 
         cx.update_window_entity(&terminal, |terminal, window, cx| {
-            terminal.sync(window, cx);
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
             assert!(
                 terminal
                     .last_content
@@ -3979,13 +4058,13 @@ mod tests {
             );
             assert_eq!(display_offset(&terminal.term.lock()), 0);
 
-            let scroll_event = ScrollWheelEvent {
+            let scroll_event = ScrollEvent {
                 position: point(px(50.0), px(10.0)),
                 delta: ScrollDelta::Lines(point(0.0, 1.0)),
                 ..Default::default()
             };
             terminal.scroll_wheel(&scroll_event, 1.0, MouseInputMode::LocalSelection);
-            terminal.sync(window, cx);
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
             assert_eq!(display_offset(&terminal.term.lock()), 0);
             assert!(terminal.take_input_log().is_empty());
             assert!(terminal.take_pty_write_log().is_empty());
@@ -4813,7 +4892,7 @@ mod tests {
                 );
                 terminal.last_content = make_content(&term, &terminal.last_content);
             }
-            assert_eq!(terminal.last_content.selection_text.as_deref(), Some("old"));
+            assert_eq!(terminal.selection_text(), Some("old"));
             terminal.events.push_back(InternalEvent::Copy(None));
             terminal
                 .events
@@ -4831,7 +4910,7 @@ mod tests {
             assert_eq!(terminal.last_content.terminal_bounds, bounds);
             assert_eq!(terminal.viewport_lines(), bounds.num_lines());
             assert!(terminal.matches.is_empty());
-            assert!(terminal.last_content.selection_text.is_none());
+            assert!(terminal.selection_text().is_none());
             assert!(terminal.events.is_empty());
             assert!(
                 !terminal
@@ -4842,6 +4921,68 @@ mod tests {
             );
         });
         assert_eq!(terminal.entity_id(), entity_id);
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn windows_synchronized_frames_publish_only_complete_content(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"base");
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.term_config.windows_input = true;
+            apply_config(&terminal.term, &terminal.term_config);
+            let visible = |term: &Terminal| {
+                term.last_content
+                    .cells
+                    .iter()
+                    .map(|cell| cell.character())
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            };
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "base");
+            terminal.write_raw_output(b"\x1b[?2026h\r\x1b[2Kpartial", cx);
+            for frame in 1..=30 {
+                // End one frame and start another within the same parser call.
+                let bytes = format!("\r\x1b[2Kframe {frame}\x1b[?2026l\x1b[?2026h\r\x1b[2Kpartial");
+                terminal.write_raw_output(bytes.as_bytes(), cx);
+                terminal.sync(MouseInputMode::LocalSelection, window, cx);
+                let expected = format!("frame {frame}");
+                assert_eq!(visible(terminal), expected);
+                assert_eq!(terminal.last_content.cursor.point.column, expected.len());
+                assert_eq!(terminal.get_content().trim(), "partial");
+            }
+            terminal.write_raw_output(b"\x1b[?2026hmore", cx);
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "frame 30");
+            terminal.write_raw_output(
+                b"\x1b[?2026l\x1b[?2026h\r\x1b[2Knewest\x1b[?2026l\x1b[?2026h\r\x1b[2Khidden",
+                cx,
+            );
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "newest");
+            terminal.write_raw_output(b"\r\x1b[2Kdone\x1b[?2026l", cx);
+            terminal.sync(MouseInputMode::LocalSelection, window, cx);
+            assert_eq!(visible(terminal), "done");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_selection_text_is_built_on_demand(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"one two");
+        terminal.update_in(cx, |terminal, window, cx| {
+            assert_eq!(terminal.selection_text(), None);
+            let range = Range::new(Point::new(0, 0), Point::new(0, 2));
+            terminal.set_selection(Some(Selection::simple_range(range)));
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+            assert!(terminal.last_content.selection_text.get().is_none());
+            terminal.write_output(b"\rten", cx);
+            assert_eq!(terminal.selection_text(), Some("ten"));
+            terminal.write_output(b"\rsix", cx);
+            assert_eq!(terminal.selection_text(), Some("ten"));
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+            assert_eq!(terminal.selection_text(), Some("six"));
+        });
     }
 
     #[gpui::test]
@@ -4859,7 +5000,7 @@ mod tests {
                 bounds(point(px(0.), px(0.)), size(px(50.), px(160.))),
             );
             terminal.set_size(wide);
-            terminal.sync(window, cx);
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
             terminal.set_size(narrow);
             terminal.scroll_up_by(1);
             terminal.set_size(wide);
@@ -4867,7 +5008,7 @@ mod tests {
                 .replace_display_output(b"\x1b[?1049habcdefghijklmnop", cx)
                 .expect("snapshot at latest dimensions");
             assert_eq!(terminal.get_content().trim(), "abcdefghijklmnop");
-            terminal.sync(window, cx);
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
             assert_eq!(terminal.get_content().trim(), "abcdefghijklmnop");
             assert_eq!(terminal.last_content.terminal_bounds, wide);
         });
@@ -5041,8 +5182,9 @@ mod tests {
         };
         use crate::*;
         use gpui::{
-            Context, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-            Pixels, Subscription, TestAppContext, VisualContext, VisualTestContext, point,
+            BorrowAppContext as _, Context, Entity, Modifiers, MouseButton, MouseDownEvent,
+            MouseMoveEvent, MouseUpEvent, Pixels, Subscription, TestAppContext, VisualContext,
+            VisualTestContext, point,
         };
         use std::ops::RangeInclusive;
         use util::default;
@@ -5055,7 +5197,7 @@ mod tests {
             let mouse_down = MouseDownEvent {
                 button: MouseButton::Left,
                 position,
-                modifiers: Modifiers::secondary_key(),
+                modifiers: Modifiers::secondary_key(cx),
                 click_count: 1,
                 first_mouse: true,
             };
@@ -5071,7 +5213,7 @@ mod tests {
             let drag_event = MouseMoveEvent {
                 position,
                 pressed_button: Some(MouseButton::Left),
-                modifiers: Modifiers::secondary_key(),
+                modifiers: Modifiers::secondary_key(cx),
             };
             terminal.mouse_drag(
                 &drag_event,
@@ -5089,7 +5231,7 @@ mod tests {
             let mouse_up = MouseUpEvent {
                 button: MouseButton::Left,
                 position,
-                modifiers: Modifiers::secondary_key(),
+                modifiers: Modifiers::secondary_key(cx),
                 click_count: 1,
             };
             terminal.mouse_up(&mouse_up, MouseInputMode::ReportToTerminal, cx);
@@ -5149,14 +5291,14 @@ mod tests {
                 let mouse_down = MouseDownEvent {
                     button: MouseButton::Left,
                     position,
-                    modifiers: Modifiers::secondary_key(),
+                    modifiers: Modifiers::secondary_key(cx),
                     click_count: 1,
                     first_mouse: true,
                 };
                 let mouse_up = MouseUpEvent {
                     button: MouseButton::Left,
                     position,
-                    modifiers: Modifiers::secondary_key(),
+                    modifiers: Modifiers::secondary_key(cx),
                     click_count: 1,
                 };
 
@@ -5192,7 +5334,7 @@ mod tests {
                 &MouseMoveEvent {
                     position: up_position,
                     pressed_button: Some(MouseButton::Left),
-                    modifiers: Modifiers::secondary_key(),
+                    modifiers: Modifiers::secondary_key(cx),
                 },
                 MouseInputMode::ReportToTerminal,
                 cx,
@@ -5472,11 +5614,19 @@ mod tests {
             }
 
             fn ctrl_mouse_move_to(&mut self, position: GpuiPoint<Pixels>) {
-                let modifiers = Modifiers::secondary_key();
+                self.ctrl_mouse_move(position, None);
+            }
+
+            fn ctrl_mouse_move(
+                &mut self,
+                position: GpuiPoint<Pixels>,
+                pressed_button: Option<MouseButton>,
+            ) {
+                let modifiers = Modifiers::secondary_key(self.cx);
                 let move_event = MouseMoveEvent {
                     position,
+                    pressed_button,
                     modifiers,
-                    ..default()
                 };
                 self.window.simulate_mouse_move(position, self.cx);
                 self.unthrottle();
@@ -5487,8 +5637,12 @@ mod tests {
             fn try_modifiers_change(&mut self, modifiers: Modifiers) {
                 self.window.set_modifiers(modifiers);
                 self.unthrottle();
-                self.terminal
-                    .try_modifiers_change(&modifiers, self.window, self.cx);
+                self.terminal.try_modifiers_change(
+                    &modifiers,
+                    MouseInputMode::ReportToTerminal,
+                    self.window,
+                    self.cx,
+                );
             }
 
             fn write_output_lines(&mut self, output: &str, repeat: usize) {
@@ -5510,7 +5664,8 @@ mod tests {
 
             fn sync(&mut self) {
                 self.unthrottle();
-                self.terminal.sync(self.window, self.cx);
+                self.terminal
+                    .sync(MouseInputMode::ReportToTerminal, self.window, self.cx);
             }
 
             fn unthrottle(&mut self) {
@@ -5519,7 +5674,7 @@ mod tests {
             }
 
             fn set_window_secondary_key(&mut self) {
-                self.window.set_modifiers(Modifiers::secondary_key());
+                self.window.set_modifiers(Modifiers::secondary_key(self.cx));
             }
 
             fn clear_window_secondary_key(&mut self) {
@@ -5558,7 +5713,7 @@ mod tests {
                         test_view.notifies += 1;
                         cx.update_entity(&terminal, |terminal, cx| {
                             terminal.suppress_hyperlink_throttle_once = true;
-                            terminal.sync(window, cx)
+                            terminal.sync(MouseInputMode::ReportToTerminal, window, cx)
                         })
                     });
                 let terminal_events_subscription = cx.subscribe_in(
@@ -5569,7 +5724,7 @@ mod tests {
                             test_view.wakeups += 1;
                             cx.update_entity(terminal, |terminal, cx| {
                                 terminal.suppress_hyperlink_throttle_once = true;
-                                terminal.sync(window, cx)
+                                terminal.sync(MouseInputMode::ReportToTerminal, window, cx)
                             })
                         }
                         _ => {}
@@ -5661,6 +5816,64 @@ mod tests {
         const OUTPUT_NONE: &str = "None";
         const ZED_DEV_STR: &str = "https://zed.dev/";
         const ZED_DEV_PT: GpuiPoint<Pixels> = point(px(30.0), px(2.5));
+
+        #[gpui::test]
+        async fn test_ctrl_hover_in_mouse_mode(cx: &mut TestAppContext) {
+            let (test_entities, hovered_word, cx) =
+                init_ctrl_hover_hyperlink_test_with_window(cx).await;
+            let steps: [(fn(&mut HyperlinkVisualTestContext), Option<HoveredWord>); 8] = [
+                (
+                    |cx| cx.terminal.write_output(b"\x1b[?1002h", cx.cx),
+                    Some(hovered_word.clone()),
+                ),
+                (|cx| cx.ctrl_mouse_move_to(point(px(2.5), px(2.5))), None),
+                (
+                    |cx| cx.ctrl_mouse_move_to(ZED_DEV_PT),
+                    Some(hovered_word.with_id(1)),
+                ),
+                (
+                    |cx| cx.ctrl_mouse_move(ZED_DEV_PT, Some(MouseButton::Left)),
+                    None,
+                ),
+                (
+                    |cx| {
+                        ctrl_mouse_down_at(cx.terminal, ZED_DEV_PT, cx.cx);
+                        cx.ctrl_mouse_move(ZED_DEV_PT, Some(MouseButton::Left));
+                    },
+                    Some(hovered_word.with_id(2)),
+                ),
+                (
+                    |cx| {
+                        cx.cx
+                            .update_global(|store: &mut settings::SettingsStore, cx| {
+                                store.update_user_settings(cx, |settings| {
+                                    settings
+                                        .terminal
+                                        .get_or_insert_default()
+                                        .open_links_in_mouse_mode = Some(false);
+                                });
+                            });
+                        let modifiers = Modifiers::secondary_key(cx.cx);
+                        cx.try_modifiers_change(modifiers);
+                    },
+                    None,
+                ),
+                (|cx| cx.ctrl_mouse_move_to(ZED_DEV_PT), None),
+                (|cx| cx.write_output_lines(OUTPUT_ZED_DEV, 8), None),
+            ];
+            for (index, (step, expected)) in steps.into_iter().enumerate() {
+                update_test_entities(&test_entities, cx, |cx| {
+                    step(cx);
+                    None
+                });
+                update_test_entities(&test_entities, cx, |cx| {
+                    let content = &cx.terminal.last_content;
+                    assert!(content.mode.intersects(Modes::MOUSE_MODE), "step {index}");
+                    assert_eq!(content.last_hovered_word, expected, "step {index}");
+                    None
+                });
+            }
+        }
 
         #[gpui::test]
         async fn test_ctrl_hover_with_changing_content(cx: &mut TestAppContext) {
@@ -5826,7 +6039,8 @@ mod tests {
                     // Existing hovered_word cleared when secondary not held
                     cx.assert_hovered_word(None);
 
-                    cx.try_modifiers_change(Modifiers::secondary_key());
+                    let modifiers = Modifiers::secondary_key(cx.cx);
+                    cx.try_modifiers_change(modifiers);
                     Some(Expected(Wakeups(0), Notifies(2)))
                 });
                 update_test_entities(&test_entities, cx, |cx: &mut HyperlinkVisualTestContext| {
@@ -5941,7 +6155,7 @@ mod tests {
 
     mod perf {
         use super::{super::*, init_terminal_test_with_window};
-        use gpui::{ScrollDelta, ScrollWheelEvent, TestAppContext, VisualContext, point};
+        use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualContext, point};
         use util::default;
         use util_macros::perf;
 
@@ -5967,7 +6181,7 @@ mod tests {
                     );
 
                     terminal.scroll_wheel(
-                        &ScrollWheelEvent {
+                        &ScrollEvent {
                             position,
                             delta: ScrollDelta::Lines(GpuiPoint::new(0.0, lines as f32)),
                             ..default()
@@ -5983,7 +6197,7 @@ mod tests {
                             .any(|event| matches!(event, InternalEvent::Scroll(_))),
                         "Should have Scroll event when scrolling within terminal bounds"
                     );
-                    terminal.sync(window, cx);
+                    terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
                 });
             };
 
@@ -6048,7 +6262,7 @@ mod tests {
         }
     }
 
-    fn make_display_only_terminal() -> Terminal {
+    pub(super) fn make_display_only_terminal() -> Terminal {
         let dispatcher = gpui::TestDispatcher::new(rand::random());
         let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(dispatcher));
         TerminalBuilder::new_display_only(

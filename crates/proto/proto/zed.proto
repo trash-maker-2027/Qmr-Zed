@@ -524,7 +524,9 @@ message Envelope {
     ExecuteLspCommandResponse execute_lsp_command_response = 492;
     RefreshDocumentHighlights refresh_document_highlights = 493;
     GetTerminalShell get_terminal_shell = 494;
-    GetTerminalShellResponse get_terminal_shell_response = 495; // current max
+    GetTerminalShellResponse get_terminal_shell_response = 495;
+    ResourceApprovalRequest resource_approval_request = 505;
+    ResourceApprovalResponse resource_approval_response = 506; // current max
   }
 
   reserved 87 to 88;
@@ -602,7 +604,10 @@ message FlushBufferedMessages {}
 
 message FlushBufferedMessagesResponse {}
 
-message RemoteStarted {}
+message RemoteStarted {
+  // The host suspends managed operations until it receives the desktop's policy status.
+  bool supports_resource_policy_status = 1;
+}
 
 message SpawnKernel {
   string kernel_name = 1;
@@ -620,4 +625,15 @@ message SpawnKernelResponse {
 message KillKernel {
   string kernel_id = 1;
   uint64 project_id = 2;
+}
+
+message ResourceApprovalRequest {
+  uint64 project_id = 1;
+  string request_json = 2;
+  // Older servers omit this field and receive one-shot decisions.
+  bool can_persist_in_user_settings = 3;
+}
+
+message ResourceApprovalResponse {
+  bool allowed = 1;
 }

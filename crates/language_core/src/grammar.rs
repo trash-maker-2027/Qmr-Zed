@@ -1,6 +1,7 @@
 use crate::{
     CaptureId, HighlightId, HighlightMap, LanguageConfig, LanguageConfigOverride, LanguageName,
-    LanguageQueries, highlight_cache::TextHighlightCache, language_config::BracketPairConfig,
+    LanguageQueries, PendingQuery, QueryFile, highlight_cache::TextHighlightCache,
+    language_config::BracketPairConfig,
 };
 use anyhow::{Context as _, Result};
 use collections::HashMap;
@@ -336,63 +337,62 @@ impl Grammar {
     /// associated `LanguageConfig` (the override query clears
     /// `brackets.disabled_scopes_by_bracket_ix`).
     pub fn with_queries(
-        mut self,
+        self,
         queries: LanguageQueries,
         config: &mut LanguageConfig,
     ) -> Result<Self> {
-        let name = &config.name;
-        if let Some(query) = queries.highlights {
-            self = self
-                .with_highlights_query(query.as_ref())
-                .context("Error loading highlights query")?;
-        }
-        if let Some(query) = queries.brackets {
-            self = self
-                .with_brackets_query(query.as_ref(), name)
-                .context("Error loading brackets query")?;
-        }
-        if let Some(query) = queries.indents {
-            self = self
-                .with_indents_query(query.as_ref(), name)
-                .context("Error loading indents query")?;
-        }
-        if let Some(query) = queries.outline {
-            self = self
-                .with_outline_query(query.as_ref(), name)
-                .context("Error loading outline query")?;
-        }
-        if let Some(query) = queries.injections {
-            self = self
-                .with_injection_query(query.as_ref(), name)
-                .context("Error loading injection query")?;
-        }
-        if let Some(query) = queries.overrides {
-            self = self
-                .with_override_query(
-                    query.as_ref(),
-                    name,
-                    &config.overrides,
-                    &mut config.brackets,
-                    &config.scope_opt_in_language_servers,
-                )
-                .context("Error loading override query")?;
-        }
-        if let Some(query) = queries.redactions {
-            self = self
-                .with_redaction_query(query.as_ref(), name)
-                .context("Error loading redaction query")?;
-        }
-        if let Some(query) = queries.text_objects {
-            self = self
-                .with_text_object_query(query.as_ref(), name)
-                .context("Error loading textobject query")?;
+        self.with_pending_queries(queries.pending(), config)
+    }
+
+    pub fn with_pending_queries(
+        mut self,
+        queries: Vec<PendingQuery<'_>>,
+        config: &mut LanguageConfig,
+    ) -> Result<Self> {
+        for PendingQuery {
+            query_file,
+            source,
+            query,
+        } in queries
+        {
+            self = match query {
+                Some(query) => query.map_err(anyhow::Error::from),
+                None => self
+                    .parseable_language()
+                    .and_then(|language| Ok(Query::new(&language, source)?)),
+            }
+            .and_then(|query| self.with_compiled_query(query_file, query, config))
+            .with_context(|| format!("Error loading {}", query_file.file_name()))?;
         }
         Ok(self)
     }
 
-    pub fn with_highlights_query(mut self, source: &str) -> Result<Self> {
-        let query = Query::new(&self.parseable_language()?, source)?;
+    fn with_compiled_query(
+        self,
+        query_file: QueryFile,
+        query: Query,
+        config: &mut LanguageConfig,
+    ) -> Result<Self> {
+        let name = &config.name;
+        match query_file {
+            QueryFile::Highlights => self.with_highlights_query(query),
+            QueryFile::Brackets => self.with_brackets_query(query, name),
+            QueryFile::Indents => self.with_indents_query(query, name),
+            QueryFile::Outline => self.with_outline_query(query, name),
+            QueryFile::Injections => self.with_injection_query(query, name),
+            QueryFile::Overrides => self.with_override_query(
+                query,
+                name,
+                &config.overrides,
+                &mut config.brackets,
+                &config.scope_opt_in_language_servers,
+            ),
+            QueryFile::Redactions => self.with_redaction_query(query, name),
+            QueryFile::TextObjects => self.with_text_object_query(query, name),
+        }
+    }
 
+    fn with_highlights_query(mut self, query: Query) -> Result<Self> {
         let mut identifier_capture_indices = Vec::new();
         for name in [
             "variable",
@@ -418,12 +418,7 @@ impl Grammar {
         Ok(self)
     }
 
-    pub fn with_outline_query(
-        mut self,
-        source: &str,
-        language_name: &LanguageName,
-    ) -> Result<Self> {
-        let query = Query::new(&self.parseable_language()?, source)?;
+    fn with_outline_query(mut self, query: Query, language_name: &LanguageName) -> Result<Self> {
         let mut item_capture_ix = 0;
         let mut name_capture_ix = 0;
         let mut context_capture_ix = None;
@@ -460,13 +455,11 @@ impl Grammar {
         Ok(self)
     }
 
-    pub fn with_text_object_query(
+    fn with_text_object_query(
         mut self,
-        source: &str,
+        query: Query,
         language_name: &LanguageName,
     ) -> Result<Self> {
-        let query = Query::new(&self.parseable_language()?, source)?;
-
         let mut text_objects_by_capture_ix = Vec::new();
         for (ix, name) in query.capture_names().iter().enumerate() {
             if let Some(text_object) = TextObject::from_capture_name(name) {
@@ -487,12 +480,7 @@ impl Grammar {
         Ok(self)
     }
 
-    pub fn with_brackets_query(
-        mut self,
-        source: &str,
-        language_name: &LanguageName,
-    ) -> Result<Self> {
-        let query = Query::new(&self.parseable_language()?, source)?;
+    fn with_brackets_query(mut self, query: Query, language_name: &LanguageName) -> Result<Self> {
         let mut open_capture_ix = 0;
         let mut close_capture_ix = 0;
         if populate_capture_indices(
@@ -530,12 +518,7 @@ impl Grammar {
         Ok(self)
     }
 
-    pub fn with_indents_query(
-        mut self,
-        source: &str,
-        language_name: &LanguageName,
-    ) -> Result<Self> {
-        let query = Query::new(&self.parseable_language()?, source)?;
+    fn with_indents_query(mut self, query: Query, language_name: &LanguageName) -> Result<Self> {
         let mut indent_capture_ix = 0;
         let mut start_capture_ix = None;
         let mut end_capture_ix = None;
@@ -571,12 +554,7 @@ impl Grammar {
         Ok(self)
     }
 
-    pub fn with_injection_query(
-        mut self,
-        source: &str,
-        language_name: &LanguageName,
-    ) -> Result<Self> {
-        let query = Query::new(&self.parseable_language()?, source)?;
+    fn with_injection_query(mut self, query: Query, language_name: &LanguageName) -> Result<Self> {
         let mut language_capture_ix = None;
         let mut injection_language_capture_ix = None;
         let mut content_capture_ix = None;
@@ -645,16 +623,14 @@ impl Grammar {
         Ok(self)
     }
 
-    pub fn with_override_query(
+    fn with_override_query(
         mut self,
-        source: &str,
+        query: Query,
         language_name: &LanguageName,
         overrides: &HashMap<String, LanguageConfigOverride>,
         brackets: &mut BracketPairConfig,
         scope_opt_in_language_servers: &[SharedString],
     ) -> Result<Self> {
-        let query = Query::new(&self.parseable_language()?, source)?;
-
         let mut override_configs_by_id = HashMap::default();
         for (ix, mut name) in query.capture_names().iter().copied().enumerate() {
             let mut range_is_inclusive = false;
@@ -725,12 +701,7 @@ impl Grammar {
         Ok(self)
     }
 
-    pub fn with_redaction_query(
-        mut self,
-        source: &str,
-        language_name: &LanguageName,
-    ) -> Result<Self> {
-        let query = Query::new(&self.parseable_language()?, source)?;
+    fn with_redaction_query(mut self, query: Query, language_name: &LanguageName) -> Result<Self> {
         let mut redaction_capture_ix = 0;
         if populate_capture_indices(
             &query,

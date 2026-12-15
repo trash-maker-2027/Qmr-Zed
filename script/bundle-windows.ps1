@@ -3,6 +3,7 @@ Param(
     [Parameter()][Alias('i')][switch]$Install,
     [Parameter()][Alias('h')][switch]$Help,
     [Parameter()][Alias('a')][string]$Architecture,
+    [Parameter()][switch]$SkipSentry,
     [Parameter()][string]$Name
 )
 
@@ -51,11 +52,12 @@ Pop-Location
 $target = "$Architecture-pc-windows-msvc"
 
 if ($Help) {
-    Write-Output "Usage: test.ps1 [-Install] [-Help]"
-    Write-Output "Build the installer for Windows.\n"
+    Write-Output "Usage: bundle-windows.ps1 [-Architecture <arch>] [-Install] [-SkipSentry] [-Help]"
+    Write-Output "Build the installer for Windows."
     Write-Output "Options:"
     Write-Output "  -Architecture, -a Which architecture to build (x86_64 or aarch64)"
     Write-Output "  -Install, -i      Run the installer after building."
+    Write-Output "  -SkipSentry       Skip uploading debug symbols in CI."
     Write-Output "  -Help, -h         Show this help message."
     exit 0
 }
@@ -72,7 +74,7 @@ if ($env:ZED_RELEASE_CHANNEL -match '^(stable|preview|nightly|dev)$') {
 $env:RELEASE_CHANNEL = $channel
 Pop-Location
 if ([string]::IsNullOrWhiteSpace($env:ZED_UPDATE_EXPLANATION)) {
-    $env:ZED_UPDATE_EXPLANATION = "QMR Zed is an independent fork. Download updates from https://github.com/Sanstoolow0513/qmr-zed/releases."
+    $env:ZED_UPDATE_EXPLANATION = "QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases."
 }
 
 function CheckEnvironmentVariables {
@@ -89,8 +91,6 @@ function CheckEnvironmentVariables {
         }
     }
 
-    # On PRs from forks the signing secrets are not populated,
-    # so skip code signing instead of failing, like bundle-mac does.
     $signingVars = @(
         'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET',
         'ACCOUNT_NAME', 'CERT_PROFILE_NAME', 'ENDPOINT',
@@ -100,6 +100,8 @@ function CheckEnvironmentVariables {
     $missingVars = @($signingVars | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
     if ($missingVars.Count -eq 0) {
         $script:canCodeSign = $true
+    } elseif ($missingVars.Count -eq $signingVars.Count) {
+        Write-Host "Code signing is not configured. Building an unsigned installer."
     } else {
         Write-Host "====== WARNING ======"
         Write-Host "One or more of the following variables are missing: $($missingVars -join ', ')"
@@ -255,20 +257,9 @@ function SignZedAndItsFriends {
     & "$innoDir\sign.ps1" $files
 }
 
-function DownloadAMDGpuServices {
-    # If you update the AGS SDK version, please also update the version in `crates/gpui/src/platform/windows/directx_renderer.rs`
-    $url = "https://codeload.github.com/GPUOpen-LibrariesAndSDKs/AGS_SDK/zip/refs/tags/v6.3.0"
-    $zipPath = ".\AGS_SDK_v6.3.0.zip"
-    # Download the AGS SDK zip file
-    Invoke-WebRequest -Uri $url -OutFile $zipPath
-    # Extract the AGS SDK zip file
-    Expand-Archive -Path $zipPath -DestinationPath "." -Force
-}
-
 function DownloadConpty {
-    # TODO: Switch back to the stable channel once Microsoft finally decides to publish v1.26
-    $url = "https://github.com/microsoft/terminal/releases/download/v1.25.1912.0/Microsoft.Windows.Console.ConPTY.1.25.260710002-preview.nupkg"
-    $zipPath = ".\Microsoft.Windows.Console.ConPTY.1.25.260710002-preview.nupkg"
+    $url = "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg"
+    $zipPath = ".\Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg"
     Invoke-WebRequest -Uri $url -OutFile $zipPath
     Expand-Archive -Path $zipPath -DestinationPath ".\conpty" -Force
 }
@@ -287,7 +278,6 @@ function CollectFiles {
     else {
         New-Item -Type Directory -Path "$innoDir\x64" -Force
         New-Item -Type Directory -Path "$innoDir\arm64" -Force
-        Move-Item -Path ".\AGS_SDK-6.3.0\ags_lib\lib\amd_ags_x64.dll" -Destination "$innoDir\amd_ags_x64.dll" -Force
         Move-Item -Path ".\conpty\build\native\runtimes\x64\OpenConsole.exe" -Destination "$innoDir\x64\OpenConsole.exe" -Force
         Move-Item -Path ".\conpty\build\native\runtimes\arm64\OpenConsole.exe" -Destination "$innoDir\arm64\OpenConsole.exe" -Force
         Move-Item -Path ".\conpty\runtimes\win-x64\native\conpty.dll" -Destination "$innoDir\conpty.dll" -Force
@@ -356,10 +346,7 @@ function BuildInstaller {
         }
     }
 
-    # Windows runner 2022 default has iscc in PATH, https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md
-    # Currently, we are using Windows 2022 runner.
-    # Windows runner 2025 doesn't have iscc in PATH for now, https://github.com/actions/runner-images/issues/11228
-    $innoSetupPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    $innoSetupPath = $env:QMR_ISCC ? $env:QMR_ISCC : "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 
     $definitions = @{
         "AppId"          = $appId
@@ -375,6 +362,7 @@ function BuildInstaller {
         "ShellNameShort" = $appShellNameShort
         "AppUserId"      = $appUserId
         "Version"        = "$env:RELEASE_VERSION"
+        "NumericVersion" = $env:RELEASE_VERSION.Replace('-pre.', '.')
         "SourceDir"      = "$env:ZED_WORKSPACE"
         "AppxName"       = $appAppxName
     }
@@ -423,12 +411,11 @@ BuildRemoteServer
 MakeAppx
 SignZedAndItsFriends
 ZipZedAndItsFriendsDebug
-DownloadAMDGpuServices
 DownloadConpty
 CollectFiles
 BuildInstaller
 
-if($env:CI) {
+if ($env:CI -and -not $SkipSentry) {
     UploadToSentry
 }
 

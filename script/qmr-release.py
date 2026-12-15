@@ -13,29 +13,33 @@ import subprocess
 import sys
 import tarfile
 import tomllib
+from typing import NamedTuple
 import zipfile
 
 
-REPOSITORY = "Sanstoolow0513/qmr-zed"
-RELEASE_VERSION_PATTERN = re.compile(r"([1-9][0-9]{3})\.([1-9][0-9]?)\.([1-9][0-9]?)")
+REPOSITORY = "trash-maker-2027/Qmr-Zed"
+RELEASE_VERSION_PATTERN = re.compile(
+    r"([1-9][0-9]{3})\.([1-9][0-9]?)\.([1-9][0-9]?)(?:-pre\.([1-9][0-9]{0,4}))?"
+)
 CLIENT_ASSETS = (
     "QMRZed-x86_64.exe",
-    "QMRZed-aarch64.exe",
-    "Zed-x86_64.dmg",
-    "Zed-aarch64.dmg",
     "zed-linux-x86_64.tar.gz",
-    "zed-linux-aarch64.tar.gz",
     "bwrap-linux-x86_64.gz",
-    "bwrap-linux-aarch64.gz",
 )
 TARGETS = {
     "x86_64-unknown-linux-musl": ("linux", "x86_64", "gz"),
-    "aarch64-unknown-linux-musl": ("linux", "aarch64", "gz"),
-    "x86_64-apple-darwin": ("macos", "x86_64", "gz"),
-    "aarch64-apple-darwin": ("macos", "aarch64", "gz"),
     "x86_64-pc-windows-msvc": ("windows", "x86_64", "zip"),
-    "aarch64-pc-windows-msvc": ("windows", "aarch64", "zip"),
 }
+
+
+class ReleaseTrack(NamedTuple):
+    channel: str
+    branch: str
+    alias: str
+
+
+STABLE = ReleaseTrack("stable", "main", "stable")
+PREVIEW = ReleaseTrack("preview", "dev", "test")
 
 
 def run(*arguments):
@@ -52,16 +56,26 @@ def sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def release_track(version):
+    match = RELEASE_VERSION_PATTERN.fullmatch(version)
+    require(match is not None,
+            f"Invalid QMR release version {version!r}; expected YYYY.M.D or YYYY.M.D-pre.N")
+    try:
+        date(*map(int, match.groups()[:3]))
+    except ValueError as error:
+        raise ValueError(f"Invalid QMR release date in {version!r}: {error}") from error
+    serial = match[4]
+    if serial is None:
+        return STABLE
+    # The final Windows file version component is an unsigned 16-bit integer.
+    require(int(serial) <= 65535, f"Invalid QMR release number in {version!r}; expected 1..65535")
+    return PREVIEW
+
+
 def release_version(root=Path(".")):
     with (root / "crates/zed/Cargo.toml").open("rb") as source:
         version = tomllib.load(source)["package"]["version"]
-    match = RELEASE_VERSION_PATTERN.fullmatch(version)
-    require(match is not None, f"Invalid QMR release version {version!r}; expected YYYY.M.D")
-    try:
-        date(*map(int, match.groups()))
-    except ValueError as error:
-        raise ValueError(f"Invalid QMR release date in {version!r}: {error}") from error
-
+    release_track(version)
     with (root / "Cargo.lock").open("rb") as source:
         packages = tomllib.load(source).get("package", [])
     locked_versions = [
@@ -81,9 +95,29 @@ def release_identity(tag, commit=None):
     require(source_commit == tag_commit, "Checkout must point to the release tag")
     if commit is not None:
         require(source_commit == commit, "Checkout does not match the release source commit")
+    branch = release_track(version).branch
+    require(source_commit in run("git", "rev-list", "--first-parent", f"origin/{branch}").splitlines(),
+            f"Tag the release commit on the first-parent history of {branch}")
     require(not run("git", "status", "--porcelain", "--untracked-files=no"),
             "Release builds require a clean tracked source tree")
     return version, source_commit
+
+
+def release_notes(version, root=Path(".")):
+    path = root / "release-notes" / f"v{version}.md"
+    sections = {}
+    heading = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            heading = line[3:].strip()
+            require(heading in ("New Feats", "Bug Fix") and heading not in sections,
+                    f"{path}: unexpected or duplicate heading {heading!r}")
+            sections[heading] = False
+        elif heading and line.startswith("- ") and line[2:].strip():
+            sections[heading] = True
+    require(sections and all(sections.values()),
+            f"{path}: write a change under each New Feats or Bug Fix heading and omit empty sections")
+    return path
 
 
 def asset_name(target):
@@ -94,7 +128,7 @@ def asset_name(target):
 def package_server(arguments):
     version, commit = release_identity(arguments.tag, arguments.commit)
     system, _, extension = TARGETS[arguments.target]
-    binary_name = "remote_server.exe" if system == "windows" else "remote_server"
+    binary_name = "remote_server.exe" if system == "windows" else "remote_server.stripped"
     binary = Path("target") / arguments.target / "release" / binary_name
     require(binary.is_file(), f"Missing server binary: {binary}")
     binary_version = run(str(binary.resolve()), "version")
@@ -168,20 +202,22 @@ def validate_assets(directory, version, commit):
         elif name.startswith("zed-linux-"):
             with tarfile.open(path, "r:gz") as archive:
                 names = archive.getnames()
-            require(
-                any(member == "zed.app/libexec/zed-editor" or member.endswith("/libexec/zed-editor")
-                    for member in names),
-                f"{name}: missing libexec/zed-editor",
-            )
+            folder = "zed-preview.app" if release_track(version) == PREVIEW else "zed.app"
+            require(f"{folder}/libexec/zed-editor" in names,
+                    f"{name}: missing libexec/zed-editor in {folder}")
         elif name.endswith(".gz"):
             with gzip.open(path, "rb") as archive:
                 require(bool(archive.read(1)), f"Empty binary: {name}")
-        elif name.endswith(".dmg"):
-            require(path.stat().st_size >= 512, f"{name}: DMG is too small")
         expected_files.append(path)
-    (directory / "SHA256SUMS.txt").write_text(
-        "".join(f"{sha256(path)}  {path.name}\n" for path in sorted(expected_files)),
-        encoding="ascii",
+    checksums_path = directory / "SHA256SUMS.txt"
+    unexpected_files = set(directory.iterdir()).difference(expected_files, [checksums_path])
+    require(not unexpected_files,
+            f"Unexpected release assets: {', '.join(sorted(path.name for path in unexpected_files))}")
+    # Windows paths sort case-insensitively; match the Linux publisher byte for byte.
+    ordered_files = sorted(expected_files, key=lambda path: path.name)
+    checksums_path.write_text(
+        "".join(f"{sha256(path)}  {path.name}\n" for path in ordered_files),
+        encoding="ascii", newline="\n",
     )
     return expected_files
 
@@ -190,6 +226,7 @@ def main():
     parser = argparse.ArgumentParser(description="Package and validate QMR Zed release artifacts")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-version", help="Check the manifest and lockfile before tagging")
+    commands.add_parser("check-notes", help="Check the announcement for the manifest version and print its path")
     for name in ["check-tag", "package-server", "verify-assets"]:
         command = commands.add_parser(name)
         command.add_argument("--tag", required=True)
@@ -202,6 +239,9 @@ def main():
     if arguments.command == "check-version":
         print(f"v{release_version()}")
         return
+    if arguments.command == "check-notes":
+        print(release_notes(release_version()).as_posix())
+        return
     if arguments.command == "package-server":
         package_server(arguments)
         return
@@ -210,10 +250,13 @@ def main():
         files = validate_assets(arguments.directory, version, commit)
         print(f"Verified {len(files)} artifacts for {arguments.tag} at {commit}")
     elif "GITHUB_OUTPUT" in os.environ:
+        track = release_track(version)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"version={version}\ncommit={commit}\ntag={arguments.tag}\n")
+            output.write(f"channel={track.channel}\nalias={track.alias}\n")
     else:
-        print(f"{arguments.tag} {commit}")
+        track = release_track(version)
+        print(f"{arguments.tag} {commit} ({track.branch} -> {track.channel}, alias: {track.alias})")
 
 
 if __name__ == "__main__":

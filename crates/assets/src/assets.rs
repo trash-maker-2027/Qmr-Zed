@@ -185,6 +185,30 @@ mod bundled_fonts {
         }
 
         #[test]
+        fn bundled_maple_fonts_have_chinese_and_nerd_glyphs() -> Result<()> {
+            let mut count = 0;
+            for path in paths() {
+                let bundled = load(path)?.context("missing bundled font")?;
+                let face = ttf_parser::Face::parse(&bundled.data, 0)
+                    .map_err(|error| anyhow::anyhow!("{path}: {error:?}"))?;
+                for character in ['A', '中', '文', '\u{f120}'] {
+                    assert!(
+                        face.glyph_index(character).is_some(),
+                        "{path} missing {character}"
+                    );
+                }
+                assert_eq!(face.is_italic(), path.contains("Italic"));
+                assert_eq!(
+                    face.weight().to_number(),
+                    if path.contains("Bold") { 700 } else { 400 }
+                );
+                count += 1;
+            }
+            assert_eq!(count, 4);
+            Ok(())
+        }
+
+        #[test]
         fn public_assets_keep_font_paths_and_hashes() -> Result<()> {
             let listed = crate::Assets.list("fonts/maple-mono-nf-cn/")?;
             for path in paths() {

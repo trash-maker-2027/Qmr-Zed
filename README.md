@@ -12,7 +12,7 @@ servers, Git, collaboration and remote development.
 大纲、搜索和项目诊断位于“更多”。构建和测试可在所属项目的终端中运行。
 
 QMR Zed defaults to Simplified Chinese. Switch between **简体中文** and **English**
-in **Settings → General → Display Language** (设置 → 通用 → 显示语言), then restart
+in **Settings → General → Display Language** (设置 → 常规 → 界面语言), then restart
 to apply the change. The JSON setting is `"display_language": "zh-CN"` or `"en"`.
 Changing it in `settings.json` also shows a restart notification.
 
@@ -23,72 +23,132 @@ The interface and editor use this family by default, and terminals inherit the
 editor font unless overridden. Custom font settings remain supported. The
 original [font license](assets/fonts/maple-mono-nf-cn/LICENSE.txt) is included.
 
+### QMR Zed 与 QMR GPUI
+
+界面框架在组织内的 [Qmr-GPUI](https://github.com/trash-maker-2027/Qmr-GPUI) 仓库维护。
+普通构建只需检出 Qmr-Zed。Cargo 按 [Cargo.toml](Cargo.toml) 和
+[Cargo.lock](Cargo.lock) 中的完整提交 SHA 下载 GPUI，无需手动克隆第二个仓库。
+
+| 仓库 | 维护内容 |
+| --- | --- |
+| Qmr-Zed | 编辑器、终端协议、协作、字体文件、GitHub 发布包下载与应用打包 |
+| Qmr-GPUI | 窗口生命周期、平台输入、文字和图形渲染、公共 HTTP 接口与调度器 |
+
+两边都从各自的 `origin/dev` 开分支，PR 目标均为所在仓库的 `dev`。跨仓库修改先在
+Qmr-GPUI 验证并推送分支，再把本仓库 8 个 GPUI 依赖的 `rev` 一起改为同一个完整
+SHA。用 `cargo tree -p zed -i gpui --depth 1` 刷新锁文件，提交后验证：
+
+```powershell
+python .agents/skills/qmr-upstream/scripts/upstream_status.py --mode gpui --target HEAD
+cargo check --locked --workspace --all-targets
+```
+
+先合并 GPUI，再合并编辑器。如果压缩合并或变基改变了 GPUI 的提交 SHA，先改为
+`Qmr-GPUI/dev` 中可获取的提交，重新生成锁文件并复测，再删除 GPUI 开发分支。
+需要回退时，先在编辑器仓库一起还原依赖、锁文件和调用代码。首次拆分还要恢复
+原工作区中的库和构建配置。不要重写 GPUI 历史，旧版仍需按原 SHA 构建。
+
 ### QMR Zed releases
 
-Release assets use these names and package types:
+QMR Zed publishes x86_64 builds for Linux and Windows.
 
-- Windows: `QMRZed-x86_64.exe` and `QMRZed-aarch64.exe` (Inno Setup installers)
-- macOS: `Zed-x86_64.dmg` and `Zed-aarch64.dmg`
-- Linux: `zed-linux-x86_64.tar.gz` and `zed-linux-aarch64.tar.gz`
-- Linux sandbox: `bwrap-linux-x86_64.gz` and `bwrap-linux-aarch64.gz`
-- Remote servers for Linux, macOS, and Windows on x86_64 and aarch64
+| Platform | Editor package | Remote server |
+| --- | --- | --- |
+| Linux x86_64 | `zed-linux-x86_64.tar.gz` | `zed-remote-server-linux-x86_64.gz` |
+| Windows x86_64 | `QMRZed-x86_64.exe` (Inno Setup) | `zed-remote-server-windows-x86_64.zip` |
+
+Each release also includes the Linux sandbox binary (`bwrap-linux-x86_64.gz`),
+a JSON metadata file for each remote server, and `SHA256SUMS.txt`.
 
 The Windows editor is installed as `QMRZed.exe`, with the `qmrzed` command in
 its `bin` directory. The installed application uses its own install location, file
 associations, and `%APPDATA%\QMRZed` / `%LOCALAPPDATA%\QMRZed` data directories,
 separate from official Zed. Automatic updates to official Zed builds are
 disabled. Download updates from this fork's
-[releases](https://github.com/Sanstoolow0513/qmr-zed/releases).
+[releases](https://github.com/trash-maker-2027/Qmr-Zed/releases).
 
-These packages are unsigned: the fork does not have Apple or Azure signing
-certificates. Windows SmartScreen and macOS Gatekeeper show a warning. The
-Windows installer enables "Open with QMR Zed" for files, folders, folder
+Windows SmartScreen may display a warning for the unsigned installer. The
+installer enables "Open with QMR Zed" for files, folders, folder
 backgrounds, and drives by default. On Windows 11, these entries are available
 under **Show more options** even when the unsigned Explorer package cannot
 register. File and folder context menus can be disabled separately during setup.
 
-Build one platform locally with the upstream bundlers. Set
-`ZED_RELEASE_CHANNEL` to `stable`, `preview`, `nightly`, or `dev` first; when
-it is unset, the scripts use `crates/zed/RELEASE_CHANNEL`.
+To build a release package locally, run the bundler on an x86_64 host for that
+platform. Set `ZED_RELEASE_CHANNEL` to `stable`, `preview`, `nightly`, or
+`dev`. By default, the scripts use `crates/zed/RELEASE_CHANNEL`.
 
 ```powershell
 $env:ZED_RELEASE_CHANNEL = 'stable'
-pwsh -File script/bundle-windows.ps1
+pwsh -File script/bundle-windows.ps1 -Architecture x86_64
 ```
 
 ```bash
 export ZED_RELEASE_CHANNEL=stable
-./script/bundle-mac
 ./script/bundle-linux --skip-sentry
 ```
 
 Windows needs PowerShell 7, the MSVC Rust toolchain, Visual Studio C++ and
-CMake, the Windows SDK, and Inno Setup 6. macOS needs Xcode. Linux needs the
-packages installed by `script/linux`, including LLD 12 or newer.
+CMake, the Windows SDK, and Inno Setup 6. The Chinese messages match 6.7.
+For a portable installation, set `QMR_ISCC` to the full path to `ISCC.exe`.
+Linux needs the packages installed by `script/linux`, including LLD 12 or newer.
 
 SSH, WSL, and dev-container connections download matching remote servers from
-this fork's GitHub Release. QMR Zed uses `YYYY.M.D` release versions (for example,
-`2026.10.15`) for compatibility with the Windows installer. The version in
-`crates/zed/Cargo.toml` must match the `zed` package in `Cargo.lock`. Release
-tags add `v` to this version. The **QMR Zed release**
-workflow builds every client package and remote server from the same commit,
-then the static `bwrap` binaries. It publishes only after all of those assets
-pass validation. Linux servers are static musl binaries. A release version and
-its tag must never be reused for different source code.
+this fork's GitHub Release. QMR Zed uses `YYYY.M.D` for stable versions and
+`YYYY.M.D-pre.N` for previews. The version in `crates/zed/Cargo.toml` must match
+the `zed` package in `Cargo.lock`, including the preview suffix. Release tags
+add `v` to this version. The **QMR Zed release**
+workflow builds both editor packages and their remote servers from the same
+commit. A separate Linux job builds static `bwrap`. The workflow validates all
+assets before publishing. Linux servers are static musl binaries. A release
+version and its tag must never be reused for different source code. The
+`stable` and `test` Git tags point to published commits, not to separate
+download pages. Use the versioned release for downloads.
 
-Before tagging, run `python script/qmr-release.py check-version` to verify the
-two files and print the expected tag. Commit the reviewed changes, create the
-printed tag on that clean commit, and run
-`python script/qmr-release.py check-tag --tag vYYYY.M.D` with the actual tag.
-Push the tag to `origin` to start the workflow. The workflow also supports a
-manual run against an existing tag, and checks the remote tag against the
-built commit before publishing. It requires no upstream credentials or private
-runners. A locally built client needs the matching fork Release before its first
-remote connection can download the server. The client reports an error when the
-matching fork Release is missing.
+The workflow also supports a manual run against an existing tag and checks the
+remote tag against the built commit before publishing. It requires no upstream
+credentials or private runners. A locally built client needs the matching fork
+Release before its first remote connection can download the server. The client
+reports an error when the matching fork Release is missing.
+
+### QMR Zed 发版流程
+
+两个渠道都提供 Linux x86_64 和 Windows x86_64 的客户端、远程服务器及校验文件。
+
+| 渠道标签 | 发版 PR 合入 | 不可变版本标签 | 构建渠道 | 发布结果 |
+| --- | --- | --- | --- | --- |
+| [`test`](https://github.com/trash-maker-2027/Qmr-Zed/tree/test) 测试版 | `dev` | `vYYYY.M.D-pre.N` | `preview` | GitHub Pre-release，不替换 Latest，不改动 `main` |
+| [`stable`](https://github.com/trash-maker-2027/Qmr-Zed/tree/stable) 稳定版 | `main` | `vYYYY.M.D` | `stable` | GitHub 正式版，设为 Latest，发布后同步回 `dev` |
+
+测试版在 Windows 上显示为 **QMR Zed Preview**，Linux 压缩包解压为 `zed-preview.app`。两种版本默认共用用户配置；如需隔离，启动测试版时加上 `--user-data-dir <独立目录>`。
+
+发布工作流使用预编译的 `cargo-about` 生成许可证清单。升级时，更新
+[`script/licenses/cargo-about-version`](script/licenses/cargo-about-version) 和
+[工作流](.github/workflows/qmr_release.yml) 中 Windows、Linux 两个压缩包的 `cargo_about_sha256`。
+本地脚本在找不到对应版本时会用 Cargo 安装。
+
+1. **准备版本。** 日常开发从最新的 `origin/dev` 开分支，通过 PR 合回 `dev`。发版时从选定的 `dev` 提交开 `release/<版本号>` 分支，更新 `crates/zed/Cargo.toml` 和 `Cargo.lock` 中的 `zed` 版本。日期不补零；测试版的 `N` 从 1 开始，同日递增，最大为 65535。转为稳定版时另开正式发版 PR，使用不带后缀的版本，重新构建；不移动已有版本标签。
+2. **撰写公告。** 准备发版 PR 的助手对照上一版标签，写入 `release-notes/v<版本号>.md`。稳定版对比上一稳定版，测试版对比最近一次测试版或其后发布的稳定版。使用 `## New Feats` 和 `## Bug Fix`，每条用一句中文说明用户能看到的变化，省略没有内容的栏目。[公告示例](release-notes/v2026.12.2.md)
+3. **合并和打标签。** 运行下方检查，通过 PR 合入表中指定的分支并保留合并提交。拉取最新远程分支，在合并提交上创建 `check-version` 输出的版本标签；`check-tag` 会校验版本、锁文件、标签提交和目标分支的第一父提交历史。仅推送这个版本标签到 `origin`。
+
+```bash
+# 发版 PR 合并前
+python script/qmr-release.py check-version
+python script/qmr-release.py check-notes
+python script/test-qmr-release.py
+
+# 合并后，将 MERGE_COMMIT 设为发版 PR 的合并提交
+git fetch --no-tags origin dev main
+git switch --detach "$MERGE_COMMIT"
+tag=$(python script/qmr-release.py check-version)
+git tag -a "$tag" -m "QMR Zed $tag"
+python script/qmr-release.py check-tag --tag "$tag" && git push origin "refs/tags/$tag"
+```
+
+4. **发布。** 工作流验证客户端、远程服务器和校验文件后发布 Release，再将对应的渠道标签更新到这次发布的提交。`stable` 和 `test` 不触发构建，不要手动移动它们。下载请使用[版本发布页](https://github.com/trash-maker-2027/Qmr-Zed/releases)。Windows 安装包显示完整版本号，文件版本用第四段数字记录测试序号。
+5. **重试与同步。** 构建中断时，在原工作流重跑失败任务；若源码要改，用新版本号。发布后只有渠道标签更新失败时，单独重跑 `update-channel`。正式版发布后，`sync-dev` 优先快进，期间有新开发时保留双方提交。遇到冲突，从最新 `dev` 开同步分支，合入已发布标签并解决冲突，再通过 PR 合回 `dev`。若推送时 `dev` 刚有更新，可重跑同步任务。
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+[![QMR Zed release](https://github.com/trash-maker-2027/Qmr-Zed/actions/workflows/qmr_release.yml/badge.svg)](https://github.com/trash-maker-2027/Qmr-Zed/actions/workflows/qmr_release.yml)
 
 QMR Zed is based on Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
 

@@ -96,7 +96,7 @@ Currently the inspector has special rendering in the UI, but maybe it could just
 
 ## Pull more inspector logic out of GPUI
 
-Currently `crates/gpui/inspector.rs` and `crates/inspector_ui/inspector.rs` are quite entangled.  It seems cleaner to pull as much logic a possible out of GPUI.
+The [GPUI inspector](https://github.com/trash-maker-2027/Qmr-GPUI/blob/1c184b4e7f071d0aa663066f82081a0603e6c9f8/crates/gpui/src/inspector.rs) and [the editor inspector](src/inspector.rs) are tightly coupled. Move editor-specific logic into `inspector_ui`.
 
 ## Cleaner lifecycle for inspector state viewers / editors
 

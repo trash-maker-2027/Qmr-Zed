@@ -88,8 +88,8 @@ use lsp::{
 pub use lsp_command::EditPredictionDefinition;
 use lsp_command::*;
 use lsp_store::{CompletionDocumentation, LspFormatTarget, OpenLspBufferHandle};
+use managed_resources::ManagedResourceStore;
 pub use manifest_tree::ManifestProvidersStore;
-use node_runtime::NodeRuntime;
 use parking_lot::Mutex;
 pub use prettier_store::PrettierStore;
 use project_settings::{ProjectSettings, SettingsObserver, SettingsObserverEvent};
@@ -111,6 +111,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     future::Future,
+    mem,
     ops::{Not as _, Range},
     path::{Path, PathBuf},
     pin::pin,
@@ -122,7 +123,7 @@ use std::{
 use terminals::Terminals;
 use text::{Anchor, BufferId, Rope};
 use util::{
-    ResultExt as _, maybe,
+    ResultExt as _, canonical_float_bits, maybe,
     path_list::PathList,
     paths::{PathStyle, SanitizedPath},
     rel_path::RelPath,
@@ -219,7 +220,7 @@ pub struct Project {
     git_diff_debouncer: DebouncedDelay<Self>,
     remotely_created_models: Arc<Mutex<RemotelyCreatedModels>>,
     terminals: Terminals,
-    node: Option<NodeRuntime>,
+    node: Option<Entity<ManagedResourceStore>>,
     search_history: SearchHistory,
     search_included_history: SearchHistory,
     search_excluded_history: SearchHistory,
@@ -296,6 +297,7 @@ enum ProjectClientState {
     /// Multi-player mode but working on a remote project.
     Collab {
         sharing_has_stopped: bool,
+        host_reconnected: bool,
         capability: Capability,
         remote_id: u64,
         replica_id: ReplicaId,
@@ -307,6 +309,21 @@ enum ProjectClientState {
 pub struct ToastLink {
     pub label: &'static str,
     pub url: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct ResourceApprovalRequest {
+    pub request: managed_resources::ResourcePermissionRequest,
+    pub can_persist_in_user_settings: bool,
+    pub response: async_channel::Sender<bool>,
+}
+
+impl PartialEq for ResourceApprovalRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.request == other.request
+            && self.can_persist_in_user_settings == other.can_persist_in_user_settings
+            && self.response.same_channel(&other.response)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -340,6 +357,7 @@ pub enum Event {
         notification_id: SharedString,
     },
     LanguageServerPrompt(LanguageServerPromptRequest),
+    ResourceApproval(ResourceApprovalRequest),
     LanguageServerShowDocument(LanguageServerShowDocumentRequest),
     LanguageNotFound(Entity<Buffer>),
     ActiveEntryChanged(Option<ProjectEntryId>),
@@ -969,10 +987,10 @@ impl Eq for DocumentColor {}
 impl std::hash::Hash for DocumentColor {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.lsp_range.hash(state);
-        self.color.red.to_bits().hash(state);
-        self.color.green.to_bits().hash(state);
-        self.color.blue.to_bits().hash(state);
-        self.color.alpha.to_bits().hash(state);
+        canonical_float_bits(self.color.red).hash(state);
+        canonical_float_bits(self.color.green).hash(state);
+        canonical_float_bits(self.color.blue).hash(state);
+        canonical_float_bits(self.color.alpha).hash(state);
         self.resolved.hash(state);
         self.color_presentations.hash(state);
     }
@@ -1205,7 +1223,7 @@ impl Project {
 
     pub fn local(
         client: Arc<Client>,
-        node: NodeRuntime,
+        node: Entity<ManagedResourceStore>,
         user_store: Entity<UserStore>,
         languages: Arc<LanguageRegistry>,
         fs: Arc<dyn Fs>,
@@ -1354,7 +1372,7 @@ impl Project {
     pub fn remote(
         remote: Entity<RemoteClient>,
         client: Arc<Client>,
-        node: NodeRuntime,
+        node: Entity<ManagedResourceStore>,
         user_store: Entity<UserStore>,
         languages: Arc<LanguageRegistry>,
         fs: Arc<dyn Fs>,
@@ -1551,6 +1569,7 @@ impl Project {
             remote_proto.add_entity_message_handler(Self::handle_toast);
             remote_proto.add_entity_message_handler(Self::handle_telemetry_event);
             remote_proto.add_entity_request_handler(Self::handle_language_server_prompt_request);
+            remote_proto.add_entity_request_handler(Self::handle_resource_approval_request);
             remote_proto
                 .add_entity_request_handler(Self::handle_language_server_show_document_request);
             remote_proto.add_entity_message_handler(Self::handle_hide_toast);
@@ -1739,6 +1758,7 @@ impl Project {
                 collab_client: client.clone(),
                 client_state: ProjectClientState::Collab {
                     sharing_has_stopped: false,
+                    host_reconnected: false,
                     capability: Capability::ReadWrite,
                     remote_id,
                     replica_id,
@@ -1879,7 +1899,7 @@ impl Project {
         let project = cx.update(|cx| {
             Project::local(
                 client,
-                node_runtime::NodeRuntime::unavailable(),
+                cx.new(|_| ManagedResourceStore::default()),
                 user_store,
                 Arc::new(languages),
                 fs,
@@ -1939,7 +1959,7 @@ impl Project {
         let project = cx.update(|cx| {
             Project::local(
                 client,
-                node_runtime::NodeRuntime::unavailable(),
+                cx.new(|_| ManagedResourceStore::default()),
                 user_store,
                 Arc::new(languages),
                 fs,
@@ -1971,6 +1991,7 @@ impl Project {
     pub fn mark_as_collab_for_testing(&mut self) {
         self.client_state = ProjectClientState::Collab {
             sharing_has_stopped: false,
+            host_reconnected: false,
             capability: Capability::ReadWrite,
             remote_id: 0,
             replica_id: clock::ReplicaId::new(1),
@@ -2059,7 +2080,7 @@ impl Project {
     }
 
     #[inline]
-    pub fn node_runtime(&self) -> Option<&NodeRuntime> {
+    pub fn managed_resources(&self) -> Option<&Entity<ManagedResourceStore>> {
         self.node.as_ref()
     }
 
@@ -2654,6 +2675,9 @@ impl Project {
         if let Some(remote_id) = self.remote_id() {
             self.git_store.update(cx, |git_store, cx| {
                 git_store.shared(remote_id, self.collab_client.clone().into(), cx)
+            });
+            self.settings_observer.update(cx, |settings_observer, cx| {
+                settings_observer.shared(remote_id, self.collab_client.clone().into(), cx)
             });
         }
         cx.emit(Event::Reshared);
@@ -3633,7 +3657,7 @@ impl Project {
 
     fn on_remote_client_event(
         &mut self,
-        _: Entity<RemoteClient>,
+        remote: Entity<RemoteClient>,
         event: &remote::RemoteClientEvent,
         cx: &mut Context<Self>,
     ) {
@@ -3650,7 +3674,12 @@ impl Project {
                 });
                 cx.emit(Event::DisconnectedFromRemote { server_not_running });
             }
-            &remote::RemoteClientEvent::Reconnected => {}
+            &remote::RemoteClientEvent::Reconnected => {
+                if let Some(store) = cx.try_global::<SettingsStore>() {
+                    SettingsObserver::send_user_settings(&remote.read(cx).proto_client(), store)
+                        .log_err();
+                }
+            }
         }
     }
 
@@ -5266,6 +5295,12 @@ impl Project {
             });
 
             if is_host {
+                if let ProjectClientState::Collab {
+                    host_reconnected, ..
+                } = &mut this.client_state
+                {
+                    *host_reconnected = true;
+                }
                 this.buffer_store
                     .update(cx, |buffer_store, _| buffer_store.discard_incomplete());
                 this.enqueue_buffer_ordered_message(BufferOrderedMessage::Resync)
@@ -5316,11 +5351,18 @@ impl Project {
         this.update(&mut cx, |this, cx| {
             // Don't handle messages that were sent before the response to us joining the project
             if envelope.message_id > this.join_project_response_message_id {
+                let host_reconnected = match &mut this.client_state {
+                    ProjectClientState::Collab {
+                        host_reconnected, ..
+                    } => mem::take(host_reconnected),
+                    ProjectClientState::Local | ProjectClientState::Shared { .. } => false,
+                };
                 cx.update_global::<SettingsStore, _>(|store, cx| {
                     for worktree_metadata in &envelope.payload.worktrees {
-                        store
-                            .clear_local_settings(WorktreeId::from_proto(worktree_metadata.id), cx)
-                            .log_err();
+                        let worktree_id = WorktreeId::from_proto(worktree_metadata.id);
+                        if host_reconnected || this.worktree_for_id(worktree_id, cx).is_none() {
+                            store.clear_local_settings(worktree_id, cx).log_err();
+                        }
                     }
                 });
 
@@ -5379,6 +5421,32 @@ impl Project {
                 .log_err();
         });
         Ok(())
+    }
+
+    async fn handle_resource_approval_request(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::ResourceApprovalRequest>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::ResourceApprovalResponse> {
+        let request = serde_json::from_str(&envelope.payload.request_json)?;
+        let (response, receiver) = async_channel::bounded(1);
+        this.update(&mut cx, |_, cx| {
+            // The host cannot see the desktop's active profile or OS overrides, so a rule saved
+            // in the base user file must also take effect under the desktop's own layering.
+            let can_persist_in_user_settings = envelope.payload.can_persist_in_user_settings
+                && cx
+                    .try_global::<SettingsStore>()
+                    .is_some_and(|store| store.can_persist_user_resource_rule(cx));
+            cx.emit(Event::ResourceApproval(ResourceApprovalRequest {
+                request,
+                can_persist_in_user_settings,
+                response,
+            }));
+        });
+        drop(this);
+        Ok(proto::ResourceApprovalResponse {
+            allowed: receiver.recv().await.unwrap_or(false),
+        })
     }
 
     async fn handle_language_server_prompt_request(
@@ -6789,5 +6857,47 @@ fn proto_to_prompt(level: proto::language_server_prompt_request::Level) -> gpui:
         proto::language_server_prompt_request::Level::Info(_) => gpui::PromptLevel::Info,
         proto::language_server_prompt_request::Level::Warning(_) => gpui::PromptLevel::Warning,
         proto::language_server_prompt_request::Level::Critical(_) => gpui::PromptLevel::Critical,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher, RandomState};
+
+    use super::*;
+
+    #[test]
+    fn document_color_hash_agrees_with_equality_on_signed_zero() {
+        let color = DocumentColor {
+            lsp_range: lsp::Range::default(),
+            color: lsp::Color {
+                red: 0.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 0.0,
+            },
+            resolved: false,
+            color_presentations: Vec::new(),
+        };
+        let hasher = RandomState::new();
+        for [red, green, blue, alpha] in [
+            [-0.0, 0.0, 0.0, 0.0],
+            [0.0, -0.0, 0.0, 0.0],
+            [0.0, 0.0, -0.0, 0.0],
+            [0.0, 0.0, 0.0, -0.0],
+            [-0.0; 4],
+        ] {
+            let negated = DocumentColor {
+                color: lsp::Color {
+                    red,
+                    green,
+                    blue,
+                    alpha,
+                },
+                ..color.clone()
+            };
+            assert_eq!(color, negated);
+            assert_eq!(hasher.hash_one(&color), hasher.hash_one(&negated));
+        }
     }
 }

@@ -71,6 +71,7 @@ let
         "extensions"
         "script"
         "tooling"
+        "vendor"
         "Cargo.toml"
         ".config" # nextest?
         ".cargo"
@@ -210,7 +211,7 @@ let
         (darwinMinVersionHook "10.15")
       ];
 
-      cargoExtraArgs = "-p zed -p cli --locked --features=gpui_platform/runtime_shaders";
+      cargoExtraArgs = "-p zed -p cli --locked --features=zed/runtime_shaders";
 
       stdenv =
         pkgs:

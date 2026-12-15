@@ -10,9 +10,9 @@ use editor::actions::{
 use editor::code_context_menus::{CodeContextMenu, ContextMenuOrigin};
 use editor::{Editor, EditorSettings};
 use gpui::{
-    Action, Anchor, AnchoredPositionMode, AnyElement, ClickEvent, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, ParentElement, Render, Styled,
-    Subscription, WeakEntity, Window, anchored, deferred, point,
+    Action, Anchor, AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, ParentElement, Render, Styled, Subscription, WeakEntity, Window,
+    anchored, deferred,
 };
 use project::project_settings::{DiagnosticSeverity, ProjectSettings};
 use search::{BufferSearchBar, buffer_search};
@@ -179,13 +179,19 @@ impl QuickActionBar {
                         }),
                 )
                 .children(code_action_element.map(|menu| {
-                    deferred(
-                        anchored()
-                            .position_mode(AnchoredPositionMode::Local)
-                            .position(point(px(20.), px(20.)))
-                            .anchor(Anchor::TopRight)
-                            .child(menu),
-                    )
+                    // Anchored uses its own layout origin; this zero-sized child pins that
+                    // origin to the button's bottom-right corner.
+                    div()
+                        .absolute()
+                        .top_full()
+                        .right_0()
+                        .size_0()
+                        .child(deferred(
+                            anchored()
+                                .anchor(Anchor::TopRight)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(menu),
+                        ))
                 }))
         });
 

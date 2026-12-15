@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use strum::IntoEnumIterator;
+use tree_sitter::{Query, QueryError};
 
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, strum::EnumIter, strum::EnumString, strum::IntoStaticStr,
@@ -120,7 +121,41 @@ pub struct LanguageQueries {
     pub text_objects: Option<Cow<'static, str>>,
 }
 
+pub struct PendingQuery<'a> {
+    pub(crate) query_file: QueryFile,
+    pub(crate) source: &'a str,
+    pub(crate) query: Option<Result<Query, QueryError>>,
+}
+
+impl PendingQuery<'_> {
+    pub fn compile(&mut self, language: &tree_sitter::Language) {
+        self.query = Some(Query::new(language, self.source));
+    }
+}
+
 impl LanguageQueries {
+    pub fn pending(&self) -> Vec<PendingQuery<'_>> {
+        [
+            (QueryFile::Highlights, &self.highlights),
+            (QueryFile::Brackets, &self.brackets),
+            (QueryFile::Indents, &self.indents),
+            (QueryFile::Outline, &self.outline),
+            (QueryFile::Injections, &self.injections),
+            (QueryFile::Overrides, &self.overrides),
+            (QueryFile::Redactions, &self.redactions),
+            (QueryFile::TextObjects, &self.text_objects),
+        ]
+        .into_iter()
+        .filter_map(|(query_file, source)| {
+            Some(PendingQuery {
+                query_file,
+                source: source.as_deref()?,
+                query: None,
+            })
+        })
+        .collect()
+    }
+
     pub fn from_files(files: impl IntoIterator<Item = QueryFileContents>) -> Self {
         let mut queries = Self::default();
         for QueryFileContents {

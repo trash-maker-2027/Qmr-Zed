@@ -4455,7 +4455,8 @@ async fn test_collapse_selected_entry_does_not_scroll_visible_parent(cx: &mut Te
                 "f.rs": "",
             }
         }),
-        size(px(800.), px(160.)),
+        // Even with the compact tree rows, placing the sixth row at the bottom must scroll.
+        size(px(800.), px(120.)),
         cx,
     )
     .await;
@@ -5381,7 +5382,7 @@ async fn test_external_paths_for_dragged_selection_resolves_folded_directory(
 
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
-        "/root",
+        path!("/root"),
         json!({
             "a": {
                 "b": {
@@ -5394,7 +5395,7 @@ async fn test_external_paths_for_dragged_selection_resolves_folded_directory(
     )
     .await;
 
-    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace = window
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
@@ -5428,7 +5429,10 @@ async fn test_external_paths_for_dragged_selection_resolves_folded_directory(
         })
         .unwrap();
 
-    assert_eq!(paths.entries(), &[(PathBuf::from("/root/a/b"), true)]);
+    assert_eq!(
+        paths.entries(),
+        &[(PathBuf::from(path!("/root/a/b")), true)]
+    );
 }
 
 #[gpui::test]
@@ -6009,7 +6013,7 @@ async fn test_range_selection_drag_moves_entire_folded_directories(cx: &mut Test
     // directory, which the range selection must still widen to the whole row.
     for (range_selection, source_click_modifiers, copy, (source_path, target_path)) in iproduct!(
         [RangeSelection::ShiftClick, RangeSelection::ShiftArrows],
-        [Modifiers::none(), Modifiers::secondary_key()],
+        [Modifiers::none(), cx.read(Modifiers::secondary_key)],
         [false, true],
         [
             ("project/root/a", "project/root/other"),
@@ -6390,7 +6394,7 @@ fn test_explain_move_error() {
             i18n::Locale::SimplifiedChinese,
         )
         .to_string(),
-        "无法将 `a/1.json` 移动到 `1.json`。目标位置已存在文件或文件夹。"
+        "无法将 `a/1.json` 移动到 `1.json`：目标位置已存在同名文件或文件夹。"
     );
 }
 

@@ -1757,13 +1757,16 @@ mod tests {
             let snapshot = editor.display_snapshot(cx);
             editor.multi_buffer_visible_range(&snapshot, cx)
         });
-        let expected = lens_lines.into_iter()
-            .filter(|row| (visible.start.row..=visible.end.row).contains(row) && !initial_resolved.contains(row))
+        let expected = lens_lines
+            .into_iter()
+            .filter(|row| {
+                (visible.start.row..=visible.end.row).contains(row)
+                    && !initial_resolved.contains(row)
+            })
             .collect::<HashSet<_>>();
         assert!(expected.contains(&90));
         assert!(!expected.contains(&50));
         assert_eq!(after_scroll_resolved, expected);
-
     }
 
     fn code_lens_assertion_text(editor: &Editor, cx: &ui::App) -> String {

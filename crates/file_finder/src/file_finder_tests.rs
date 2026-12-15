@@ -400,6 +400,152 @@ async fn test_absolute_paths(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(target_os = "windows")]
+#[gpui::test]
+async fn test_windows_local_absolute_path_in_worktree(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    bind_default_keymap(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            r"C:\",
+            json!({ "project": { "nested.log": "first\nsecond" } }),
+        )
+        .await;
+    let project = Project::test(app_state.fs.clone(), [Path::new(r"C:\project")], cx).await;
+    let (picker, workspace, cx) = build_find_picker(project, cx);
+    assert_eq!(
+        search_file_paths(&picker, r"C:\project\nested.log:2:3", cx).await,
+        vec![Some(PathBuf::from(r"C:\project\nested.log"))]
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let editor = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("a Windows local absolute path should still open");
+    editor.update(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "first\nsecond");
+        assert_eq!(
+            editor
+                .selections
+                .newest::<Point>(&editor.display_snapshot(cx))
+                .head(),
+            Point::new(1, 2)
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_remote_unix_absolute_path_in_worktree(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    cx.update(|cx| release_channel::init("0.0.0".parse().unwrap(), cx));
+    server_cx.update(|cx| release_channel::init("0.0.0".parse().unwrap(), cx));
+    let app_state = init_test(cx);
+    bind_default_keymap(cx);
+    let server_app_state = init_test(server_cx);
+    let remote_path = "/tmp/file-finder.log";
+    server_app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/tmp",
+            json!({ "file-finder.log": "remote log\nsecond line" }),
+        )
+        .await;
+
+    let (options, session, _) = RemoteClient::fake_server(cx, server_cx);
+    cx.update(|cx| {
+        remote::MockConnection::set_path_style(&options, PathStyle::Unix, cx);
+        // The in-process server canonicalizes its root with the host's separators.
+        // A Unix server would send Unix paths in all snapshots of the worktree.
+        #[cfg(windows)]
+        remote::MockConnection::intercept_messages(
+            &options,
+            cx,
+            |_| {},
+            |envelope| {
+                use client::proto::envelope::Payload;
+                match envelope.payload.as_mut() {
+                    Some(Payload::AddWorktreeResponse(response)) => {
+                        response.canonicalized_path =
+                            response.canonicalized_path.replace('\\', "/");
+                    }
+                    Some(Payload::UpdateProject(update)) => {
+                        for tree in &mut update.worktrees {
+                            tree.abs_path = tree.abs_path.replace('\\', "/");
+                        }
+                    }
+                    Some(Payload::UpdateWorktree(update)) => {
+                        update.abs_path = update.abs_path.replace('\\', "/");
+                    }
+                    _ => {}
+                }
+            },
+        );
+    });
+    server_cx.update(HeadlessProject::init);
+    let _headless_project = server_cx.new(|cx| {
+        HeadlessProject::new(
+            HeadlessAppState {
+                session,
+                fs: server_app_state.fs.clone(),
+                http_client: server_app_state.client.http_client(),
+                managed_resources: server_app_state.managed_resources.clone(),
+                languages: server_app_state.languages.clone(),
+                extension_host_proxy: Arc::default(),
+                startup_time: std::time::Instant::now(),
+            },
+            false,
+            cx,
+        )
+    });
+    let remote = RemoteClient::connect_mock(options, cx).await;
+    let project = cx.update(|cx| {
+        Project::init(&app_state.client, cx);
+        Project::remote(
+            remote,
+            app_state.client.clone(),
+            app_state.managed_resources.clone(),
+            app_state.user_store.clone(),
+            app_state.languages.clone(),
+            app_state.fs.clone(),
+            false,
+            cx,
+        )
+    });
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(Path::new("/tmp"), true, cx)
+        })
+        .await
+        .unwrap();
+
+    let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        let workspace =
+            cx.new(|cx| Workspace::new(None, project.clone(), app_state.clone(), window, cx));
+        window.focus(&workspace.read(cx).focus_handle(cx), cx);
+        MultiWorkspace::new(workspace, window, cx)
+    });
+    let workspace = multi_workspace.read_with(cx, |workspace, _| workspace.workspace().clone());
+    let picker = open_file_picker(&workspace, cx);
+    assert_eq!(
+        search_file_paths(&picker, remote_path, cx).await,
+        vec![Some(PathBuf::from(remote_path))]
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let editor = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("the remote file should open in the existing workspace");
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "remote log\nsecond line")
+    });
+}
+
 #[gpui::test]
 async fn test_complex_path(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
@@ -3136,6 +3282,39 @@ async fn test_keep_opened_file_on_top_of_search_results_and_select_next_one(
 }
 
 #[gpui::test]
+async fn test_skip_active_file_matched_by_directory(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project_panel.get_or_insert_default().hide_root = Some(true);
+            });
+        });
+    });
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/root"),
+            json!({ "folder": { "first.txt": "", "second.txt": "" } }),
+        )
+        .await;
+
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+    open_queried_buffer("first", 1, "first.txt", &workspace, cx).await;
+    let picker = open_file_picker(&workspace, cx);
+    simulate_input(cx, "folder");
+    picker.update(cx, |finder, _| {
+        assert_match_at_position(finder, 0, "first.txt");
+        assert_match_selection(finder, 1, "second.txt");
+    });
+}
+
+#[gpui::test]
 async fn test_setting_auto_select_first_and_select_active_file(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
 
@@ -3574,10 +3753,12 @@ async fn test_deleted_remote_history_items_not_shown(
     let _headless_project = server_cx.new(|cx| {
         HeadlessProject::new(
             HeadlessAppState {
-                session,
+                session: session.clone(),
                 fs: server_app_state.fs.clone(),
                 http_client: server_app_state.client.http_client(),
-                node_runtime: server_app_state.node_runtime.clone(),
+                managed_resources: remote_server::HeadlessProject::create_managed_resources(
+                    session, cx,
+                ),
                 languages: server_app_state.languages.clone(),
                 extension_host_proxy: Arc::default(),
                 startup_time: std::time::Instant::now(),
@@ -3594,7 +3775,7 @@ async fn test_deleted_remote_history_items_not_shown(
         Project::remote(
             remote,
             app_state.client.clone(),
-            app_state.node_runtime.clone(),
+            app_state.managed_resources.clone(),
             app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
@@ -4458,7 +4639,7 @@ async fn test_keeps_file_finder_open_after_modifier_keys_release(cx: &mut gpui::
 
     open_queried_buffer("1", 1, "1.txt", &workspace, cx).await;
 
-    cx.simulate_modifiers_change(Modifiers::secondary_key());
+    cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
     open_file_picker(&workspace, cx);
 
     cx.simulate_modifiers_change(Modifiers::none());
@@ -4489,7 +4670,7 @@ async fn test_opens_file_on_modifier_keys_release(cx: &mut gpui::TestAppContext)
     open_queried_buffer("1", 1, "1.txt", &workspace, cx).await;
     open_queried_buffer("2", 1, "2.txt", &workspace, cx).await;
 
-    cx.simulate_modifiers_change(Modifiers::secondary_key());
+    cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
     let picker = open_file_picker(&workspace, cx);
     picker.update(cx, |finder, _| {
         assert_eq!(finder.delegate.matches.len(), 2);
@@ -4532,7 +4713,7 @@ async fn test_switches_between_release_norelease_modes_on_forward_nav(
     open_queried_buffer("2", 1, "2.txt", &workspace, cx).await;
 
     // Open with a shortcut
-    cx.simulate_modifiers_change(Modifiers::secondary_key());
+    cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
     let picker = open_file_picker(&workspace, cx);
     picker.update(cx, |finder, _| {
         assert_eq!(finder.delegate.matches.len(), 2);
@@ -4553,7 +4734,7 @@ async fn test_switches_between_release_norelease_modes_on_forward_nav(
 
     // Back to navigation with initial shortcut
     // Open file on modifiers release
-    cx.simulate_modifiers_change(Modifiers::secondary_key());
+    cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
     cx.dispatch_action(ToggleFileFinder::default());
     cx.simulate_modifiers_change(Modifiers::none());
     cx.read(|cx| {
@@ -4591,7 +4772,7 @@ async fn test_switches_between_release_norelease_modes_on_backward_nav(
     open_queried_buffer("3", 1, "3.txt", &workspace, cx).await;
 
     // Open with a shortcut
-    cx.simulate_modifiers_change(Modifiers::secondary_key());
+    cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
     let picker = open_file_picker(&workspace, cx);
     picker.update(cx, |finder, _| {
         assert_eq!(finder.delegate.matches.len(), 3);
@@ -4614,7 +4795,7 @@ async fn test_switches_between_release_norelease_modes_on_backward_nav(
 
     // Back to navigation with initial shortcut
     // Open file on modifiers release
-    cx.simulate_modifiers_change(Modifiers::secondary_key());
+    cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
     cx.dispatch_action(SelectPrevious); // <-- File Finder's SelectPrevious, not menu's
     cx.simulate_modifiers_change(Modifiers::none());
     cx.read(|cx| {
@@ -4645,7 +4826,7 @@ async fn test_extending_modifiers_does_not_confirm_selection(cx: &mut gpui::Test
 
     open_queried_buffer("1", 1, "1.txt", &workspace, cx).await;
 
-    cx.simulate_modifiers_change(Modifiers::secondary_key());
+    cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
     open_file_picker(&workspace, cx);
 
     cx.simulate_modifiers_change(Modifiers::command_shift());
@@ -4993,6 +5174,46 @@ pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
 
 fn test_path_position(test_str: &str) -> FileSearchQuery {
     parse_file_search_query(test_str)
+}
+
+fn bind_default_keymap(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let asset = if cfg!(target_os = "macos") {
+            "keymaps/default-macos.json"
+        } else if cfg!(target_os = "windows") {
+            "keymaps/default-windows.json"
+        } else {
+            "keymaps/default-linux.json"
+        };
+        let bindings = settings::KeymapFile::load_asset_allow_partial_failure(asset, cx).unwrap();
+        cx.bind_keys(bindings);
+    });
+}
+
+async fn search_file_paths(
+    picker: &Entity<Picker<FileFinderDelegate>>,
+    query: &str,
+    cx: &mut VisualTestContext,
+) -> Vec<Option<PathBuf>> {
+    picker.update_in(cx, |picker, window, cx| picker.set_query(query, window, cx));
+    cx.run_until_parked();
+    cx.condition(picker, |picker, _| {
+        !picker
+            .delegate
+            .search_in_flight
+            .load(atomic::Ordering::Relaxed)
+    })
+    .await;
+    cx.run_until_parked();
+    picker.read_with(cx, |picker, cx| {
+        picker
+            .delegate
+            .matches
+            .matches
+            .iter()
+            .map(|entry| entry.abs_path(&picker.delegate.project, cx))
+            .collect()
+    })
 }
 
 fn build_find_picker(

@@ -902,7 +902,7 @@ impl EditorElement {
         editor_with_selections.update(cx, |editor, cx| {
             if editor.show_local_selections {
                 let mut layouts = Vec::new();
-                let newest = editor.selections.newest(&editor.display_snapshot(cx));
+                let newest = editor.selections.newest(&snapshot.display_snapshot);
                 for selection in local_selections.iter().cloned() {
                     let is_empty = selection.start == selection.end;
                     let is_newest = selection == newest;
@@ -1066,48 +1066,71 @@ impl EditorElement {
         (selections, active_rows, newest_selection_head)
     }
 
-    fn collect_cursors(
+    fn collect_scrollbar_cursors(
         &self,
         snapshot: &EditorSnapshot,
-        cx: &mut App,
-    ) -> Vec<(DisplayPoint, Hsla)> {
+        visible_row_range: &Range<DisplayRow>,
+        cx: &App,
+    ) -> ScrollbarCursors {
+        const MARKER_LIMIT: usize = 100;
+
         let editor = self.editor.read(cx);
-        let mut cursors = Vec::new();
+        let mut remote_heads = Vec::new();
         let mut skip_local = false;
-        let mut add_cursor = |anchor: Anchor, color| {
-            cursors.push((anchor.to_display_point(&snapshot.display_snapshot), color));
-        };
-        // Remote cursors
         if let Some(collaboration_hub) = &editor.collaboration_hub {
             for remote_selection in snapshot.remote_selections_in_range(
                 &(Anchor::Min..Anchor::Max),
                 collaboration_hub.deref(),
                 cx,
             ) {
-                add_cursor(
+                remote_heads.push((
                     remote_selection.selection.head(),
                     remote_selection.color.cursor,
-                );
+                ));
                 if Some(remote_selection.collaborator_id) == editor.leader_id {
                     skip_local = true;
                 }
             }
         }
-        // Local cursors
-        if !skip_local {
-            let color = cx.theme().players().local().cursor;
-            editor
-                .selections
-                .disjoint_anchors()
-                .iter()
-                .for_each(|selection| {
-                    add_cursor(selection.head(), color);
-                });
-            if let Some(ref selection) = editor.selections.pending_anchor() {
-                add_cursor(selection.head(), color);
+
+        let local_color = cx.theme().players().local().cursor;
+        let (local_selections, pending_selection) = if skip_local {
+            (&[][..], None)
+        } else {
+            (
+                editor.selections.disjoint_anchors(),
+                editor.selections.pending_anchor(),
+            )
+        };
+        let cursor_count =
+            remote_heads.len() + local_selections.len() + usize::from(pending_selection.is_some());
+        let mut cursors = remote_heads
+            .into_iter()
+            .chain(
+                local_selections
+                    .iter()
+                    .chain(pending_selection)
+                    .map(|selection| (selection.head(), local_color)),
+            )
+            .map(|(head, color)| (head.to_display_point(&snapshot.display_snapshot), color));
+        let is_non_visible =
+            |(position, _): &(DisplayPoint, Hsla)| !visible_row_range.contains(&position.row());
+
+        if cursor_count > MARKER_LIMIT {
+            // No markers are drawn past the limit, so resolving a position per cursor would be
+            // wasted. Resolve only until one turns out to be out of sight.
+            ScrollbarCursors {
+                markers: Vec::new(),
+                any_non_visible: cursors.any(|cursor| is_non_visible(&cursor)),
+            }
+        } else {
+            let markers = cursors.collect::<Vec<_>>();
+            let any_non_visible = markers.iter().any(is_non_visible);
+            ScrollbarCursors {
+                markers,
+                any_non_visible,
             }
         }
-        cursors
     }
 
     fn layout_visible_cursors(
@@ -1466,7 +1489,7 @@ impl EditorElement {
         scrollbar_layout_information: &ScrollbarLayoutInformation,
         content_offset: gpui::Point<Pixels>,
         scroll_position: gpui::Point<ScrollOffset>,
-        non_visible_cursors: bool,
+        visible_row_range: &Range<DisplayRow>,
         right_margin: Pixels,
         editor_width: Pixels,
         window: &mut Window,
@@ -1489,6 +1512,8 @@ impl EditorElement {
 
         let editor_settings = EditorSettings::get_global(cx);
         let scrollbar_settings = editor_settings.scrollbar;
+        let mut scrollbar_cursors = None;
+        let collect_cursors = || self.collect_scrollbar_cursors(snapshot, visible_row_range, cx);
         let show_scrollbars = match scrollbar_settings.show {
             ShowScrollbar::Auto => {
                 let editor = self.editor.read(cx);
@@ -1510,11 +1535,11 @@ impl EditorElement {
                 // Diagnostics
                 (is_singleton && scrollbar_settings.diagnostics != ScrollbarDiagnostics::None && snapshot.buffer_snapshot().has_diagnostics())
                 ||
-                // Cursors out of sight
-                non_visible_cursors
-                ||
                 // Scrollmanager
                 editor.scroll_manager.scrollbars_visible()
+                ||
+                // Cursors out of sight. Kept last, as it is the only check that resolves cursor positions.
+                (scrollbar_settings.cursors && scrollbar_cursors.get_or_insert_with(collect_cursors).any_non_visible)
             }
             ShowScrollbar::System => self.editor.read(cx).scroll_manager.scrollbars_visible(),
             ShowScrollbar::Always => true,
@@ -1532,7 +1557,7 @@ impl EditorElement {
             .then_some(content_offset)
             .unwrap_or_default();
 
-        Some(EditorScrollbars::from_scrollbar_axes(
+        let mut scrollbars = EditorScrollbars::from_scrollbar_axes(
             ScrollbarAxes {
                 horizontal: scrollbar_settings.axes.horizontal
                     && self.editor.read(cx).show_scrollbars.horizontal,
@@ -1548,7 +1573,11 @@ impl EditorElement {
             show_scrollbars,
             self.editor.read(cx).scroll_manager.active_scrollbar_state(),
             window,
-        ))
+        );
+        if scrollbar_settings.cursors && scrollbars.visible && scrollbars.vertical.is_some() {
+            scrollbars.cursor_markers = scrollbar_cursors.unwrap_or_else(collect_cursors).markers;
+        }
+        Some(scrollbars)
     }
 
     fn layout_minimap(
@@ -4526,6 +4555,10 @@ impl EditorElement {
         highlighted_ranges: &mut Vec<(Range<DisplayPoint>, Hsla)>,
         cx: &mut App,
     ) {
+        if display_hunks.is_empty() {
+            return;
+        }
+
         let colors = cx.theme().colors();
 
         let visible_start =
@@ -4840,7 +4873,7 @@ impl EditorElement {
     }
 
     fn paint_background(&self, layout: &EditorLayout, window: &mut Window, cx: &mut App) {
-        window.paint_layer(layout.hitbox.bounds, |window| {
+        window.paint_layer(|window| {
             let scroll_top = layout.position_map.scroll_position.y;
             let gutter_bg = cx.theme().colors().editor_gutter_background;
             window.paint_quad(fill(layout.gutter_hitbox.bounds, gutter_bg));
@@ -5163,7 +5196,7 @@ impl EditorElement {
         }
 
         let line_height = layout.position_map.line_height;
-        window.paint_layer(layout.gutter_hitbox.bounds, |window| {
+        window.paint_layer(|window| {
             for (hunk, hitbox) in &layout.display_hunks {
                 let hunk_to_paint = match hunk {
                     DisplayDiffHunk::Folded { .. } => {
@@ -5376,27 +5409,25 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.paint_layer(layout.gutter_hitbox.bounds, |window| {
-            window.with_element_namespace("crease_toggles", |window| {
-                for crease_toggle in layout.crease_toggles.iter_mut().flatten() {
-                    crease_toggle.paint(window, cx);
-                }
-            });
-
-            window.with_element_namespace("expand_toggles", |window| {
-                for (expand_toggle, _) in layout.expand_toggles.iter_mut().flatten() {
-                    expand_toggle.paint(window, cx);
-                }
-            });
-
-            for bookmark in layout.bookmarks.iter_mut() {
-                bookmark.paint(window, cx);
-            }
-
-            if let Some(diff_review_button) = layout.diff_review_button.as_mut() {
-                diff_review_button.paint(window, cx);
+        window.with_element_namespace("crease_toggles", |window| {
+            for crease_toggle in layout.crease_toggles.iter_mut().flatten() {
+                crease_toggle.paint(window, cx);
             }
         });
+
+        window.with_element_namespace("expand_toggles", |window| {
+            for (expand_toggle, _) in layout.expand_toggles.iter_mut().flatten() {
+                expand_toggle.paint(window, cx);
+            }
+        });
+
+        for bookmark in layout.bookmarks.iter_mut() {
+            bookmark.paint(window, cx);
+        }
+
+        if let Some(diff_review_button) = layout.diff_review_button.as_mut() {
+            diff_review_button.paint(window, cx);
+        }
     }
 
     fn paint_gutter_highlights(
@@ -5434,7 +5465,7 @@ impl EditorElement {
 
         let highlight_width = 0.275 * layout.position_map.line_height;
         let highlight_corner_radii = Corners::all(0.05 * layout.position_map.line_height);
-        window.paint_layer(layout.gutter_hitbox.bounds, |window| {
+        window.paint_layer(|window| {
             for (range, color) in &layout.highlighted_gutter_ranges {
                 let start_row = if range.start.row() < layout.visible_display_row_range.start {
                     layout.visible_display_row_range.start - DisplayRow(1)
@@ -5478,11 +5509,9 @@ impl EditorElement {
             return;
         };
 
-        window.paint_layer(layout.gutter_hitbox.bounds, |window| {
-            for mut blame_element in blamed_display_rows.into_iter() {
-                blame_element.paint(window, cx);
-            }
-        })
+        for mut blame_element in blamed_display_rows.into_iter() {
+            blame_element.paint(window, cx);
+        }
     }
 
     fn populate_point_diagnostics(
@@ -5724,7 +5753,7 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> SmallVec<[Range<DisplayPoint>; 32]> {
-        window.paint_layer(layout.position_map.text_hitbox.bounds, |window| {
+        window.paint_layer(|window| {
             let mut invisible_display_ranges = SmallVec::<[Range<DisplayPoint>; 32]>::new();
             let line_end_overshoot = 0.15 * layout.position_map.line_height;
             for (range, color) in &layout.highlighted_ranges {
@@ -5821,7 +5850,7 @@ impl EditorElement {
         // A softer than perfect black
         let redaction_color = gpui::rgb(0x0e1111);
 
-        window.paint_layer(layout.position_map.text_hitbox.bounds, |window| {
+        window.paint_layer(|window| {
             for range in layout.redacted_ranges.iter() {
                 self.paint_highlighted_range(
                     range.clone(),
@@ -5899,9 +5928,11 @@ impl EditorElement {
     }
 
     fn paint_scrollbars(&mut self, layout: &mut EditorLayout, window: &mut Window, cx: &mut App) {
-        let Some(scrollbars_layout) = layout.scrollbars_layout.take() else {
+        let Some(mut scrollbars_layout) = layout.scrollbars_layout.take() else {
             return;
         };
+        // The mouse listeners below keep copies of the layout and never read the markers.
+        let cursor_markers = mem::take(&mut scrollbars_layout.cursor_markers);
         let any_scrollbar_dragged = self.editor.read(cx).scroll_manager.any_scrollbar_dragged();
 
         for (scrollbar_layout, axis) in scrollbars_layout.iter_scrollbars() {
@@ -5922,7 +5953,7 @@ impl EditorElement {
                     },
                 };
 
-                window.paint_layer(hitbox.bounds, |window| {
+                window.paint_layer(|window| {
                     window.paint_quad(quad(
                         hitbox.bounds,
                         Corners::default(),
@@ -5934,7 +5965,7 @@ impl EditorElement {
 
                     if axis == ScrollbarAxis::Vertical {
                         let fast_markers =
-                            self.collect_fast_scrollbar_markers(layout, scrollbar_layout, cx);
+                            self.collect_fast_scrollbar_markers(&cursor_markers, scrollbar_layout);
                         // Refresh slow scrollbar markers in the background. Below, we
                         // paint whatever markers have already been computed.
                         self.refresh_slow_scrollbar_markers(layout, scrollbar_layout, window, cx);
@@ -6123,16 +6154,10 @@ impl EditorElement {
 
     fn collect_fast_scrollbar_markers(
         &self,
-        layout: &EditorLayout,
+        cursor_markers: &[(DisplayPoint, Hsla)],
         scrollbar_layout: &ScrollbarLayout,
-        cx: &mut App,
     ) -> Vec<PaintQuad> {
-        const LIMIT: usize = 100;
-        if !EditorSettings::get_global(cx).scrollbar.cursors || layout.cursors.len() > LIMIT {
-            return vec![];
-        }
-        let cursor_ranges = layout
-            .cursors
+        let cursor_ranges = cursor_markers
             .iter()
             .map(|(point, color)| ColoredRange {
                 start: point.row(),
@@ -6425,9 +6450,7 @@ impl EditorElement {
 
     fn paint_inline_blame(&mut self, layout: &mut EditorLayout, window: &mut Window, cx: &mut App) {
         if let Some(mut blame_layout) = layout.inline_blame_layout.take() {
-            window.paint_layer(layout.position_map.text_hitbox.bounds, |window| {
-                blame_layout.element.paint(window, cx);
-            })
+            blame_layout.element.paint(window, cx);
         }
     }
 
@@ -6438,9 +6461,7 @@ impl EditorElement {
         cx: &mut App,
     ) {
         if let Some(mut inline_code_actions) = layout.inline_code_actions.take() {
-            window.paint_layer(layout.position_map.text_hitbox.bounds, |window| {
-                inline_code_actions.paint(window, cx);
-            })
+            inline_code_actions.paint(window, cx);
         }
     }
 
@@ -6460,54 +6481,48 @@ impl EditorElement {
             let minimap_hitbox = layout.thumb_layout.hitbox.clone();
             let dragging_minimap = self.editor.read(cx).scroll_manager.is_dragging_minimap();
 
-            window.paint_layer(layout.thumb_layout.hitbox.bounds, |window| {
-                window.with_element_namespace("minimap", |window| {
-                    layout.minimap.paint(window, cx);
-                    if let Some(thumb_bounds) = layout.thumb_layout.thumb_bounds {
-                        let minimap_thumb_color = match layout.thumb_layout.thumb_state {
-                            ScrollbarThumbState::Idle => {
-                                cx.theme().colors().minimap_thumb_background
-                            }
-                            ScrollbarThumbState::Hovered => {
-                                cx.theme().colors().minimap_thumb_hover_background
-                            }
-                            ScrollbarThumbState::Dragging => {
-                                cx.theme().colors().minimap_thumb_active_background
-                            }
-                        };
-                        let minimap_thumb_border = match layout.thumb_border_style {
-                            MinimapThumbBorder::Full => Edges::all(ScrollbarLayout::BORDER_WIDTH),
-                            MinimapThumbBorder::LeftOnly => Edges {
-                                left: ScrollbarLayout::BORDER_WIDTH,
-                                ..Default::default()
-                            },
-                            MinimapThumbBorder::LeftOpen => Edges {
-                                right: ScrollbarLayout::BORDER_WIDTH,
-                                top: ScrollbarLayout::BORDER_WIDTH,
-                                bottom: ScrollbarLayout::BORDER_WIDTH,
-                                ..Default::default()
-                            },
-                            MinimapThumbBorder::RightOpen => Edges {
-                                left: ScrollbarLayout::BORDER_WIDTH,
-                                top: ScrollbarLayout::BORDER_WIDTH,
-                                bottom: ScrollbarLayout::BORDER_WIDTH,
-                                ..Default::default()
-                            },
-                            MinimapThumbBorder::None => Default::default(),
-                        };
+            window.with_element_namespace("minimap", |window| {
+                layout.minimap.paint(window, cx);
+                if let Some(thumb_bounds) = layout.thumb_layout.thumb_bounds {
+                    let minimap_thumb_color = match layout.thumb_layout.thumb_state {
+                        ScrollbarThumbState::Idle => cx.theme().colors().minimap_thumb_background,
+                        ScrollbarThumbState::Hovered => {
+                            cx.theme().colors().minimap_thumb_hover_background
+                        }
+                        ScrollbarThumbState::Dragging => {
+                            cx.theme().colors().minimap_thumb_active_background
+                        }
+                    };
+                    let minimap_thumb_border = match layout.thumb_border_style {
+                        MinimapThumbBorder::Full => Edges::all(ScrollbarLayout::BORDER_WIDTH),
+                        MinimapThumbBorder::LeftOnly => Edges {
+                            left: ScrollbarLayout::BORDER_WIDTH,
+                            ..Default::default()
+                        },
+                        MinimapThumbBorder::LeftOpen => Edges {
+                            right: ScrollbarLayout::BORDER_WIDTH,
+                            top: ScrollbarLayout::BORDER_WIDTH,
+                            bottom: ScrollbarLayout::BORDER_WIDTH,
+                            ..Default::default()
+                        },
+                        MinimapThumbBorder::RightOpen => Edges {
+                            left: ScrollbarLayout::BORDER_WIDTH,
+                            top: ScrollbarLayout::BORDER_WIDTH,
+                            bottom: ScrollbarLayout::BORDER_WIDTH,
+                            ..Default::default()
+                        },
+                        MinimapThumbBorder::None => Default::default(),
+                    };
 
-                        window.paint_layer(minimap_hitbox.bounds, |window| {
-                            window.paint_quad(quad(
-                                thumb_bounds,
-                                Corners::default(),
-                                minimap_thumb_color,
-                                minimap_thumb_border,
-                                cx.theme().colors().minimap_thumb_border,
-                                BorderStyle::Solid,
-                            ));
-                        });
-                    }
-                });
+                    window.paint_quad(quad(
+                        thumb_bounds,
+                        Corners::default(),
+                        minimap_thumb_color,
+                        minimap_thumb_border,
+                        cx.theme().colors().minimap_thumb_border,
+                        BorderStyle::Solid,
+                    ));
+                }
             });
 
             if dragging_minimap {
@@ -7942,6 +7957,7 @@ impl LineWithInvisibles {
         match whitespace_setting {
             ShowWhitespaceSetting::None => (),
             ShowWhitespaceSetting::All => invisible_iter.for_each(|(_, paint)| paint(window, cx)),
+            ShowWhitespaceSetting::Selection if selection_ranges.is_empty() => (),
             ShowWhitespaceSetting::Selection => invisible_iter.for_each(|([start, _], paint)| {
                 let invisible_point = DisplayPoint::new(row, start as u32);
                 if !selection_ranges
@@ -8777,25 +8793,24 @@ impl Element for EditorElement {
                     );
 
                     // relative rows are based on newest selection, even outside the visible area
-                    let current_selection_head = self.editor.update(cx, |editor, cx| {
-                        (editor.selections.count() != 0).then(|| {
-                            let newest = editor
-                                .selections
-                                .newest::<Point>(&editor.display_snapshot(cx));
+                    let editor = self.editor.read(cx);
+                    let current_selection_head = (editor.selections.count() != 0).then(|| {
+                        let newest = editor
+                            .selections
+                            .newest::<Point>(&snapshot.display_snapshot);
 
-                            SelectionLayout::new(
-                                newest,
-                                editor.selections.line_mode(),
-                                editor.cursor_offset_on_selection,
-                                editor.cursor_shape,
-                                &snapshot,
-                                true,
-                                true,
-                                None,
-                            )
-                            .head
-                            .row()
-                        })
+                        SelectionLayout::new(
+                            newest,
+                            editor.selections.line_mode(),
+                            editor.cursor_offset_on_selection,
+                            editor.cursor_shape,
+                            &snapshot,
+                            true,
+                            true,
+                            None,
+                        )
+                        .head
+                        .row()
                     });
 
                     let gutter = Gutter {
@@ -9008,7 +9023,6 @@ impl Element for EditorElement {
                         window,
                         cx,
                     );
-                    let indent_guides_for_spacers = indent_guides.clone();
 
                     let blocks = (!is_minimap)
                         .then(|| {
@@ -9030,7 +9044,7 @@ impl Element for EditorElement {
                                     &latest_selection_anchors,
                                     is_row_soft_wrapped,
                                     sticky_header_excerpt_id,
-                                    &indent_guides_for_spacers,
+                                    &indent_guides,
                                     window,
                                     cx,
                                 )
@@ -9304,12 +9318,6 @@ impl Element for EditorElement {
                         );
                     });
 
-                    let cursors = self.collect_cursors(&snapshot, cx);
-                    let visible_row_range = start_row..end_row;
-                    let non_visible_cursors = cursors
-                        .iter()
-                        .any(|c| !visible_row_range.contains(&c.0.row()));
-
                     let visible_cursors = self.layout_visible_cursors(
                         &snapshot,
                         &selections,
@@ -9366,12 +9374,13 @@ impl Element for EditorElement {
                     let effective_editor_width =
                         frozen_scroll_state.map_or(editor_width, |settled| settled.editor_width);
 
+                    let visible_row_range = start_row..end_row;
                     let scrollbars_layout = self.layout_scrollbars(
                         &snapshot,
                         &effective_scrollbar_layout_information,
                         content_offset,
                         scroll_position,
-                        non_visible_cursors,
+                        &visible_row_range,
                         right_margin,
                         effective_editor_width,
                         window,
@@ -9421,7 +9430,7 @@ impl Element for EditorElement {
                         snapshot.show_bookmarks.unwrap_or(gutter_settings.bookmarks);
 
                     let bookmark_rows = self.editor.update(cx, |editor, cx| {
-                        editor.active_bookmarks(start_row..end_row, window, cx)
+                        editor.active_bookmarks(start_row..end_row, &snapshot, cx)
                     });
 
                     let mut bookmarks = if show_bookmarks {
@@ -9736,7 +9745,6 @@ impl Element for EditorElement {
                         inline_code_actions,
                         blocks,
                         spacer_blocks,
-                        cursors,
                         visible_cursors,
                         navigation_overlay_paint_commands,
                         selections,
@@ -9920,14 +9928,6 @@ impl ScrollbarLayoutInformation {
     }
 }
 
-impl IntoElement for EditorElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 pub struct EditorLayout {
     position_map: Rc<PositionMap>,
     hitbox: Hitbox,
@@ -9954,7 +9954,6 @@ pub struct EditorLayout {
     highlighted_ranges: Vec<(Range<DisplayPoint>, Hsla)>,
     highlighted_gutter_ranges: Vec<(Range<DisplayPoint>, Hsla)>,
     redacted_ranges: Vec<Range<DisplayPoint>>,
-    cursors: Vec<(DisplayPoint, Hsla)>,
     visible_cursors: Vec<CursorLayout>,
     navigation_overlay_paint_commands: Vec<NavigationOverlayPaintCommand>,
     selections: Vec<(PlayerColor, Vec<SelectionLayout>)>,
@@ -10022,11 +10021,17 @@ impl Along for ScrollbarAxes {
     }
 }
 
+struct ScrollbarCursors {
+    markers: Vec<(DisplayPoint, Hsla)>,
+    any_non_visible: bool,
+}
+
 #[derive(Clone)]
 struct EditorScrollbars {
     pub vertical: Option<ScrollbarLayout>,
     pub horizontal: Option<ScrollbarLayout>,
     pub visible: bool,
+    pub cursor_markers: Vec<(DisplayPoint, Hsla)>,
 }
 
 impl EditorScrollbars {
@@ -10096,6 +10101,7 @@ impl EditorScrollbars {
             vertical: create_scrollbar_layout(ScrollbarAxis::Vertical),
             horizontal: create_scrollbar_layout(ScrollbarAxis::Horizontal),
             visible: show_scrollbars,
+            cursor_markers: Vec::new(),
         }
     }
 
@@ -12737,6 +12743,122 @@ mod tests {
                 assert!(!relative_rows.contains_key(&line_1_display_row));
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn test_scrollbar_cursors_past_marker_limit(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple(&"a\n".repeat(200), cx);
+            Editor::new(EditorMode::full(), buffer, None, window, cx)
+        });
+        let editor = window.root(cx).unwrap();
+        let style = editor.update(cx, |editor, cx| editor.style(cx).clone());
+        let element = EditorElement::new(&editor, style);
+
+        let mut scrollbar_cursors = |cursor_count: u32, visible_rows: Range<u32>| {
+            let snapshot = window
+                .update(cx, |editor, window, cx| {
+                    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |s| {
+                        s.select_ranges(
+                            (0..cursor_count).map(|row| Point::new(row, 0)..Point::new(row, 0)),
+                        );
+                    });
+                    editor.snapshot(window, cx)
+                })
+                .unwrap();
+            let visible_rows = DisplayRow(visible_rows.start)..DisplayRow(visible_rows.end);
+            cx.update(|cx| element.collect_scrollbar_cursors(&snapshot, &visible_rows, cx))
+        };
+
+        let cursors = scrollbar_cursors(100, 0..10);
+        assert_eq!(cursors.markers.len(), 100);
+        assert!(cursors.any_non_visible);
+        assert!(!scrollbar_cursors(100, 0..200).any_non_visible);
+
+        let cursors = scrollbar_cursors(101, 0..10);
+        assert_eq!(cursors.markers.len(), 0);
+        assert!(cursors.any_non_visible);
+        assert!(!scrollbar_cursors(101, 0..200).any_non_visible);
+    }
+
+    #[gpui::test]
+    fn test_scrollbar_cursor_markers(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple(&"a\n".repeat(200), cx);
+            Editor::new(EditorMode::full(), buffer, None, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).unwrap();
+        let style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        let element = EditorElement::new(&editor, style);
+
+        // Let the scrollbar auto-hide, so that only a cursor out of sight keeps it shown.
+        cx.set_global(ui::scrollbars::ScrollbarAutoHide(true));
+        editor.update_in(cx, |editor, window, cx| {
+            editor.scroll_manager.show_scrollbars(window, cx)
+        });
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+
+        let layout_scrollbars = |cursor_row: u32, cx: &mut VisualTestContext| {
+            let snapshot = editor.update_in(cx, |editor, window, cx| {
+                editor.change_selections(SelectionEffects::no_scroll(), window, cx, |s| {
+                    s.select_ranges([Point::new(cursor_row, 0)..Point::new(cursor_row, 0)]);
+                });
+                editor.snapshot(window, cx)
+            });
+            let editor_bounds = Bounds::new(point(px(0.), px(0.)), size(px(500.), px(500.)));
+            let layout_information = ScrollbarLayoutInformation {
+                editor_bounds,
+                scroll_range: size(px(500.), px(4000.)),
+                glyph_grid_cell: size(px(10.), px(20.)),
+            };
+            let mut scrollbars = None;
+            // Laying out scrollbars inserts hitboxes, which is only allowed while drawing.
+            cx.draw(editor_bounds.origin, editor_bounds.size, |window, cx| {
+                scrollbars = element.layout_scrollbars(
+                    &snapshot,
+                    &layout_information,
+                    gpui::Point::default(),
+                    gpui::Point::default(),
+                    &(DisplayRow(0)..DisplayRow(10)),
+                    px(0.),
+                    editor_bounds.size.width,
+                    window,
+                    cx,
+                );
+                gpui::Empty
+            });
+            scrollbars.unwrap()
+        };
+
+        let scrollbars = layout_scrollbars(0, cx);
+        assert!(!scrollbars.visible);
+        assert!(scrollbars.cursor_markers.is_empty());
+
+        let scrollbars = layout_scrollbars(150, cx);
+        assert!(scrollbars.visible);
+        assert_eq!(
+            scrollbars
+                .cursor_markers
+                .iter()
+                .map(|(position, _)| position.row())
+                .collect::<Vec<_>>(),
+            [DisplayRow(150)]
+        );
+
+        cx.update(|_, cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.scrollbar.get_or_insert_default().cursors = Some(false);
+                });
+            });
+        });
+        let scrollbars = layout_scrollbars(150, cx);
+        assert!(!scrollbars.visible);
+        assert!(scrollbars.cursor_markers.is_empty());
     }
 
     #[gpui::test]

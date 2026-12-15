@@ -223,15 +223,25 @@ impl ReleaseChannel {
         }
     }
 
-    /// Returns the application ID that's used by Wayland as application ID
-    /// and WM_CLASS on X11.
-    /// This also has to match the bundle identifier for Zed on macOS.
+    /// Returns the platform-specific application ID for this release channel.
     pub fn app_id(&self) -> &'static str {
-        match self {
-            ReleaseChannel::Dev => "io.github.Sanstoolow0513.QMRZed-Dev",
-            ReleaseChannel::Nightly => "io.github.Sanstoolow0513.QMRZed-Nightly",
-            ReleaseChannel::Preview => "io.github.Sanstoolow0513.QMRZed-Preview",
-            ReleaseChannel::Stable => "io.github.Sanstoolow0513.QMRZed",
+        if cfg!(target_os = "windows") {
+            // Must match the AppUserModelID on the Windows installer's shortcuts.
+            match self {
+                ReleaseChannel::Dev => "Sanstoolow0513.QMRZed.Dev",
+                ReleaseChannel::Nightly => "Sanstoolow0513.QMRZed.Nightly",
+                ReleaseChannel::Preview => "Sanstoolow0513.QMRZed.Preview",
+                ReleaseChannel::Stable => "Sanstoolow0513.QMRZed",
+            }
+        } else {
+            // Used as the Wayland application ID and X11 WM_CLASS.
+            // Must also match the macOS bundle identifier.
+            match self {
+                ReleaseChannel::Dev => "io.github.Sanstoolow0513.QMRZed-Dev",
+                ReleaseChannel::Nightly => "io.github.Sanstoolow0513.QMRZed-Nightly",
+                ReleaseChannel::Preview => "io.github.Sanstoolow0513.QMRZed-Preview",
+                ReleaseChannel::Stable => "io.github.Sanstoolow0513.QMRZed",
+            }
         }
     }
 
@@ -290,6 +300,17 @@ mod tests {
         for channel in ReleaseChannel::ALL {
             assert!(!channel.poll_for_updates());
             assert!(channel.display_name().starts_with("QMR Zed"));
+            #[cfg(windows)]
+            assert_eq!(
+                channel.app_id(),
+                match channel {
+                    ReleaseChannel::Dev => "Sanstoolow0513.QMRZed.Dev",
+                    ReleaseChannel::Nightly => "Sanstoolow0513.QMRZed.Nightly",
+                    ReleaseChannel::Preview => "Sanstoolow0513.QMRZed.Preview",
+                    ReleaseChannel::Stable => "Sanstoolow0513.QMRZed",
+                }
+            );
+            #[cfg(not(windows))]
             assert!(
                 channel
                     .app_id()

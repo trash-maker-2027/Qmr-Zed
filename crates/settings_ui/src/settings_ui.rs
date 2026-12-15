@@ -798,12 +798,31 @@ fn open_settings_editor_at_target(
     });
 }
 
+type SettingsOpenRequest = (
+    Option<WindowHandle<MultiWorkspace>>,
+    Box<dyn FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>)>,
+);
+
+#[derive(Default)]
+struct PendingSettingsOpen {
+    requests: Vec<SettingsOpenRequest>,
+}
+
+impl Global for PendingSettingsOpen {}
+
 fn open_settings_editor_with(
     workspace_handle: Option<WindowHandle<MultiWorkspace>>,
     cx: &mut App,
     callback: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
 ) {
     telemetry::event!("Settings Viewed");
+
+    if cx.has_global::<PendingSettingsOpen>() {
+        cx.global_mut::<PendingSettingsOpen>()
+            .requests
+            .push((workspace_handle, Box::new(callback)));
+        return;
+    }
 
     let existing_window = cx
         .windows()
@@ -822,6 +841,8 @@ fn open_settings_editor_with(
         return;
     }
 
+    cx.set_global(PendingSettingsOpen::default());
+
     // We have to defer this to get the workspace off the stack.
     cx.defer(move |cx| {
         let current_rem_size: f32 = theme_settings::ThemeSettings::get_global(cx)
@@ -832,6 +853,7 @@ fn open_settings_editor_with(
         let default_rem_size = 16.0;
         let scale_factor = current_rem_size / default_rem_size;
         let scaled_bounds: gpui::Size<Pixels> = default_bounds.map(|axis| axis * scale_factor);
+        let display_id = cx.active_display().map(|display| display.id());
 
         let app_id = ReleaseChannel::global(cx).app_id();
         let window_decorations = match std::env::var("ZED_WINDOW_DECORATIONS") {
@@ -843,7 +865,7 @@ fn open_settings_editor_with(
             },
         };
 
-        cx.open_window(
+        let open_window = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some(i18n::text("Zed — Settings", cx)),
@@ -865,10 +887,11 @@ fn open_settings_editor_with(
                     width: SIDEBAR_WIDTH + CONTENT_MIN_WIDTH,
                     height: px(240.0),
                 }),
-                window_bounds: Some(WindowBounds::centered(scaled_bounds, cx)),
+                window_bounds: Some(WindowBounds::centered(display_id, scaled_bounds, cx)),
+                display_id,
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let settings_window =
                     cx.new(|cx| SettingsWindow::new(workspace_handle, window, cx));
                 settings_window.update(cx, |settings_window, cx| {
@@ -877,8 +900,34 @@ fn open_settings_editor_with(
 
                 settings_window
             },
-        )
-        .log_err();
+        );
+        cx.spawn(async move |cx| {
+            let result = async {
+                let settings_window = open_window.await?;
+                loop {
+                    let requests = cx.update(|cx| {
+                        std::mem::take(&mut cx.global_mut::<PendingSettingsOpen>().requests)
+                    });
+                    if requests.is_empty() {
+                        break;
+                    }
+                    for (workspace_handle, callback) in requests {
+                        settings_window.update(cx, |settings_window, window, cx| {
+                            settings_window.original_window = workspace_handle;
+                            window.activate_window();
+                            callback(settings_window, window, cx);
+                        })?;
+                    }
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            cx.update(|cx| {
+                cx.remove_global::<PendingSettingsOpen>();
+            });
+            result
+        })
+        .detach_and_log_err(cx);
     });
 }
 
@@ -2521,7 +2570,7 @@ impl SettingsWindow {
                     continue;
                 };
 
-                missing_worktrees.push((worktree_id, directory_name.clone()));
+                missing_worktrees.push((worktree_id, directory_name));
                 let path = RelPath::empty().to_owned().into_arc();
 
                 let settings_ui_file = SettingsUiFile::Project((worktree_id, path));
@@ -2974,7 +3023,7 @@ impl SettingsWindow {
             "Focus Navbar"
         };
 
-        let mut key_context = KeyContext::new_with_defaults();
+        let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
         key_context.add("NavigationMenu");
         key_context.add("menu");
         if self.search_bar.focus_handle(cx).is_focused(window) {
@@ -5248,7 +5297,7 @@ pub mod test {
             view
         });
         let index = view.read_with(cx, |view, _| view.search_index.clone().unwrap());
-        for query in ["显示语言", "Language", "display_language"] {
+        for query in ["界面语言", "Language", "display_language"] {
             let matches = fuzzy::match_strings(
                 &index.fuzzy_match_candidates,
                 query,
@@ -6006,10 +6055,10 @@ pub mod test {
         });
         draw_settings_page(&view, px(400.), px(600.) + last_height * 2., cx);
         draw_settings_page(&view, px(400.), px(600.) + last_height, cx);
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: point(px(200.), px(100.)),
             delta: gpui::ScrollDelta::Pixels(point(px(0.), -last_height)),
-            ..gpui::ScrollWheelEvent::default()
+            ..gpui::ScrollEvent::default()
         });
         draw_settings_page(&view, px(400.), px(600.), cx);
         let viewport = list_state.viewport_bounds();
@@ -6119,10 +6168,10 @@ pub mod test {
             });
             let expected_offset = match input {
                 ScrollInput::Wheel => {
-                    cx.simulate_event(gpui::ScrollWheelEvent {
+                    cx.simulate_event(gpui::ScrollEvent {
                         position: point(px(200.), px(100.)),
                         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-32.))),
-                        ..gpui::ScrollWheelEvent::default()
+                        ..gpui::ScrollEvent::default()
                     });
                     px(-32.)
                 }
@@ -6453,7 +6502,7 @@ pub mod test {
         let project1 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6479,7 +6528,7 @@ pub mod test {
         let project2 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6624,7 +6673,7 @@ pub mod test {
         let project1 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6674,7 +6723,7 @@ pub mod test {
         let project2 = cx.update(|_, cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
