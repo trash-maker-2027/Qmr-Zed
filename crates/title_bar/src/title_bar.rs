@@ -34,7 +34,7 @@ use project::{Project, git_store::GitStoreEvent, trusted_worktrees::TrustedWorkt
 use remote::RemoteConnectionOptions;
 use settings::Settings as _;
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 use theme::ActiveTheme;
 use title_bar_settings::TitleBarSettings;
 use ui::{
@@ -53,6 +53,7 @@ use zed_actions::OpenRemote;
 pub use onboarding_banner::restore_banner;
 
 const MAX_PROJECT_NAME_LENGTH: usize = 40;
+const SCROLL_FADE_WIDTH: Pixels = px(20.);
 actions!(
     collab,
     [
@@ -154,6 +155,64 @@ pub struct TitleBar {
     _diagnostics_subscription: Option<gpui::Subscription>,
 }
 
+struct TitleBarItemFocus {
+    handle: gpui::FocusHandle,
+    was_focused: Cell<bool>,
+    bounds: Cell<gpui::Bounds<Pixels>>,
+}
+
+impl TitleBarItemFocus {
+    fn reveal(&self, scroll: &ScrollHandle) {
+        let bounds = self.bounds.get();
+        let viewport = scroll.bounds();
+        let margin =
+            SCROLL_FADE_WIDTH.min((viewport.size.width - bounds.size.width).max(px(0.)) / 2.);
+        let delta = if bounds.left() < viewport.left() + margin
+            || bounds.size.width > viewport.size.width
+        {
+            viewport.left() + margin - bounds.left()
+        } else if bounds.right() > viewport.right() - margin {
+            viewport.right() - margin - bounds.right()
+        } else {
+            return;
+        };
+        let mut offset = scroll.offset();
+        offset.x = (offset.x + delta).clamp(-scroll.max_offset().x, px(0.));
+        scroll.set_offset(offset);
+    }
+}
+
+fn scrollable_item(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<Div> {
+    let id = id.into();
+    let state = window.use_keyed_state(id.clone(), cx, |_, cx| TitleBarItemFocus {
+        handle: cx.focus_handle(),
+        was_focused: Cell::new(false),
+        bounds: Cell::default(),
+    });
+    let item = state.read(cx);
+    // Reveal a trigger or its popover before layout, without undoing manual scrolling.
+    let focused = scroll.max_offset().x > px(0.)
+        && window.last_input_was_keyboard()
+        && item.handle.contains_focused(window, cx);
+    let was_focused = item.was_focused.replace(focused);
+    if focused && !was_focused {
+        item.reveal(scroll);
+    }
+    div()
+        .track_focus(&item.handle)
+        .on_children_prepainted(move |children, _, cx| {
+            if let Some(bounds) = children.first() {
+                state.read(cx).bounds.set(*bounds);
+            }
+        })
+        .id(id)
+}
+
 impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.multi_workspace.is_none() {
@@ -234,13 +293,25 @@ impl Render for TitleBar {
                 .track_scroll(&self.items_scroll)
                 .h_full()
                 .gap_0p5()
-                .children(self.render_sidebar_toggle(SidebarSide::Left, cx))
+                .children(
+                    self.render_sidebar_toggle(SidebarSide::Left, cx)
+                        .map(|toggle| {
+                            scrollable_item("sidebar-toggle-item", &self.items_scroll, window, cx)
+                                .child(toggle)
+                        }),
+                )
                 .children(self.application_menu.clone())
                 .children(self.render_restricted_mode(cx))
                 .when(title_bar_settings.show_project_items, |title_bar| {
                     title_bar
-                        .children(self.render_project_host(cx))
-                        .child(self.render_project_name(project_name, window, cx))
+                        .children(self.render_project_host(cx).map(|host| {
+                            scrollable_item("project-host-item", &self.items_scroll, window, cx)
+                                .child(host)
+                        }))
+                        .child(
+                            scrollable_item("project-name-item", &self.items_scroll, window, cx)
+                                .child(self.render_project_name(project_name, window, cx)),
+                        )
                 })
                 .child(self.render_scroll_fades(window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -294,19 +365,10 @@ impl TitleBar {
         let client = workspace.app_state().client.clone();
         let active_call = ActiveCall::global(cx);
 
-        let platform_style = PlatformStyle::platform();
-        let application_menu = match platform_style {
-            PlatformStyle::Mac => {
-                if option_env!("ZED_USE_CROSS_PLATFORM_MENU").is_some() {
-                    Some(cx.new(|cx| ApplicationMenu::new(window, cx)))
-                } else {
-                    None
-                }
-            }
-            PlatformStyle::Linux | PlatformStyle::Windows => {
-                Some(cx.new(|cx| ApplicationMenu::new(window, cx)))
-            }
-        };
+        let items_scroll = ScrollHandle::new();
+        let application_menu = (PlatformStyle::platform() != PlatformStyle::Mac
+            || option_env!("ZED_USE_CROSS_PLATFORM_MENU").is_some())
+        .then(|| cx.new(|cx| ApplicationMenu::new(items_scroll.clone(), cx)));
 
         let mut subscriptions = Vec::new();
         if let Some(multi_workspace) = multi_workspace.as_ref().and_then(WeakEntity::upgrade) {
@@ -351,7 +413,7 @@ impl TitleBar {
         let mut this = Self {
             platform_titlebar,
             application_menu,
-            items_scroll: ScrollHandle::new(),
+            items_scroll,
             workspace: workspace.weak_handle(),
             multi_workspace,
             project,
@@ -384,7 +446,7 @@ impl TitleBar {
                         continue;
                     }
                     let mut edge = bounds;
-                    edge.size.width = px(20.).min(bounds.size.width / 2.).min(overflow);
+                    edge.size.width = SCROLL_FADE_WIDTH.min(bounds.size.width / 2.).min(overflow);
                     if right {
                         edge.origin.x = bounds.right() - edge.size.width;
                     }
@@ -989,6 +1051,13 @@ mod tests {
         cx.update(|cx| {
             call::init(app.client.clone(), app.user_store.clone(), cx);
             init(cx);
+            cx.bind_keys(
+                settings::KeymapFile::load_asset_allow_partial_failure(
+                    settings::DEFAULT_KEYMAP_PATH,
+                    cx,
+                )
+                .unwrap(),
+            );
             cx.set_menus(
                 [
                     "Zed",
@@ -1044,5 +1113,40 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(scroll.offset().x, -scroll.max_offset().x);
         assert_eq!(cx.debug_bounds("workspace-tools"), Some(tools));
+
+        cx.simulate_keystrokes("f6");
+        assert_eq!(scroll.offset().x, px(0.));
+        let menu_count = cx.all_debug_bounds("title-bar-menu-item").len();
+        let assert_visible = |index: usize, cx: &mut gpui::VisualTestContext| {
+            let menus = cx.all_debug_bounds("title-bar-menu-item");
+            let bounds = menus.get(index).expect("menu item");
+            assert!(
+                bounds.left() >= scroll.bounds().left(),
+                "{index}: {bounds:?}"
+            );
+            assert!(
+                bounds.right() <= scroll.bounds().right(),
+                "{index}: {bounds:?}"
+            );
+        };
+        for index in 0..menu_count {
+            cx.simulate_keystrokes("right");
+            assert_visible(index, cx);
+        }
+        cx.simulate_keystrokes("right");
+        assert_eq!(scroll.offset().x, -scroll.max_offset().x);
+        assert_eq!(cx.debug_bounds("workspace-tools"), Some(tools));
+        for (key, index) in [("f10", 0), ("down left", menu_count - 1), ("right", 0)] {
+            cx.simulate_keystrokes(key);
+            // Opening a menu defers focus until its popover is in the dispatch tree.
+            for _ in 0..3 {
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+            }
+            cx.run_until_parked();
+            assert_visible(index, cx);
+        }
+
+        cx.simulate_keystrokes("escape");
+        assert_eq!(scroll.offset().x, -scroll.max_offset().x);
     }
 }

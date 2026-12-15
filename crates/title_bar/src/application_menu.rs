@@ -1,4 +1,4 @@
-use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, Subscription, actions};
+use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, ScrollHandle, Subscription, actions};
 use project::DisableAiSettings;
 use settings::{Settings, SettingsStore};
 
@@ -45,12 +45,13 @@ struct MenuEntry {
 
 pub struct ApplicationMenu {
     entries: SmallVec<[MenuEntry; 8]>,
+    items_scroll: ScrollHandle,
     pending_menu_open: Option<String>,
     _settings_subscription: Subscription,
 }
 
 impl ApplicationMenu {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(items_scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         let menus = cx.get_menus().unwrap_or_default();
 
         let entries = Self::build_entries(menus);
@@ -73,6 +74,7 @@ impl ApplicationMenu {
 
         Self {
             entries,
+            items_scroll,
             pending_menu_open: None,
             _settings_subscription: settings_subscription,
         }
@@ -128,8 +130,10 @@ impl ApplicationMenu {
         cx: &mut App,
     ) -> Entity<ContextMenu> {
         ContextMenu::build(window, cx, |menu, window, cx| {
-            // Grab current focus handle so menu can shown items in context with the focused element
-            let menu = menu.when_some(window.focused(cx), |menu, focused| menu.context(focused));
+            // This menu flattens submenus, so left/right should reach the menu bar bindings.
+            let menu = menu
+                .key_context("menu ApplicationMenu")
+                .when_some(window.focused(cx), |menu, focused| menu.context(focused));
             let sanitized_items = Self::sanitize_menu_items(entry.menu.items);
 
             sanitized_items
@@ -172,7 +176,13 @@ impl ApplicationMenu {
         })
     }
 
-    fn render_standard_menu(&self, entry: &MenuEntry, label_size: LabelSize) -> impl IntoElement {
+    fn render_standard_menu(
+        &self,
+        entry: &MenuEntry,
+        label_size: LabelSize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Stateful<Div> {
         let current_handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
@@ -184,8 +194,8 @@ impl ApplicationMenu {
             .map(|entry| entry.handle.clone())
             .collect();
 
-        div()
-            .id(format!("{}-menu-item", menu_name))
+        let item_id = format!("{menu_name}-menu-item");
+        crate::scrollable_item(item_id, &self.items_scroll, window, cx)
             .debug_selector(|| "title-bar-menu-item".to_string())
             .block_mouse_except_scroll()
             .child(
@@ -319,14 +329,17 @@ impl Render for ApplicationMenu {
             .children(
                 self.entries
                     .iter()
-                    .map(|entry| self.render_standard_menu(entry, label_size)),
+                    .map(|entry| self.render_standard_menu(entry, label_size, window, cx)),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Action, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext, UpdateGlobal};
+    use gpui::{
+        Action, Menu, MenuItem, OwnedMenu, OwnedMenuItem, ScrollHandle, TestAppContext,
+        UpdateGlobal,
+    };
     use project::DisableAiSettings;
     use settings::{Settings, SettingsStore};
 
@@ -408,7 +421,7 @@ mod tests {
     fn menu_font_size_updates_without_changing_the_ui_scale(cx: &mut TestAppContext) {
         init_test(cx);
         cx.update(|cx| cx.set_menus(vec![view_menu(false)]));
-        let (_, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let (_, cx) = cx.add_window_view(|_, cx| ApplicationMenu::new(ScrollHandle::new(), cx));
         let menu_width = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -446,7 +459,8 @@ mod tests {
             cx.set_menus(vec![view_menu(true)]);
         });
 
-        let (app_menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let (app_menu, cx) =
+            cx.add_window_view(|_, cx| ApplicationMenu::new(ScrollHandle::new(), cx));
         let view_handle = cx.update(|window, cx| {
             let view_handle = app_menu.read_with(cx, |app_menu, _| {
                 menu_entry(&app_menu.entries, "View").handle.clone()
@@ -520,7 +534,8 @@ mod tests {
             ]);
         });
 
-        let (app_menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let (app_menu, cx) =
+            cx.add_window_view(|_, cx| ApplicationMenu::new(ScrollHandle::new(), cx));
 
         let zed_handle = cx.update(|window, cx| {
             let zed_handle = app_menu.read_with(cx, |app_menu, _| {
