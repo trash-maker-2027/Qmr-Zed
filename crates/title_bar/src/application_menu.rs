@@ -1,4 +1,4 @@
-use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, Subscription, actions};
+use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, ScrollHandle, Subscription, actions};
 use project::DisableAiSettings;
 use settings::{Settings, SettingsStore};
 
@@ -39,18 +39,20 @@ pub enum ActivateDirection {
 
 #[derive(Clone)]
 struct MenuEntry {
+    id: ElementId,
     menu: OwnedMenu,
     handle: PopoverMenuHandle<ContextMenu>,
 }
 
 pub struct ApplicationMenu {
     entries: SmallVec<[MenuEntry; 8]>,
-    pending_menu_open: Option<String>,
+    items_scroll: ScrollHandle,
+    pending_menu_index: Option<usize>,
     _settings_subscription: Subscription,
 }
 
 impl ApplicationMenu {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(items_scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         let menus = cx.get_menus().unwrap_or_default();
 
         let entries = Self::build_entries(menus);
@@ -66,6 +68,7 @@ impl ApplicationMenu {
                         }
                     }
                     let menus = cx.get_menus().unwrap_or_default();
+                    application_menu.pending_menu_index = None;
                     application_menu.entries = Self::build_entries(menus);
                 }
                 cx.notify();
@@ -73,7 +76,8 @@ impl ApplicationMenu {
 
         Self {
             entries,
-            pending_menu_open: None,
+            items_scroll,
+            pending_menu_index: None,
             _settings_subscription: settings_subscription,
         }
     }
@@ -82,6 +86,7 @@ impl ApplicationMenu {
         menus
             .into_iter()
             .map(|menu| MenuEntry {
+                id: format!("{}-menu-item", menu.name).into(),
                 menu,
                 handle: PopoverMenuHandle::default(),
             })
@@ -128,8 +133,10 @@ impl ApplicationMenu {
         cx: &mut App,
     ) -> Entity<ContextMenu> {
         ContextMenu::build(window, cx, |menu, window, cx| {
-            // Grab current focus handle so menu can shown items in context with the focused element
-            let menu = menu.when_some(window.focused(cx), |menu, focused| menu.context(focused));
+            // This menu flattens submenus, so left/right should reach the menu bar bindings.
+            let menu = menu
+                .key_context("menu ApplicationMenu")
+                .when_some(window.focused(cx), |menu, focused| menu.context(focused));
             let sanitized_items = Self::sanitize_menu_items(entry.menu.items);
 
             sanitized_items
@@ -172,7 +179,31 @@ impl ApplicationMenu {
         })
     }
 
-    fn render_standard_menu(&self, entry: &MenuEntry) -> impl IntoElement {
+    fn deployed_menu_index(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.handle.is_deployed())
+    }
+
+    fn active_menu_index(&self) -> Option<usize> {
+        self.pending_menu_index
+            .or_else(|| self.deployed_menu_index())
+    }
+
+    pub(super) fn active_item_id(&self) -> Option<ElementId> {
+        self.entries
+            .get(self.active_menu_index()?)
+            .map(|entry| entry.id.clone())
+    }
+
+    fn render_standard_menu(
+        &self,
+        entry: &MenuEntry,
+        label_size: LabelSize,
+        active_menu: Option<&ElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Stateful<Div> {
         let current_handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
@@ -184,9 +215,10 @@ impl ApplicationMenu {
             .map(|entry| entry.handle.clone())
             .collect();
 
-        div()
-            .id(format!("{}-menu-item", menu_name))
-            .occlude()
+        let item_id = entry.id.clone();
+        crate::scrollable_item(item_id, &self.items_scroll, active_menu, window, cx)
+            .debug_selector(|| "title-bar-menu-item".to_string())
+            .block_mouse_except_scroll()
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
                     .menu(move |window, cx| {
@@ -198,7 +230,7 @@ impl ApplicationMenu {
                             menu_name,
                         )
                         .style(ButtonStyle::Subtle)
-                        .label_size(LabelSize::Small)
+                        .label_size(label_size)
                         .tab_index(0isize),
                     )
                     .with_handle(current_handle.clone()),
@@ -219,13 +251,11 @@ impl ApplicationMenu {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn open_menu(
-        &mut self,
-        action: &OpenApplicationMenu,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.pending_menu_open = Some(action.0.clone());
+    pub fn open_menu(&mut self, action: &OpenApplicationMenu, cx: &mut Context<Self>) {
+        self.pending_menu_index = self
+            .entries
+            .iter()
+            .position(|entry| entry.menu.name == action.0);
         cx.notify();
     }
 
@@ -233,14 +263,9 @@ impl ApplicationMenu {
     pub fn navigate_menus_in_direction(
         &mut self,
         direction: ActivateDirection,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current_index = self
-            .entries
-            .iter()
-            .position(|entry| entry.handle.is_deployed());
-        let Some(current_index) = current_index else {
+        let Some(current_index) = self.active_menu_index() else {
             // No menu is open, so there is nothing to switch between. Let the
             // arrow key continue to the title bar's toolbar navigation so it
             // can move focus between title bar controls. Without this, the
@@ -267,11 +292,8 @@ impl ApplicationMenu {
             }
         };
 
-        self.entries[current_index].handle.hide(cx);
-
-        // We need to defer this so that this menu handle can take focus from the previous menu
-        let next_handle = self.entries[next_index].handle.clone();
-        cx.defer_in(window, move |_, window, cx| next_handle.show(window, cx));
+        self.pending_menu_index = Some(next_index);
+        cx.notify();
     }
 }
 
@@ -281,54 +303,56 @@ pub(crate) fn open_menus_on_hover(cx: &mut App) -> bool {
 
 impl Render for ApplicationMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(pending_menu_open) = self.pending_menu_open.take()
-            && let Some(entry) = self
-                .entries
-                .iter()
-                .find(|entry| entry.menu.name == pending_menu_open && !entry.handle.is_deployed())
-        {
-            let handle_to_show = entry.handle.clone();
-            let handles_to_hide: Vec<_> = self
-                .entries
-                .iter()
-                .filter(|e| e.menu.name != pending_menu_open && e.handle.is_deployed())
-                .map(|e| e.handle.clone())
-                .collect();
-
-            if handles_to_hide.is_empty() {
-                // We need to wait for the next frame to show all menus first,
-                // before we can handle show/hide operations
-                window.on_next_frame(move |window, cx| {
-                    handles_to_hide.iter().for_each(|handle| handle.hide(cx));
-                    window.defer(cx, move |window, cx| handle_to_show.show(window, cx));
-                });
-            } else {
-                // Since menus are already shown, we can directly handle show/hide operations
-                handles_to_hide.iter().for_each(|handle| handle.hide(cx));
-                cx.defer_in(window, move |_, window, cx| handle_to_show.show(window, cx));
-            }
-        }
-
-        div()
+        let label_size = TitleBarSettings::get_global(cx).label_size(window);
+        let active_menu = self.active_item_id();
+        let menu_bar = div()
             .key_context("ApplicationMenu")
             .flex()
             .flex_row()
             .gap_x_1()
-            .children(
-                self.entries
-                    .iter()
-                    .map(|entry| self.render_standard_menu(entry)),
-            )
+            .children(self.entries.iter().map(|entry| {
+                self.render_standard_menu(entry, label_size, active_menu.as_ref(), window, cx)
+            }));
+        if let Some(target) = self.pending_menu_index {
+            let previous = self.deployed_menu_index();
+            // Popovers anchor to the previous frame's trigger bounds. Allow the button to
+            // scroll into view, but don't override a newer arrow key or a dismissal.
+            cx.on_next_frame(window, move |this, window, cx| {
+                if this.pending_menu_index != Some(target) {
+                    return;
+                }
+                this.pending_menu_index = None;
+                if previous != this.deployed_menu_index() || previous == Some(target) {
+                    cx.notify();
+                    return;
+                }
+                let Some(entry) = this.entries.get(target) else {
+                    return;
+                };
+                let handle = entry.handle.clone();
+                if let Some(previous) = previous.and_then(|index| this.entries.get(index)) {
+                    previous.handle.hide(cx);
+                }
+                window.defer(cx, move |window, cx| handle.show(window, cx));
+            });
+        }
+
+        menu_bar
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Action, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext, UpdateGlobal};
+    use gpui::{
+        Action, Menu, MenuItem, OwnedMenu, OwnedMenuItem, ScrollHandle, TestAppContext,
+        UpdateGlobal,
+    };
     use project::DisableAiSettings;
     use settings::{Settings, SettingsStore};
 
-    use crate::application_menu::{ApplicationMenu, MenuEntry, OpenApplicationMenu};
+    use crate::application_menu::{
+        ApplicationMenu, MenuEntry, OpenApplicationMenu, TitleBarSettings,
+    };
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -401,6 +425,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn menu_font_size_updates_without_changing_the_ui_scale(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_menus(vec![view_menu(false)]));
+        let (_, cx) = cx.add_window_view(|_, cx| ApplicationMenu::new(ScrollHandle::new(), cx));
+        let menu_width = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("title-bar-menu-item").unwrap().size.width
+        };
+        let original = menu_width(cx);
+        let original_rem = cx.update(|window, _| window.rem_size());
+        for (size, expected) in [(16.5, 16.5), (72., 20.), (0., 8.), (12., 12.)] {
+            cx.update(|_, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.title_bar.get_or_insert_default().font_size = Some(size.into());
+                    });
+                });
+            });
+            let width = menu_width(cx);
+            cx.update(|window, cx| {
+                assert_eq!(window.rem_size(), original_rem);
+                assert_eq!(
+                    TitleBarSettings::get_global(cx).font_size,
+                    gpui::px(expected)
+                );
+            });
+            assert_eq!(width.cmp(&original), expected.total_cmp(&12.));
+        }
+    }
+
+    #[gpui::test]
     fn test_entries_refresh_on_settings_change(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -410,7 +466,8 @@ mod tests {
             cx.set_menus(vec![view_menu(true)]);
         });
 
-        let (app_menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let (app_menu, cx) =
+            cx.add_window_view(|_, cx| ApplicationMenu::new(ScrollHandle::new(), cx));
         let view_handle = cx.update(|window, cx| {
             let view_handle = app_menu.read_with(cx, |app_menu, _| {
                 menu_entry(&app_menu.entries, "View").handle.clone()
@@ -484,7 +541,8 @@ mod tests {
             ]);
         });
 
-        let (app_menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let (app_menu, cx) =
+            cx.add_window_view(|_, cx| ApplicationMenu::new(ScrollHandle::new(), cx));
 
         let zed_handle = cx.update(|window, cx| {
             let zed_handle = app_menu.read_with(cx, |app_menu, _| {

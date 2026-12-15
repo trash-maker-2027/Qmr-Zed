@@ -5454,13 +5454,20 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 
 ## Title Bar
 
-- Description: Whether or not to show various elements in the title bar
+Open the Settings Editor and go to **Window & Layout → Title Bar**. Adjust
+**Title Bar Font Size** to resize the menu labels and project name without
+changing the text in dropdown menus, the sidebar, the editor or the terminal.
+If the labels don't fit, scroll over the menus to reach the remaining items.
+The panel buttons stay on the right.
+
+- Description: Text size and controls in the title bar
 - Setting: `title_bar`
 - Default:
 
 ```json [settings]
 {
   "title_bar": {
+    "font_size": 12,
     "show_project_items": true,
     "show_onboarding_banner": true,
     "show_user_picture": true,
@@ -5474,6 +5481,7 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 
 **Options**
 
+- `font_size`: Size of the menu labels and project name in pixels, from 8 to 20. This does not affect the system menu bar on macOS.
 - `show_project_items`: Whether to show the project host and name in the titlebar
 - `show_onboarding_banner`: Whether to show onboarding banners in the titlebar
 - `show_user_picture`: Whether to show user picture in the titlebar

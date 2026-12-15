@@ -21,14 +21,21 @@ that project.
 
 The workspace terminal panel fills the central area when no files or other
 content are open. Opening a file restores the terminal's saved dock width and
-the editor beside it. The hide button in the terminal header keeps its process
-running; selecting the terminal in the sidebar shows it again. The close button
-ends the session.
+the editor beside it.
+
+Click the visible terminal's row in the sidebar to hide the panel. Click it
+again to show the same session, or click another row to switch sessions in the
+same panel. Hiding or switching terminals keeps their processes running. The
+**×** on a row ends that session.
+
+Right-click a terminal row and choose **Rename**, or use
+{#action workspace_terminal::RenameTerminal} in the terminal. Edit the name in
+the sidebar. Clear it to restore the title set by the shell.
 
 The file tree, Git panel and **Workspace Terminals** buttons sit on the right
 side of the window title bar. Click a button to open its panel, then click it
 again to hide it. Open Outline, Project Search and Project Diagnostics from
-**More** in the same row. Click a terminal title to rename it. Use
+**More** in the same row. Use
 {#action workspace_terminal::ToggleSearch} to search its output.
 
 {#action workspace_sidebar::ToggleTerminalSwitcher} switches between terminal

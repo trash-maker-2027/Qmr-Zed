@@ -78,9 +78,42 @@ impl From<String> for WindowButtonLayoutContent {
     }
 }
 
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    PartialEq,
+    PartialOrd,
+    derive_more::From,
+    derive_more::FromStr,
+)]
+#[serde(transparent)]
+pub struct TitleBarFontSize(
+    #[serde(serialize_with = "crate::serialize_f32_with_two_decimal_places")] pub f32,
+);
+
+impl TitleBarFontSize {
+    pub const MIN: f32 = 8.;
+    // The Windows title bar is 32 pixels high, including the space around the text.
+    pub const MAX: f32 = 20.;
+}
+
+impl std::fmt::Display for TitleBarFontSize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
 pub struct TitleBarSettingsContent {
+    /// Font size for menu labels and the project name in the title bar (8–20 px).
+    #[schemars(range(min = TitleBarFontSize::MIN, max = TitleBarFontSize::MAX))]
+    pub font_size: Option<TitleBarFontSize>,
     /// Whether to show onboarding banners in the title bar.
     ///
     /// Default: true

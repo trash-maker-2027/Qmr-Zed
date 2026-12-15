@@ -610,6 +610,7 @@
     "context": "WorkspaceSidebar && !Editor",
     "use_key_equivalents": true,
     "bindings": {
+      "f2": "workspace_terminal::RenameTerminal",
       "space": "menu::Confirm",
     },
   },

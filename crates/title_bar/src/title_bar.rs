@@ -25,15 +25,16 @@ use client::{Client, UserStore};
 
 use gpui::{
     Action, Anchor, AnyElement, App, Context, Element, Entity, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, TaskExt, WeakEntity, Window, actions, div,
+    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
+    Styled, Subscription, TaskExt, WeakEntity, Window, actions, canvas, div, fill,
+    linear_color_stop, linear_gradient,
 };
 use onboarding_banner::OnboardingBanner;
 use project::{Project, git_store::GitStoreEvent, trusted_worktrees::TrustedWorktrees};
 use remote::RemoteConnectionOptions;
 use settings::Settings as _;
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 use theme::ActiveTheme;
 use title_bar_settings::TitleBarSettings;
 use ui::{
@@ -52,6 +53,7 @@ use zed_actions::OpenRemote;
 pub use onboarding_banner::restore_banner;
 
 const MAX_PROJECT_NAME_LENGTH: usize = 40;
+const SCROLL_FADE_WIDTH: Pixels = px(20.);
 actions!(
     collab,
     [
@@ -89,21 +91,21 @@ pub fn init(cx: &mut App) {
         });
 
         #[cfg(not(target_os = "macos"))]
-        workspace.register_action(|workspace, action: &OpenApplicationMenu, window, cx| {
+        workspace.register_action(|workspace, action: &OpenApplicationMenu, _, cx| {
             if let Some(titlebar) = workspace
                 .titlebar_item()
                 .and_then(|item| item.downcast::<TitleBar>().ok())
             {
                 titlebar.update(cx, |titlebar, cx| {
                     if let Some(ref menu) = titlebar.application_menu {
-                        menu.update(cx, |menu, cx| menu.open_menu(action, window, cx));
+                        menu.update(cx, |menu, cx| menu.open_menu(action, cx));
                     }
                 });
             }
         });
 
         #[cfg(not(target_os = "macos"))]
-        workspace.register_action(|workspace, _: &ActivateMenuRight, window, cx| {
+        workspace.register_action(|workspace, _: &ActivateMenuRight, _, cx| {
             if let Some(titlebar) = workspace
                 .titlebar_item()
                 .and_then(|item| item.downcast::<TitleBar>().ok())
@@ -111,7 +113,7 @@ pub fn init(cx: &mut App) {
                 titlebar.update(cx, |titlebar, cx| {
                     if let Some(ref menu) = titlebar.application_menu {
                         menu.update(cx, |menu, cx| {
-                            menu.navigate_menus_in_direction(ActivateDirection::Right, window, cx)
+                            menu.navigate_menus_in_direction(ActivateDirection::Right, cx)
                         });
                     }
                 });
@@ -119,7 +121,7 @@ pub fn init(cx: &mut App) {
         });
 
         #[cfg(not(target_os = "macos"))]
-        workspace.register_action(|workspace, _: &ActivateMenuLeft, window, cx| {
+        workspace.register_action(|workspace, _: &ActivateMenuLeft, _, cx| {
             if let Some(titlebar) = workspace
                 .titlebar_item()
                 .and_then(|item| item.downcast::<TitleBar>().ok())
@@ -127,7 +129,7 @@ pub fn init(cx: &mut App) {
                 titlebar.update(cx, |titlebar, cx| {
                     if let Some(ref menu) = titlebar.application_menu {
                         menu.update(cx, |menu, cx| {
-                            menu.navigate_menus_in_direction(ActivateDirection::Left, window, cx)
+                            menu.navigate_menus_in_direction(ActivateDirection::Left, cx)
                         });
                     }
                 });
@@ -145,11 +147,75 @@ pub struct TitleBar {
     workspace: WeakEntity<Workspace>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     application_menu: Option<Entity<ApplicationMenu>>,
+    items_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
     banner: Option<Entity<OnboardingBanner>>,
     update_version: Entity<UpdateVersion>,
     screen_share_popover_handle: PopoverMenuHandle<ContextMenu>,
     _diagnostics_subscription: Option<gpui::Subscription>,
+}
+
+struct TitleBarItemFocus {
+    handle: gpui::FocusHandle,
+    was_focused: Cell<bool>,
+    bounds: Cell<gpui::Bounds<Pixels>>,
+}
+
+impl TitleBarItemFocus {
+    fn reveal(&self, scroll: &ScrollHandle) {
+        let bounds = self.bounds.get();
+        let viewport = scroll.bounds();
+        let margin =
+            SCROLL_FADE_WIDTH.min((viewport.size.width - bounds.size.width).max(px(0.)) / 2.);
+        let delta = if bounds.left() < viewport.left() + margin
+            || bounds.size.width > viewport.size.width
+        {
+            viewport.left() + margin - bounds.left()
+        } else if bounds.right() > viewport.right() - margin {
+            viewport.right() - margin - bounds.right()
+        } else {
+            return;
+        };
+        let mut offset = scroll.offset();
+        offset.x = (offset.x + delta).clamp(-scroll.max_offset().x, px(0.));
+        scroll.set_offset(offset);
+    }
+}
+
+fn scrollable_item(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+    active_menu: Option<&ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<Div> {
+    let id = id.into();
+    let state = window.use_keyed_state(id.clone(), cx, |_, cx| TitleBarItemFocus {
+        handle: cx.focus_handle(),
+        was_focused: Cell::new(false),
+        bounds: Cell::default(),
+    });
+    let item = state.read(cx);
+    // Switching menus briefly restores the previous focus. Keep the target button in view
+    // instead of scrolling back to that control while the new popover takes focus.
+    let focused = scroll.max_offset().x > px(0.)
+        && window.last_input_was_keyboard()
+        && match active_menu {
+            Some(menu) => menu == &id,
+            None => item.handle.contains_focused(window, cx),
+        };
+    let was_focused = item.was_focused.replace(focused);
+    if focused && !was_focused {
+        item.reveal(scroll);
+    }
+    div()
+        .track_focus(&item.handle)
+        .on_children_prepainted(move |children, _, cx| {
+            if let Some(bounds) = children.first() {
+                state.read(cx).bounds.set(*bounds);
+            }
+        })
+        .id(id)
 }
 
 impl Render for TitleBar {
@@ -223,18 +289,43 @@ impl Render for TitleBar {
             }
         }
 
+        let active_menu = self
+            .application_menu
+            .as_ref()
+            .and_then(|menu| menu.read(cx).active_item_id());
+        let item = |id: &'static str, window: &mut Window, cx: &mut App| {
+            scrollable_item(id, &self.items_scroll, active_menu.as_ref(), window, cx)
+        };
         children.push(
             h_flex()
+                .id("title-bar-items")
+                .min_w_0()
+                .mr_2()
+                .overflow_x_scroll()
+                .track_scroll(&self.items_scroll)
                 .h_full()
                 .gap_0p5()
-                .children(self.render_sidebar_toggle(SidebarSide::Left, cx))
+                .children(
+                    self.render_sidebar_toggle(SidebarSide::Left, cx)
+                        .map(|toggle| item("sidebar-toggle-item", window, cx).child(toggle)),
+                )
                 .children(self.application_menu.clone())
                 .children(self.render_restricted_mode(cx))
                 .when(title_bar_settings.show_project_items, |title_bar| {
                     title_bar
-                        .children(self.render_project_host(cx))
-                        .child(self.render_project_name(project_name, window, cx))
+                        .children(
+                            self.render_project_host(cx)
+                                .map(|host| item("project-host-item", window, cx).child(host)),
+                        )
+                        .child(
+                            item("project-name-item", window, cx).child(self.render_project_name(
+                                project_name,
+                                window,
+                                cx,
+                            )),
+                        )
                 })
+                .child(self.render_scroll_fades(window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .into_any_element(),
         );
@@ -247,6 +338,7 @@ impl Render for TitleBar {
 
         children.push(
             h_flex()
+                .flex_none()
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -285,19 +377,10 @@ impl TitleBar {
         let client = workspace.app_state().client.clone();
         let active_call = ActiveCall::global(cx);
 
-        let platform_style = PlatformStyle::platform();
-        let application_menu = match platform_style {
-            PlatformStyle::Mac => {
-                if option_env!("ZED_USE_CROSS_PLATFORM_MENU").is_some() {
-                    Some(cx.new(|cx| ApplicationMenu::new(window, cx)))
-                } else {
-                    None
-                }
-            }
-            PlatformStyle::Linux | PlatformStyle::Windows => {
-                Some(cx.new(|cx| ApplicationMenu::new(window, cx)))
-            }
-        };
+        let items_scroll = ScrollHandle::new();
+        let application_menu = (PlatformStyle::platform() != PlatformStyle::Mac
+            || option_env!("ZED_USE_CROSS_PLATFORM_MENU").is_some())
+        .then(|| cx.new(|cx| ApplicationMenu::new(items_scroll.clone(), cx)));
 
         let mut subscriptions = Vec::new();
         if let Some(multi_workspace) = multi_workspace.as_ref().and_then(WeakEntity::upgrade) {
@@ -321,6 +404,7 @@ impl TitleBar {
         );
         subscriptions.push(cx.observe(&user_store, |_a, _, cx| cx.notify()));
         subscriptions.push(cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe_global::<settings::SettingsStore>(|_, cx| cx.notify()));
         if let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) {
             subscriptions.push(cx.subscribe(&trusted_worktrees, |_, _, _, cx| {
                 cx.notify();
@@ -341,6 +425,7 @@ impl TitleBar {
         let mut this = Self {
             platform_titlebar,
             application_menu,
+            items_scroll,
             workspace: workspace.weak_handle(),
             multi_workspace,
             project,
@@ -356,6 +441,40 @@ impl TitleBar {
         this.observe_diagnostics(cx);
 
         this
+    }
+
+    fn render_scroll_fades(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = self.items_scroll.clone();
+        let background = self
+            .platform_titlebar
+            .update(cx, |bar, cx| bar.title_bar_color(window, cx));
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let bounds = scroll.bounds();
+                let offset = -scroll.offset().x;
+                for (right, overflow) in [(false, offset), (true, scroll.max_offset().x - offset)] {
+                    if overflow <= px(0.) {
+                        continue;
+                    }
+                    let mut edge = bounds;
+                    edge.size.width = SCROLL_FADE_WIDTH.min(bounds.size.width / 2.).min(overflow);
+                    if right {
+                        edge.origin.x = bounds.right() - edge.size.width;
+                    }
+                    window.paint_quad(fill(
+                        edge,
+                        linear_gradient(
+                            if right { 90. } else { 270. },
+                            linear_color_stop(background.opacity(0.), 0.),
+                            linear_color_stop(background, 1.),
+                        ),
+                    ));
+                }
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     fn render_sidebar_toggle(
@@ -680,7 +799,7 @@ impl TitleBar {
     fn render_project_name(
         &self,
         name: Option<SharedString>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let workspace = self.workspace.clone();
@@ -708,11 +827,11 @@ impl TitleBar {
             .map(|mw| mw.read(cx).is_terminal_list_view_active(cx))
             .unwrap_or(false);
 
-        if is_sidebar_open && is_terminal_list_view_active {
-            return self
-                .render_recent_projects_popover(display_name, is_project_selected, cx)
-                .into_any_element();
-        }
+        let menu_id = if is_sidebar_open && is_terminal_list_view_active {
+            "sidebar-title-recent-projects-menu"
+        } else {
+            "recent-projects-menu"
+        };
 
         let focus_handle = workspace
             .upgrade()
@@ -726,7 +845,7 @@ impl TitleBar {
             .map(|mw| mw.read(cx).project_group_keys())
             .unwrap_or_default();
 
-        PopoverMenu::new("recent-projects-menu")
+        PopoverMenu::new(menu_id)
             .menu(move |window, cx| {
                 Some(recent_projects::RecentProjects::popover(
                     workspace.clone(),
@@ -739,7 +858,7 @@ impl TitleBar {
             })
             .trigger_with_tooltip(
                 Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
+                    .label_size(TitleBarSettings::get_global(cx).label_size(window))
                     .tab_index(0isize)
                     .when(self.worktree_count(cx) > 1, |this| {
                         this.end_icon(
@@ -760,61 +879,6 @@ impl TitleBar {
             )
             .anchor(gpui::Anchor::TopLeft)
             .into_any_element()
-    }
-
-    fn render_recent_projects_popover(
-        &self,
-        display_name: String,
-        is_project_selected: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let workspace = self.workspace.clone();
-
-        let focus_handle = workspace
-            .upgrade()
-            .map(|w| w.read(cx).focus_handle(cx))
-            .unwrap_or_else(|| cx.focus_handle());
-
-        let window_project_groups: Vec<_> = self
-            .multi_workspace
-            .as_ref()
-            .and_then(|mw| mw.upgrade())
-            .map(|mw| mw.read(cx).project_group_keys())
-            .unwrap_or_default();
-
-        PopoverMenu::new("sidebar-title-recent-projects-menu")
-            .menu(move |window, cx| {
-                Some(recent_projects::RecentProjects::popover(
-                    workspace.clone(),
-                    window_project_groups.clone(),
-                    None,
-                    focus_handle.clone(),
-                    window,
-                    cx,
-                ))
-            })
-            .trigger_with_tooltip(
-                Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .when(self.worktree_count(cx) > 1, |this| {
-                        this.end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted)),
-                move |_window, cx| {
-                    Tooltip::localized_for_action(
-                        "Recent Projects",
-                        &zed_actions::OpenRecent::default(),
-                        cx,
-                    )
-                },
-            )
-            .anchor(gpui::Anchor::TopLeft)
     }
 
     fn active_call_changed(&mut self, cx: &mut Context<Self>) {
@@ -982,5 +1046,135 @@ impl TitleBar {
                 .into()
             })
             .anchor(Anchor::TopRight)
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+    use gpui::{
+        Menu, MenuItem, ScrollDelta, ScrollEvent, TestAppContext, UpdateGlobal, point, size,
+    };
+    use settings::SettingsStore;
+
+    #[gpui::test]
+    async fn large_menu_labels_scroll_without_pushing_tools_out_of_view(cx: &mut TestAppContext) {
+        let app = cx.update(workspace::AppState::test);
+        cx.update(|cx| {
+            call::init(app.client.clone(), app.user_store.clone(), cx);
+            init(cx);
+            cx.bind_keys(
+                settings::KeymapFile::load_asset_allow_partial_failure(
+                    settings::DEFAULT_KEYMAP_PATH,
+                    cx,
+                )
+                .unwrap(),
+            );
+            cx.set_menus(
+                [
+                    "Zed",
+                    "File",
+                    "Edit",
+                    "Selection",
+                    "View",
+                    "Go",
+                    "Window",
+                    "Help",
+                ]
+                .into_iter()
+                .map(|name| {
+                    Menu::new(name).items([MenuItem::action(name, zed_actions::OpenSettings)])
+                }),
+            );
+        });
+        let project = Project::test(app.fs.clone(), [], cx).await;
+        let (multi, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let scroll = multi.read_with(cx, |multi, cx| {
+            let bar = multi
+                .workspace()
+                .read(cx)
+                .titlebar_item()
+                .unwrap()
+                .downcast::<TitleBar>()
+                .unwrap();
+            bar.read(cx).items_scroll.clone()
+        });
+        cx.simulate_resize(size(px(460.), px(400.)));
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.title_bar.get_or_insert_default().font_size = Some(20.0.into());
+                });
+            });
+        });
+        cx.run_until_parked();
+        let tools = cx.debug_bounds("workspace-tools").unwrap();
+        assert!(tools.right() <= px(460.));
+        assert!(scroll.bounds().right() <= tools.left());
+        assert!(scroll.max_offset().x > px(0.));
+        let menu = *cx
+            .all_debug_bounds("title-bar-menu-item")
+            .first()
+            .expect("menu item");
+        cx.simulate_event(ScrollEvent {
+            position: menu.center(),
+            delta: ScrollDelta::Lines(point(0., -50.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().x, -scroll.max_offset().x);
+        assert_eq!(cx.debug_bounds("workspace-tools"), Some(tools));
+
+        cx.simulate_keystrokes("f6");
+        assert_eq!(scroll.offset().x, px(0.));
+        let menu_count = cx.all_debug_bounds("title-bar-menu-item").len();
+        let assert_visible = |index: usize, cx: &mut gpui::VisualTestContext| {
+            let menus = cx.all_debug_bounds("title-bar-menu-item");
+            let bounds = menus.get(index).expect("menu item");
+            assert!(
+                bounds.left() >= scroll.bounds().left(),
+                "{index}: {bounds:?}"
+            );
+            assert!(
+                bounds.right() <= scroll.bounds().right(),
+                "{index}: {bounds:?}"
+            );
+        };
+        for index in 0..menu_count {
+            cx.simulate_keystrokes("right");
+            assert_visible(index, cx);
+        }
+        cx.simulate_keystrokes("right");
+        assert_eq!(scroll.offset().x, -scroll.max_offset().x);
+        assert_eq!(cx.debug_bounds("workspace-tools"), Some(tools));
+        for (keys, index, selector) in [
+            ("f10", 0, "MENU_ITEM-Zed"),
+            ("down left", menu_count - 1, "MENU_ITEM-Help"),
+            ("right", 0, "MENU_ITEM-Zed"),
+            ("right right", 2, "MENU_ITEM-Edit"),
+            ("right left", 2, "MENU_ITEM-Edit"),
+            ("left left", 0, "MENU_ITEM-Zed"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            assert_visible(index, cx);
+            let popup = cx.debug_bounds(selector).expect("open menu");
+            // The popover must not jump when it takes focus two frames later.
+            for _ in 0..2 {
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+            }
+            cx.run_until_parked();
+            assert_visible(index, cx);
+            assert_eq!(cx.debug_bounds(selector), Some(popup));
+        }
+
+        cx.simulate_keystrokes("right escape");
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        assert!(cx.debug_bounds("MENU_ITEM-Zed").is_none());
+        assert!(cx.debug_bounds("MENU_ITEM-File").is_none());
+        assert_eq!(scroll.offset().x, -scroll.max_offset().x);
     }
 }

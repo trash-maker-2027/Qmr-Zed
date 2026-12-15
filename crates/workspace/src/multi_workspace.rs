@@ -110,6 +110,7 @@ pub enum MultiWorkspaceEvent {
     WorkspaceAdded(Entity<Workspace>),
     WorkspaceRemoved(EntityId),
     ProjectGroupsChanged,
+    RenameActiveTerminal,
 }
 
 pub enum SidebarEvent {
