@@ -47,7 +47,7 @@ struct MenuEntry {
 pub struct ApplicationMenu {
     entries: SmallVec<[MenuEntry; 8]>,
     items_scroll: ScrollHandle,
-    pending_menu_open: Option<SharedString>,
+    pending_menu_index: Option<usize>,
     _settings_subscription: Subscription,
 }
 
@@ -68,6 +68,7 @@ impl ApplicationMenu {
                         }
                     }
                     let menus = cx.get_menus().unwrap_or_default();
+                    application_menu.pending_menu_index = None;
                     application_menu.entries = Self::build_entries(menus);
                 }
                 cx.notify();
@@ -76,7 +77,7 @@ impl ApplicationMenu {
         Self {
             entries,
             items_scroll,
-            pending_menu_open: None,
+            pending_menu_index: None,
             _settings_subscription: settings_subscription,
         }
     }
@@ -178,13 +179,20 @@ impl ApplicationMenu {
         })
     }
 
-    pub(super) fn active_item_id(&self) -> Option<ElementId> {
+    fn deployed_menu_index(&self) -> Option<usize> {
         self.entries
             .iter()
-            .find(|entry| match &self.pending_menu_open {
-                Some(name) => &entry.menu.name == name,
-                None => entry.handle.is_deployed(),
-            })
+            .position(|entry| entry.handle.is_deployed())
+    }
+
+    fn active_menu_index(&self) -> Option<usize> {
+        self.pending_menu_index
+            .or_else(|| self.deployed_menu_index())
+    }
+
+    pub(super) fn active_item_id(&self) -> Option<ElementId> {
+        self.entries
+            .get(self.active_menu_index()?)
             .map(|entry| entry.id.clone())
     }
 
@@ -244,7 +252,10 @@ impl ApplicationMenu {
 
     #[cfg(not(target_os = "macos"))]
     pub fn open_menu(&mut self, action: &OpenApplicationMenu, cx: &mut Context<Self>) {
-        self.pending_menu_open = Some(action.0.clone().into());
+        self.pending_menu_index = self
+            .entries
+            .iter()
+            .position(|entry| entry.menu.name == action.0);
         cx.notify();
     }
 
@@ -254,11 +265,7 @@ impl ApplicationMenu {
         direction: ActivateDirection,
         cx: &mut Context<Self>,
     ) {
-        let current_index = self
-            .entries
-            .iter()
-            .position(|entry| entry.handle.is_deployed());
-        let Some(current_index) = current_index else {
+        let Some(current_index) = self.active_menu_index() else {
             // No menu is open, so there is nothing to switch between. Let the
             // arrow key continue to the title bar's toolbar navigation so it
             // can move focus between title bar controls. Without this, the
@@ -285,10 +292,8 @@ impl ApplicationMenu {
             }
         };
 
-        if let Some(entry) = self.entries.get(next_index) {
-            self.pending_menu_open = Some(entry.menu.name.clone());
-            cx.notify();
-        }
+        self.pending_menu_index = Some(next_index);
+        cx.notify();
     }
 }
 
@@ -308,25 +313,27 @@ impl Render for ApplicationMenu {
             .children(self.entries.iter().map(|entry| {
                 self.render_standard_menu(entry, label_size, active_menu.as_ref(), window, cx)
             }));
-        if let Some(pending_menu_open) = self.pending_menu_open.take()
-            && let Some(entry) = self
-                .entries
-                .iter()
-                .find(|entry| entry.menu.name == pending_menu_open && !entry.handle.is_deployed())
-        {
-            let handle_to_show = entry.handle.clone();
-            let handles_to_hide: Vec<_> = self
-                .entries
-                .iter()
-                .filter(|e| e.menu.name != pending_menu_open && e.handle.is_deployed())
-                .map(|e| e.handle.clone())
-                .collect();
-
-            // Popovers anchor to the previous frame's trigger bounds. Scroll the target into
-            // view first, then open it after the old menu has restored focus.
-            window.on_next_frame(move |window, cx| {
-                handles_to_hide.iter().for_each(|handle| handle.hide(cx));
-                window.defer(cx, move |window, cx| handle_to_show.show(window, cx));
+        if let Some(target) = self.pending_menu_index {
+            let previous = self.deployed_menu_index();
+            // Popovers anchor to the previous frame's trigger bounds. Allow the button to
+            // scroll into view, but don't override a newer arrow key or a dismissal.
+            cx.on_next_frame(window, move |this, window, cx| {
+                if this.pending_menu_index != Some(target) {
+                    return;
+                }
+                this.pending_menu_index = None;
+                if previous != this.deployed_menu_index() || previous == Some(target) {
+                    cx.notify();
+                    return;
+                }
+                let Some(entry) = this.entries.get(target) else {
+                    return;
+                };
+                let handle = entry.handle.clone();
+                if let Some(previous) = previous.and_then(|index| this.entries.get(index)) {
+                    previous.handle.hide(cx);
+                }
+                window.defer(cx, move |window, cx| handle.show(window, cx));
             });
         }
 

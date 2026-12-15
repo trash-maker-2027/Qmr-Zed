@@ -1083,7 +1083,7 @@ mod tests {
                 ]
                 .into_iter()
                 .map(|name| {
-                    Menu::new(name).items([MenuItem::action("Settings", zed_actions::OpenSettings)])
+                    Menu::new(name).items([MenuItem::action(name, zed_actions::OpenSettings)])
                 }),
             );
         });
@@ -1148,21 +1148,33 @@ mod tests {
         cx.simulate_keystrokes("right");
         assert_eq!(scroll.offset().x, -scroll.max_offset().x);
         assert_eq!(cx.debug_bounds("workspace-tools"), Some(tools));
-        for (key, index) in [("f10", 0), ("down left", menu_count - 1), ("right", 0)] {
-            cx.simulate_keystrokes(key);
+        for (keys, index, selector) in [
+            ("f10", 0, "MENU_ITEM-Zed"),
+            ("down left", menu_count - 1, "MENU_ITEM-Help"),
+            ("right", 0, "MENU_ITEM-Zed"),
+            ("right right", 2, "MENU_ITEM-Edit"),
+            ("right left", 2, "MENU_ITEM-Edit"),
+            ("left left", 0, "MENU_ITEM-Zed"),
+        ] {
+            cx.simulate_keystrokes(keys);
             cx.update(|window, cx| window.simulate_next_frame(cx));
             assert_visible(index, cx);
-            let popup = cx.debug_bounds("MENU_ITEM-Settings").expect("open menu");
+            let popup = cx.debug_bounds(selector).expect("open menu");
             // The popover must not jump when it takes focus two frames later.
             for _ in 0..2 {
                 cx.update(|window, cx| window.simulate_next_frame(cx));
             }
             cx.run_until_parked();
             assert_visible(index, cx);
-            assert_eq!(cx.debug_bounds("MENU_ITEM-Settings"), Some(popup));
+            assert_eq!(cx.debug_bounds(selector), Some(popup));
         }
 
-        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes("right escape");
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        assert!(cx.debug_bounds("MENU_ITEM-Zed").is_none());
+        assert!(cx.debug_bounds("MENU_ITEM-File").is_none());
         assert_eq!(scroll.offset().x, -scroll.max_offset().x);
     }
 }
