@@ -4067,9 +4067,23 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn title_bar_section() -> [SettingsPageItem; 8] {
+    fn title_bar_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Title Bar"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Title Bar Font Size",
+                description: "Font size for menu labels and the project name in the title bar (8–20 px).",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("title_bar.font_size"),
+                    pick: |settings_content| settings_content.title_bar.as_ref()?.font_size.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.title_bar.get_or_insert_default().font_size = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Project Items",
                 description: "Show the project host and name in the titlebar.",

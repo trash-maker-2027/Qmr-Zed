@@ -25,8 +25,9 @@ use client::{Client, UserStore};
 
 use gpui::{
     Action, Anchor, AnyElement, App, Context, Element, Entity, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, TaskExt, WeakEntity, Window, actions, div,
+    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
+    Styled, Subscription, TaskExt, WeakEntity, Window, actions, canvas, div, fill,
+    linear_color_stop, linear_gradient,
 };
 use onboarding_banner::OnboardingBanner;
 use project::{Project, git_store::GitStoreEvent, trusted_worktrees::TrustedWorktrees};
@@ -145,6 +146,7 @@ pub struct TitleBar {
     workspace: WeakEntity<Workspace>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     application_menu: Option<Entity<ApplicationMenu>>,
+    items_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
     banner: Option<Entity<OnboardingBanner>>,
     update_version: Entity<UpdateVersion>,
@@ -225,6 +227,11 @@ impl Render for TitleBar {
 
         children.push(
             h_flex()
+                .id("title-bar-items")
+                .min_w_0()
+                .mr_2()
+                .overflow_x_scroll()
+                .track_scroll(&self.items_scroll)
                 .h_full()
                 .gap_0p5()
                 .children(self.render_sidebar_toggle(SidebarSide::Left, cx))
@@ -235,6 +242,7 @@ impl Render for TitleBar {
                         .children(self.render_project_host(cx))
                         .child(self.render_project_name(project_name, window, cx))
                 })
+                .child(self.render_scroll_fades(window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .into_any_element(),
         );
@@ -247,6 +255,7 @@ impl Render for TitleBar {
 
         children.push(
             h_flex()
+                .flex_none()
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -321,6 +330,7 @@ impl TitleBar {
         );
         subscriptions.push(cx.observe(&user_store, |_a, _, cx| cx.notify()));
         subscriptions.push(cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe_global::<settings::SettingsStore>(|_, cx| cx.notify()));
         if let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) {
             subscriptions.push(cx.subscribe(&trusted_worktrees, |_, _, _, cx| {
                 cx.notify();
@@ -341,6 +351,7 @@ impl TitleBar {
         let mut this = Self {
             platform_titlebar,
             application_menu,
+            items_scroll: ScrollHandle::new(),
             workspace: workspace.weak_handle(),
             multi_workspace,
             project,
@@ -356,6 +367,40 @@ impl TitleBar {
         this.observe_diagnostics(cx);
 
         this
+    }
+
+    fn render_scroll_fades(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = self.items_scroll.clone();
+        let background = self
+            .platform_titlebar
+            .update(cx, |bar, cx| bar.title_bar_color(window, cx));
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let bounds = scroll.bounds();
+                let offset = -scroll.offset().x;
+                for (right, overflow) in [(false, offset), (true, scroll.max_offset().x - offset)] {
+                    if overflow <= px(0.) {
+                        continue;
+                    }
+                    let mut edge = bounds;
+                    edge.size.width = px(20.).min(bounds.size.width / 2.).min(overflow);
+                    if right {
+                        edge.origin.x = bounds.right() - edge.size.width;
+                    }
+                    window.paint_quad(fill(
+                        edge,
+                        linear_gradient(
+                            if right { 90. } else { 270. },
+                            linear_color_stop(background.opacity(0.), 0.),
+                            linear_color_stop(background, 1.),
+                        ),
+                    ));
+                }
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     fn render_sidebar_toggle(
@@ -680,7 +725,7 @@ impl TitleBar {
     fn render_project_name(
         &self,
         name: Option<SharedString>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let workspace = self.workspace.clone();
@@ -708,11 +753,11 @@ impl TitleBar {
             .map(|mw| mw.read(cx).is_terminal_list_view_active(cx))
             .unwrap_or(false);
 
-        if is_sidebar_open && is_terminal_list_view_active {
-            return self
-                .render_recent_projects_popover(display_name, is_project_selected, cx)
-                .into_any_element();
-        }
+        let menu_id = if is_sidebar_open && is_terminal_list_view_active {
+            "sidebar-title-recent-projects-menu"
+        } else {
+            "recent-projects-menu"
+        };
 
         let focus_handle = workspace
             .upgrade()
@@ -726,7 +771,7 @@ impl TitleBar {
             .map(|mw| mw.read(cx).project_group_keys())
             .unwrap_or_default();
 
-        PopoverMenu::new("recent-projects-menu")
+        PopoverMenu::new(menu_id)
             .menu(move |window, cx| {
                 Some(recent_projects::RecentProjects::popover(
                     workspace.clone(),
@@ -739,7 +784,7 @@ impl TitleBar {
             })
             .trigger_with_tooltip(
                 Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
+                    .label_size(TitleBarSettings::get_global(cx).label_size(window))
                     .tab_index(0isize)
                     .when(self.worktree_count(cx) > 1, |this| {
                         this.end_icon(
@@ -760,61 +805,6 @@ impl TitleBar {
             )
             .anchor(gpui::Anchor::TopLeft)
             .into_any_element()
-    }
-
-    fn render_recent_projects_popover(
-        &self,
-        display_name: String,
-        is_project_selected: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let workspace = self.workspace.clone();
-
-        let focus_handle = workspace
-            .upgrade()
-            .map(|w| w.read(cx).focus_handle(cx))
-            .unwrap_or_else(|| cx.focus_handle());
-
-        let window_project_groups: Vec<_> = self
-            .multi_workspace
-            .as_ref()
-            .and_then(|mw| mw.upgrade())
-            .map(|mw| mw.read(cx).project_group_keys())
-            .unwrap_or_default();
-
-        PopoverMenu::new("sidebar-title-recent-projects-menu")
-            .menu(move |window, cx| {
-                Some(recent_projects::RecentProjects::popover(
-                    workspace.clone(),
-                    window_project_groups.clone(),
-                    None,
-                    focus_handle.clone(),
-                    window,
-                    cx,
-                ))
-            })
-            .trigger_with_tooltip(
-                Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .when(self.worktree_count(cx) > 1, |this| {
-                        this.end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted)),
-                move |_window, cx| {
-                    Tooltip::localized_for_action(
-                        "Recent Projects",
-                        &zed_actions::OpenRecent::default(),
-                        cx,
-                    )
-                },
-            )
-            .anchor(gpui::Anchor::TopLeft)
     }
 
     fn active_call_changed(&mut self, cx: &mut Context<Self>) {
@@ -982,5 +972,77 @@ impl TitleBar {
                 .into()
             })
             .anchor(Anchor::TopRight)
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+    use gpui::{
+        Menu, MenuItem, ScrollDelta, ScrollEvent, TestAppContext, UpdateGlobal, point, size,
+    };
+    use settings::SettingsStore;
+
+    #[gpui::test]
+    async fn large_menu_labels_scroll_without_pushing_tools_out_of_view(cx: &mut TestAppContext) {
+        let app = cx.update(workspace::AppState::test);
+        cx.update(|cx| {
+            call::init(app.client.clone(), app.user_store.clone(), cx);
+            init(cx);
+            cx.set_menus(
+                [
+                    "Zed",
+                    "File",
+                    "Edit",
+                    "Selection",
+                    "View",
+                    "Go",
+                    "Window",
+                    "Help",
+                ]
+                .into_iter()
+                .map(|name| {
+                    Menu::new(name).items([MenuItem::action("Settings", zed_actions::OpenSettings)])
+                }),
+            );
+        });
+        let project = Project::test(app.fs.clone(), [], cx).await;
+        let (multi, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let scroll = multi.read_with(cx, |multi, cx| {
+            let bar = multi
+                .workspace()
+                .read(cx)
+                .titlebar_item()
+                .unwrap()
+                .downcast::<TitleBar>()
+                .unwrap();
+            bar.read(cx).items_scroll.clone()
+        });
+        cx.simulate_resize(size(px(460.), px(400.)));
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.title_bar.get_or_insert_default().font_size = Some(20.0.into());
+                });
+            });
+        });
+        cx.run_until_parked();
+        let tools = cx.debug_bounds("workspace-tools").unwrap();
+        assert!(tools.right() <= px(460.));
+        assert!(scroll.bounds().right() <= tools.left());
+        assert!(scroll.max_offset().x > px(0.));
+        let menu = *cx
+            .all_debug_bounds("title-bar-menu-item")
+            .first()
+            .expect("menu item");
+        cx.simulate_event(ScrollEvent {
+            position: menu.center(),
+            delta: ScrollDelta::Lines(point(0., -50.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().x, -scroll.max_offset().x);
+        assert_eq!(cx.debug_bounds("workspace-tools"), Some(tools));
     }
 }

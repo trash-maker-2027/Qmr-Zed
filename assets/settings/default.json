@@ -592,6 +592,8 @@
   "fullscreen_mode": "native",
   // Titlebar related settings
   "title_bar": {
+    // Font size in pixels for menu labels and the project name (8–20).
+    "font_size": 12,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
     // Whether to show onboarding banners in the titlebar.

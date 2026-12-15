@@ -172,7 +172,7 @@ impl ApplicationMenu {
         })
     }
 
-    fn render_standard_menu(&self, entry: &MenuEntry) -> impl IntoElement {
+    fn render_standard_menu(&self, entry: &MenuEntry, label_size: LabelSize) -> impl IntoElement {
         let current_handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
@@ -186,7 +186,8 @@ impl ApplicationMenu {
 
         div()
             .id(format!("{}-menu-item", menu_name))
-            .occlude()
+            .debug_selector(|| "title-bar-menu-item".to_string())
+            .block_mouse_except_scroll()
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
                     .menu(move |window, cx| {
@@ -198,7 +199,7 @@ impl ApplicationMenu {
                             menu_name,
                         )
                         .style(ButtonStyle::Subtle)
-                        .label_size(LabelSize::Small)
+                        .label_size(label_size)
                         .tab_index(0isize),
                     )
                     .with_handle(current_handle.clone()),
@@ -309,6 +310,7 @@ impl Render for ApplicationMenu {
             }
         }
 
+        let label_size = TitleBarSettings::get_global(cx).label_size(window);
         div()
             .key_context("ApplicationMenu")
             .flex()
@@ -317,7 +319,7 @@ impl Render for ApplicationMenu {
             .children(
                 self.entries
                     .iter()
-                    .map(|entry| self.render_standard_menu(entry)),
+                    .map(|entry| self.render_standard_menu(entry, label_size)),
             )
     }
 }
@@ -328,7 +330,9 @@ mod tests {
     use project::DisableAiSettings;
     use settings::{Settings, SettingsStore};
 
-    use crate::application_menu::{ApplicationMenu, MenuEntry, OpenApplicationMenu};
+    use crate::application_menu::{
+        ApplicationMenu, MenuEntry, OpenApplicationMenu, TitleBarSettings,
+    };
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -398,6 +402,38 @@ mod tests {
         let without_agent_panel =
             ApplicationMenu::build_entries(vec![owned_menu("View", "Diagnostics")]);
         assert!(!has_item(&without_agent_panel, "View", "Agent Panel"));
+    }
+
+    #[gpui::test]
+    fn menu_font_size_updates_without_changing_the_ui_scale(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_menus(vec![view_menu(false)]));
+        let (_, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let menu_width = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("title-bar-menu-item").unwrap().size.width
+        };
+        let original = menu_width(cx);
+        let original_rem = cx.update(|window, _| window.rem_size());
+        for (size, expected) in [(16.5, 16.5), (72., 20.), (0., 8.), (12., 12.)] {
+            cx.update(|_, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.title_bar.get_or_insert_default().font_size = Some(size.into());
+                    });
+                });
+            });
+            let width = menu_width(cx);
+            cx.update(|window, cx| {
+                assert_eq!(window.rem_size(), original_rem);
+                assert_eq!(
+                    TitleBarSettings::get_global(cx).font_size,
+                    gpui::px(expected)
+                );
+            });
+            assert_eq!(width.cmp(&original), expected.total_cmp(&12.));
+        }
     }
 
     #[gpui::test]

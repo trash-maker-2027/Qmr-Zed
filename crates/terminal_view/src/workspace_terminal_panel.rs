@@ -2,7 +2,7 @@ use crate::{
     TerminalView,
     terminal_metadata_store::{
         TerminalMetadata, TerminalMetadataStore, compose_terminal_thread_title,
-        normalize_terminal_custom_title, terminal_title_without_prefix,
+        normalize_terminal_custom_title,
     },
     terminal_notification::{TerminalNotification, TerminalNotificationEvent},
 };
@@ -10,7 +10,6 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use collections::HashMap;
 use db::kvp::KeyValueStore;
-use editor::Editor;
 use fs::Fs;
 use futures::FutureExt as _;
 use gpui::{
@@ -23,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, TerminalNotificationDisplay};
 use std::{fmt, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use terminal::Event as TerminalEvent;
-use ui::{Tooltip, prelude::*};
+use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{
     DraggedSelection, DraggedTab, MultiWorkspace, ToolbarItemView, Workspace, WorkspaceId,
@@ -115,9 +114,6 @@ impl WorkspaceTerminalKind {
 struct WorkspaceTerminal {
     kind: WorkspaceTerminalKind,
     view: Entity<TerminalView>,
-    title_editor: Option<Entity<Editor>>,
-    title_editor_initial_title: Option<String>,
-    title_editor_subscription: Option<Subscription>,
     last_known_title: String,
     last_known_terminal_title: String,
     working_directory: Option<PathBuf>,
@@ -167,14 +163,6 @@ impl WorkspaceTerminal {
             terminal_title.as_ref(),
             custom_title.as_ref().map(|title| title.as_ref()),
         )
-    }
-    fn editable_title(&self, cx: &App) -> SharedString {
-        if let Some(custom_title) = self.custom_title(cx) {
-            custom_title
-        } else {
-            let terminal_title = self.terminal_title(cx);
-            SharedString::from(terminal_title_without_prefix(terminal_title.as_ref()).to_string())
-        }
     }
     fn refresh_title(&mut self, cx: &mut App) -> bool {
         let terminal_title = self.current_terminal_title(cx);
@@ -858,9 +846,6 @@ impl WorkspaceTerminalPanel {
         let mut terminal = WorkspaceTerminal {
             kind,
             view: terminal_view,
-            title_editor: None,
-            title_editor_initial_title: None,
-            title_editor_subscription: None,
             last_known_title: last_known_terminal_title.clone(),
             last_known_terminal_title,
             working_directory,
@@ -1067,133 +1052,6 @@ impl WorkspaceTerminalPanel {
     }
     fn terminal_restore_initial_title(metadata: &TerminalMetadata) -> Option<SharedString> {
         (!metadata.title.is_empty()).then(|| metadata.title.clone())
-    }
-    pub fn edit_terminal_title(
-        &mut self,
-        terminal_id: TerminalId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(terminal) = self.terminals.get_mut(&terminal_id) else {
-            return;
-        };
-
-        if let Some(title_editor) = terminal.title_editor.as_ref() {
-            title_editor.focus_handle(cx).focus(window, cx);
-            return;
-        }
-
-        let title = terminal.editable_title(cx).to_string();
-        let title_editor_initial_title = title.clone();
-        let title_editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_text(title, window, cx);
-            editor
-        });
-        let title_editor_subscription = cx.subscribe_in(
-            &title_editor,
-            window,
-            move |this, title_editor, event: &editor::EditorEvent, window, cx| {
-                this.handle_terminal_title_editor_event(
-                    terminal_id,
-                    title_editor,
-                    event,
-                    window,
-                    cx,
-                );
-            },
-        );
-        title_editor.update(cx, |editor, cx| {
-            editor.select_all(&editor::actions::SelectAll, window, cx);
-            editor.focus_handle(cx).focus(window, cx);
-        });
-        terminal.title_editor = Some(title_editor);
-        terminal.title_editor_initial_title = Some(title_editor_initial_title);
-        terminal.title_editor_subscription = Some(title_editor_subscription);
-        cx.notify();
-    }
-    fn stop_editing_terminal_title(
-        &mut self,
-        terminal_id: TerminalId,
-        focus_terminal: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(terminal) = self.terminals.get_mut(&terminal_id) else {
-            return;
-        };
-        let terminal_view = terminal.view.clone();
-        terminal.title_editor = None;
-        terminal.title_editor_initial_title = None;
-        terminal.title_editor_subscription = None;
-        let title_changed = terminal.refresh_title(cx);
-
-        if focus_terminal {
-            terminal_view.focus_handle(cx).focus(window, cx);
-        }
-        if title_changed {
-            cx.emit(WorkspaceTerminalEvent::EntryChanged);
-        }
-        cx.notify();
-    }
-    fn handle_terminal_title_editor_event(
-        &mut self,
-        terminal_id: TerminalId,
-        title_editor: &Entity<Editor>,
-        event: &editor::EditorEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            editor::EditorEvent::BufferEdited => {
-                if !title_editor.read(cx).is_focused(window) {
-                    return;
-                }
-                let Some((terminal_view, initial_title, terminal_title)) =
-                    self.terminals.get(&terminal_id).and_then(|terminal| {
-                        terminal
-                            .title_editor
-                            .as_ref()
-                            .is_some_and(|current_editor| current_editor == title_editor)
-                            .then(|| {
-                                (
-                                    terminal.view.clone(),
-                                    terminal.title_editor_initial_title.clone(),
-                                    terminal.terminal_title(cx),
-                                )
-                            })
-                    })
-                else {
-                    return;
-                };
-                let new_title = title_editor.read(cx).text(cx);
-                if initial_title.as_deref() == Some(new_title.as_str()) {
-                    return;
-                }
-                let custom_title = normalize_terminal_custom_title(
-                    terminal_title.as_ref(),
-                    SharedString::from(new_title),
-                );
-
-                cx.defer(move |cx| {
-                    terminal_view.update(cx, |terminal_view, cx| {
-                        terminal_view
-                            .set_custom_title(custom_title.map(|title| title.to_string()), cx);
-                    });
-                });
-            }
-            editor::EditorEvent::Blurred => {
-                if self
-                    .terminals
-                    .get(&terminal_id)
-                    .and_then(|terminal| terminal.title_editor.as_ref())
-                    .is_some_and(|current_editor| current_editor == title_editor)
-                {
-                    self.stop_editing_terminal_title(terminal_id, false, window, cx);
-                }
-            }
-            _ => {}
-        }
     }
     fn mark_terminal_notification(
         &mut self,
@@ -1587,20 +1445,26 @@ impl WorkspaceTerminalPanel {
     }
 
     pub fn is_visible(workspace: &Entity<Workspace>, cx: &App) -> bool {
-        let workspace_read = workspace.read(cx);
+        Self::visible_panel(workspace, cx).is_some()
+    }
 
-        workspace_read
-            .panel::<WorkspaceTerminalPanel>(cx)
-            .map(|panel| {
-                let panel_id = Entity::entity_id(&panel);
-
-                workspace_read.all_docks().iter().any(|dock| {
-                    dock.read(cx)
-                        .visible_panel()
-                        .is_some_and(|visible_panel| visible_panel.panel_id() == panel_id)
-                })
-            })
-            .unwrap_or(false)
+    pub fn visible_panel(
+        workspace: &Entity<Workspace>,
+        cx: &App,
+    ) -> Option<(Entity<Self>, DockPosition)> {
+        let workspace = workspace.read(cx);
+        let zoomed = workspace.zoomed_item().and_then(|item| item.upgrade());
+        workspace.all_docks().into_iter().find_map(|dock| {
+            let dock = dock.read(cx);
+            let panel = dock.visible_panel()?.to_any().downcast::<Self>().ok()?;
+            if zoomed
+                .as_ref()
+                .is_some_and(|item| item.entity_id() != panel.entity_id())
+            {
+                return None;
+            }
+            Some((panel, dock.position()))
+        })
     }
     fn toggle_terminal_thread_search(
         &mut self,
@@ -1722,17 +1586,15 @@ impl Panel for WorkspaceTerminalPanel {
         self.zoomed = zoomed;
         cx.notify();
     }
+    fn set_active(&mut self, _: bool, _: &mut Window, cx: &mut Context<Self>) {
+        // The sidebar needs to update even when the dock hides without changing the active session.
+        cx.notify();
+    }
 }
 
 impl Render for WorkspaceTerminalPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let terminal_id = self.active_terminal;
-        let active = terminal_id.and_then(|id| self.terminals.get(&id));
-        let title_editor = active.and_then(|terminal| terminal.title_editor.clone());
-        let title = active.map_or_else(
-            || SharedString::from("Terminal"),
-            |terminal| terminal.title(cx),
-        );
+        let active = self.active_terminal.and_then(|id| self.terminals.get(&id));
         let view = active.map(|terminal| terminal.view.clone());
         let search_bar = active.and_then(|terminal| terminal.search_bar.clone());
         let shell = active
@@ -1743,13 +1605,21 @@ impl Render for WorkspaceTerminalPanel {
         let accepts_external_paths =
             shell.is_some_and(|terminal| local_project || terminal.kind.force_local());
         v_flex()
+            .debug_selector(|| "workspace-terminal-panel".to_string())
             .key_context("WorkspaceTerminal")
             .track_focus(&self.focus_handle)
             .size_full()
             .on_action(cx.listener(Self::toggle_terminal_thread_search))
             .on_action(cx.listener(|this, _: &RenameTerminal, window, cx| {
-                if let Some(id) = this.active_terminal {
-                    this.edit_terminal_title(id, window, cx);
+                if this.active_terminal.is_some()
+                    && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten()
+                {
+                    multi_workspace.update(cx, |multi_workspace, cx| {
+                        if !multi_workspace.sidebar_open() {
+                            multi_workspace.open_sidebar(cx);
+                        }
+                        cx.emit(workspace::MultiWorkspaceEvent::RenameActiveTerminal);
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| {
@@ -1757,94 +1627,6 @@ impl Render for WorkspaceTerminalPanel {
                     this.close_terminal(id, window, cx);
                 }
             }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .flex_none()
-                    .px_2()
-                    .h(px(32.))
-                    .gap_2()
-                    .bg(cx.theme().colors().toolbar_background)
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border)
-                    .child(Icon::new(IconName::Terminal).size(IconSize::Medium))
-                    .child(
-                        div()
-                            .id("workspace-terminal-title")
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(id) = terminal_id {
-                                    this.edit_terminal_title(id, window, cx);
-                                }
-                            }))
-                            .on_action(cx.listener(move |this, _: &menu::Confirm, window, cx| {
-                                if let Some(id) = terminal_id {
-                                    this.stop_editing_terminal_title(id, true, window, cx);
-                                }
-                            }))
-                            .on_action(cx.listener(
-                                move |this, _: &editor::actions::Cancel, window, cx| {
-                                    if let Some(id) = terminal_id {
-                                        this.stop_editing_terminal_title(id, false, window, cx);
-                                    }
-                                },
-                            ))
-                            .map(|this| {
-                                if let Some(editor) = title_editor {
-                                    this.child(editor)
-                                } else {
-                                    this.child(Label::new(title).truncate())
-                                }
-                            }),
-                    )
-                    .child(
-                        IconButton::new("new-workspace-terminal", IconName::Plus)
-                            .icon_size(IconSize::Medium)
-                            .size(ButtonSize::Medium)
-                            .width(px(28.))
-                            .tooltip(Tooltip::localized_text("New Terminal"))
-                            .disabled(
-                                !self.supports_terminal(cx)
-                                    || !self.pending_terminal_spawns.is_empty(),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this
-                                    .workspace
-                                    .upgrade()
-                                    .is_some_and(|workspace| workspace.read(cx).can_focus_panel(cx))
-                                {
-                                    this.activation_focus_handle(cx).focus(window, cx);
-                                }
-                                this.new_terminal(None, window, cx)
-                            })),
-                    )
-                    .child(
-                        IconButton::new("hide-workspace-terminal", IconName::GenericMinimize)
-                            .icon_size(IconSize::Medium)
-                            .size(ButtonSize::Medium)
-                            .width(px(28.))
-                            .aria_label(i18n::text("Hide Terminal Panel", cx))
-                            .tooltip(Tooltip::localized_text("Hide Terminal Panel"))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(PanelEvent::Close);
-                            })),
-                    )
-                    .child(
-                        IconButton::new("close-workspace-terminal", IconName::Close)
-                            .icon_size(IconSize::Medium)
-                            .size(ButtonSize::Medium)
-                            .width(px(28.))
-                            .tooltip(Tooltip::localized_text("Close Terminal"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(id) = terminal_id {
-                                    this.close_terminal(id, window, cx);
-                                }
-                            })),
-                    ),
-            )
             .when_some(search_bar, |this, search_bar| {
                 this.when(!search_bar.read(cx).is_dismissed(), |this| {
                     this.child(search_bar)
@@ -1857,6 +1639,7 @@ impl Render for WorkspaceTerminalPanel {
                             .flex_1()
                             .min_h_0()
                             .w_full()
+                            .debug_selector(|| "workspace-terminal-body".to_string())
                             .when(accepts_project_paths, |body| {
                                 body.on_drop(project_drop_listener::<DraggedSelection>(&view))
                                     .on_drop(project_drop_listener::<DraggedTab>(&view))
@@ -1873,18 +1656,28 @@ impl Render for WorkspaceTerminalPanel {
                             .child(view),
                     )
                 } else {
-                    this.child(
-                        div().p_4().child(
-                            Label::localized(if !self.pending_terminal_spawns.is_empty() {
-                                "Starting terminal…"
-                            } else if self.supports_terminal(cx) {
-                                "Create a terminal to get started"
-                            } else {
-                                "Open a project that supports terminals"
-                            })
-                            .color(Color::Muted),
-                        ),
-                    )
+                    let empty = div().p_4();
+                    this.child(if !self.pending_terminal_spawns.is_empty() {
+                        empty.child(Label::localized("Starting terminal…").color(Color::Muted))
+                    } else if self.supports_terminal(cx) {
+                        empty.child(
+                            Button::localized(
+                                "create-workspace-terminal",
+                                "Create a terminal to get started",
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.focus_handle.focus(window, cx);
+                                    this.new_terminal(None, window, cx);
+                                },
+                            )),
+                        )
+                    } else {
+                        empty.child(
+                            Label::localized("Open a project that supports terminals")
+                                .color(Color::Muted),
+                        )
+                    })
                 }
             })
     }
@@ -1901,11 +1694,13 @@ fn project_drop_listener<T: 'static>(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
-    use super::{TerminalId, TerminalView, WorkspaceTerminalPanel};
-    use gpui::{App, Entity, FutureExt as _, TestAppContext, UpdateGlobal as _};
+    use super::{TerminalId, TerminalView, WorkspaceTerminalKind, WorkspaceTerminalPanel};
+    use gpui::{
+        App, AppContext as _, Entity, FutureExt as _, TestAppContext, UpdateGlobal as _, Window,
+    };
     use settings::{DirenvSettings, SettingsStore, Shell};
     use std::time::Duration;
-    use util::shell::ShellKind;
+    use util::{paths::PathStyle, shell::ShellKind};
 
     const READY_LINE: &str = "qmr-test-shell-ready";
 
@@ -1976,28 +1771,8 @@ pub mod test_support {
         );
         (id, view)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{TestAppContext, UpdateGlobal as _};
-    use settings::SettingsStore;
-    use std::cell::Cell;
-    use util::{path, paths::PathStyle};
-
-    fn init_test(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let settings = SettingsStore::test(cx);
-            cx.set_global(settings);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            editor::init(cx);
-            search::init(cx);
-            init(cx);
-        });
-    }
-
-    fn add_terminal(
+    pub fn add_terminal(
         panel: &Entity<WorkspaceTerminalPanel>,
         window: &mut Window,
         cx: &mut App,
@@ -2039,6 +1814,28 @@ mod tests {
             );
             terminal_id
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::add_terminal;
+    use super::*;
+    use editor::Editor;
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::SettingsStore;
+    use std::cell::Cell;
+    use util::path;
+
+    fn init_test(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            search::init(cx);
+            init(cx);
+        });
     }
 
     #[gpui::test]

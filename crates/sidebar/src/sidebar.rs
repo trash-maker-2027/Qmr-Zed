@@ -18,20 +18,22 @@ use std::collections::{HashMap, HashSet};
 use terminal_switcher::{TerminalSwitcher, TerminalSwitcherEvent};
 use terminal_view::{
     terminal_metadata_store::{TerminalMetadata, TerminalMetadataStore},
-    workspace_terminal_panel::{TerminalId, WorkspaceTerminalPanel},
+    workspace_terminal_panel::{RenameTerminal, TerminalId, WorkspaceTerminalPanel},
 };
 use ui::{
     ContextMenu, Divider, KeyBinding, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip,
-    prelude::*, utils::platform_title_bar_height,
+    prelude::*, right_click_menu, utils::platform_title_bar_height,
 };
 use util::ResultExt;
 use workspace::{
     CloseWindow, FocusWorkspaceSidebar, MultiWorkspace, MultiWorkspaceEvent, OpenMode,
     ProjectGroupKey, Sidebar as WorkspaceSidebar, SidebarSide, ToggleWorkspaceSidebar, Workspace,
-    WorkspaceSidebarSettings, sidebar_side_context_menu,
+    WorkspaceSidebarSettings, dock::DockPosition, sidebar_side_context_menu,
 };
 use zed_actions::OpenRecent;
 use zed_actions::workspace_sidebar::FocusSidebarFilter;
+
+const ROW_BUTTON_SIZE: Pixels = px(24.);
 
 gpui::actions!(
     workspace_sidebar,
@@ -60,6 +62,28 @@ struct SidebarTerminal {
     notified: bool,
 }
 
+impl SidebarTerminal {
+    fn panel(&self, cx: &App) -> Option<Entity<WorkspaceTerminalPanel>> {
+        self.workspace
+            .as_ref()?
+            .read(cx)
+            .panel::<WorkspaceTerminalPanel>(cx)
+    }
+}
+
+struct TerminalRename {
+    id: TerminalId,
+    initial_title: SharedString,
+    editor: Entity<Editor>,
+    previous_focus: Option<FocusHandle>,
+    _blur: Subscription,
+}
+
+fn visible_terminal(workspace: &Entity<Workspace>, cx: &App) -> Option<(TerminalId, DockPosition)> {
+    let (panel, position) = WorkspaceTerminalPanel::visible_panel(workspace, cx)?;
+    Some((panel.read(cx).active_terminal_id()?, position))
+}
+
 fn terminal_group_name(key: &ProjectGroupKey, cx: &App) -> SharedString {
     if key.path_list().is_empty() {
         i18n::text("Ungrouped", cx)
@@ -69,6 +93,13 @@ fn terminal_group_name(key: &ProjectGroupKey, cx: &App) -> SharedString {
 }
 
 impl Entry {
+    fn terminal_id(&self) -> Option<TerminalId> {
+        match self {
+            Self::Terminal(terminal) => Some(terminal.metadata.terminal_id),
+            Self::Project { .. } => None,
+        }
+    }
+
     fn key(&self) -> &ProjectGroupKey {
         match self {
             Self::Project { key, .. } => key,
@@ -101,7 +132,9 @@ pub struct Sidebar {
     switcher: Option<Entity<TerminalSwitcher>>,
     switcher_subscription: Option<Subscription>,
     terminal_history: Vec<TerminalId>,
-    active_workspace_terminal: Option<(EntityId, Option<TerminalId>)>,
+    active_workspace_id: EntityId,
+    visible_terminal_id: Option<TerminalId>,
+    rename: Option<TerminalRename>,
 }
 
 impl Sidebar {
@@ -138,9 +171,21 @@ impl Sidebar {
             }
         })
         .detach();
-        cx.subscribe(&multi_workspace, |_, _, _: &MultiWorkspaceEvent, cx| {
-            Self::schedule_update_entries(cx);
-        })
+        cx.subscribe_in(
+            &multi_workspace,
+            window,
+            |this, multi_workspace, event, window, cx| {
+                if let MultiWorkspaceEvent::RenameActiveTerminal = event {
+                    if let Some((id, _)) =
+                        visible_terminal(multi_workspace.read(cx).workspace(), cx)
+                    {
+                        this.start_renaming_terminal(id, window.focused(cx), window, cx);
+                    }
+                } else {
+                    Self::schedule_update_entries(cx);
+                }
+            },
+        )
         .detach();
         cx.observe(&multi_workspace, |_, _, cx| {
             Self::schedule_update_entries(cx);
@@ -185,7 +230,9 @@ impl Sidebar {
             switcher: None,
             switcher_subscription: None,
             terminal_history: Vec::new(),
-            active_workspace_terminal: None,
+            active_workspace_id: multi_workspace.read(cx).workspace().entity_id(),
+            visible_terminal_id: None,
+            rename: None,
         };
         sidebar.update_entries(cx);
         sidebar
@@ -197,17 +244,8 @@ impl Sidebar {
         };
         let mut groups = multi_workspace.read(cx).project_groups(cx);
         let current = multi_workspace.read(cx).workspace().clone();
-        let active_workspace_terminal = Some((
-            current.entity_id(),
-            current
-                .read(cx)
-                .panel::<WorkspaceTerminalPanel>(cx)
-                .and_then(|panel| panel.read(cx).active_terminal_id()),
-        ));
-        if let Some(active) = current
-            .read(cx)
-            .panel::<WorkspaceTerminalPanel>(cx)
-            .and_then(|panel| panel.read(cx).active_terminal_id())
+        let visible_terminal_id = visible_terminal(&current, cx).map(|(id, _)| id);
+        if let Some(active) = visible_terminal_id
             && self.terminal_history.first() != Some(&active)
         {
             self.terminal_history.retain(|terminal| *terminal != active);
@@ -326,10 +364,21 @@ impl Sidebar {
             multi_workspace.read(cx).sidebar_open(),
             cx,
         );
-        if self.entries == entries && self.active_workspace_terminal == active_workspace_terminal {
+        if self.entries == entries
+            && self.active_workspace_id == current.entity_id()
+            && self.visible_terminal_id == visible_terminal_id
+        {
             return;
         }
-        self.active_workspace_terminal = active_workspace_terminal;
+        self.active_workspace_id = current.entity_id();
+        self.visible_terminal_id = visible_terminal_id;
+        if let Some(rename) = &self.rename
+            && !entries
+                .iter()
+                .any(|entry| entry.terminal_id() == Some(rename.id))
+        {
+            self.rename = None;
+        }
         self.selection = self.selection.filter(|index| *index < entries.len());
         let count = entries.len();
         if self.list_state.item_count() != count {
@@ -450,6 +499,39 @@ impl Sidebar {
             Entry::Project { key, .. } => self.open_group(key, false, window, cx),
             Entry::Terminal(terminal) => self.open_sidebar_terminal(terminal, window, cx),
         }
+    }
+
+    fn click_terminal(&mut self, id: TerminalId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.as_ref().is_some_and(|rename| rename.id == id) {
+            return;
+        }
+        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
+            return;
+        };
+        self.selection = None;
+        let current = multi_workspace.read(cx).workspace().clone();
+        if let Some((visible, position)) = visible_terminal(&current, cx)
+            && visible == id
+        {
+            current.update(cx, |workspace, cx| {
+                workspace.toggle_dock(position, window, cx)
+            });
+        } else if let Some(terminal) = self.terminal_by_id(id).cloned() {
+            self.open_sidebar_terminal(terminal, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn terminal_by_id(&self, id: TerminalId) -> Option<&SidebarTerminal> {
+        self.terminals
+            .iter()
+            .find(|terminal| terminal.metadata.terminal_id == id)
+    }
+
+    fn terminal_index(&self, id: TerminalId) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.terminal_id() == Some(id))
     }
 
     fn open_sidebar_terminal(
@@ -609,28 +691,106 @@ impl Sidebar {
     }
 
     fn close_selected_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Entry::Terminal(SidebarTerminal {
-            metadata,
-            workspace,
-            ..
-        })) = self
-            .selection
-            .and_then(|index| self.entries.get(index))
-            .cloned()
-        else {
+        if self.rename.is_none()
+            && let Some(id) = self.selected_terminal_id()
+        {
+            self.close_terminal(id, window, cx);
+        }
+    }
+
+    fn selected_terminal_id(&self) -> Option<TerminalId> {
+        self.entries.get(self.selection?)?.terminal_id()
+    }
+
+    fn close_terminal(&mut self, id: TerminalId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminal_by_id(id) else {
             return;
         };
-        if let Some(panel) =
-            workspace.and_then(|workspace| workspace.read(cx).panel::<WorkspaceTerminalPanel>(cx))
-        {
-            panel.update(cx, |panel, cx| {
-                panel.close_terminal(metadata.terminal_id, window, cx)
-            });
+        if let Some(panel) = terminal.panel(cx) {
+            panel.update(cx, |panel, cx| panel.close_terminal(id, window, cx));
         } else {
-            TerminalMetadataStore::global(cx)
-                .update(cx, |store, cx| store.delete(metadata.terminal_id, cx));
+            TerminalMetadataStore::global(cx).update(cx, |store, cx| store.delete(id, cx));
         }
         self.update_entries(cx);
+    }
+
+    fn start_renaming_terminal(
+        &mut self,
+        id: TerminalId,
+        previous_focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_entries(cx);
+        let Some(terminal) = self.terminal_by_id(id) else {
+            return;
+        };
+        let initial_title = terminal.metadata.editable_title();
+        let index = if let Some(index) = self.terminal_index(id) {
+            index
+        } else {
+            let key = terminal.key.clone();
+            self.reset_filter_editor_text(window, cx);
+            self.set_group_expanded(&key, true, cx);
+            self.update_entries(cx);
+            let Some(index) = self.terminal_index(id) else {
+                return;
+            };
+            index
+        };
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_text(initial_title.clone(), window, cx);
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor
+        });
+        let focus = editor.focus_handle(cx);
+        self.rename = Some(TerminalRename {
+            id,
+            initial_title,
+            editor,
+            previous_focus,
+            _blur: cx.on_blur(&focus, window, |this, window, cx| {
+                this.finish_renaming_terminal(true, window, cx);
+            }),
+        });
+        self.list_state.remeasure_items(index..index + 1);
+        self.list_state.scroll_to_reveal_item(index);
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn finish_renaming_terminal(
+        &mut self,
+        confirm: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rename) = self.rename.take() else {
+            return;
+        };
+        let id = rename.id;
+        if confirm && let Some(terminal) = self.terminal_by_id(id) {
+            let title = SharedString::from(rename.editor.read(cx).text(cx));
+            if title != rename.initial_title {
+                let renamed = terminal.panel(cx).is_some_and(|panel| {
+                    panel.update(cx, |panel, cx| panel.rename_terminal(id, title.clone(), cx))
+                });
+                if !renamed {
+                    TerminalMetadataStore::global(cx)
+                        .update(cx, |store, cx| store.rename_terminal(id, title, cx));
+                }
+            }
+        }
+        if let Some(index) = self.terminal_index(id) {
+            self.list_state.remeasure_items(index..index + 1);
+        }
+        if rename.editor.focus_handle(cx).is_focused(window)
+            && let Some(focus) = rename.previous_focus
+        {
+            focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     fn expand_selected(&mut self, expanded: bool, cx: &mut Context<Self>) {
@@ -783,14 +943,14 @@ impl Sidebar {
                             },
                         )
                         .icon_size(IconSize::Small)
-                        .width(px(24.0))
+                        .width(ROW_BUTTON_SIZE)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_group_expanded(&toggle_key, !expanded, cx);
                             this.update_entries(cx);
                             cx.stop_propagation();
                         }))
                         .render(window, cx)
-                        .height(px(24.0).into()),
+                        .height(ROW_BUTTON_SIZE.into()),
                     )
                     .child(
                         h_flex()
@@ -814,14 +974,14 @@ impl Sidebar {
                     .child(
                         IconButton::new(("new-terminal", index), IconName::Plus)
                             .icon_size(IconSize::Small)
-                            .width(px(24.0))
+                            .width(ROW_BUTTON_SIZE)
                             .tooltip(Tooltip::localized_text("New Terminal"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_group(new_key.clone(), true, window, cx);
                                 cx.stop_propagation();
                             }))
                             .render(window, cx)
-                            .height(px(24.0).into()),
+                            .height(ROW_BUTTON_SIZE.into()),
                     )
                     .children((!key.path_list().is_empty()).then(|| {
                         PopoverMenu::new(("project-menu", index))
@@ -883,9 +1043,9 @@ impl Sidebar {
                             .trigger(
                                 IconButton::new(("project-options", index), IconName::Ellipsis)
                                     .icon_size(IconSize::Small)
-                                    .width(px(24.0))
+                                    .width(ROW_BUTTON_SIZE)
                                     .render(window, cx)
-                                    .height(px(24.0).into()),
+                                    .height(ROW_BUTTON_SIZE.into()),
                             )
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -895,33 +1055,30 @@ impl Sidebar {
                     .into_any_element()
             }
             Entry::Terminal(SidebarTerminal {
-                metadata,
-                workspace,
-                notified,
-                ..
+                metadata, notified, ..
             }) => {
-                let active = workspace.as_ref().is_some_and(|workspace| {
-                    self.multi_workspace
-                        .upgrade()
-                        .is_some_and(|mw| mw.read(cx).workspace() == workspace)
-                }) && workspace
-                    .as_ref()
-                    .and_then(|workspace| workspace.read(cx).panel::<WorkspaceTerminalPanel>(cx))
-                    .is_some_and(|panel| {
-                        panel.read(cx).active_terminal_id() == Some(metadata.terminal_id)
-                    });
-                let close_metadata = metadata.clone();
-                let close_workspace = workspace;
+                let id = metadata.terminal_id;
+                let active = self.visible_terminal_id == Some(id);
+                let selected = selected && self.focus_handle.is_focused(window);
                 let icon = IconName::Terminal;
                 #[cfg(windows)]
-                let icon = terminal_agents::AgentMonitor::icon_for(metadata.terminal_id, cx)
-                    .unwrap_or(icon);
-                h_flex()
+                let icon = terminal_agents::AgentMonitor::icon_for(id, cx).unwrap_or(icon);
+                let icon = Icon::new(icon).size(IconSize::Medium).color(if notified {
+                    Color::Accent
+                } else {
+                    Color::Muted
+                });
+                let row = h_flex()
                     .id(("terminal", index))
-                    .pl_6()
-                    .pr_1()
+                    .role(gpui::Role::ListItem)
+                    .aria_selected(active)
+                    .cursor_pointer()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default()
+                    })
+                    .px_1()
                     .py_1()
-                    .gap_2()
+                    .gap_1()
                     .w_full()
                     .when_else(
                         selected || active,
@@ -929,57 +1086,111 @@ impl Sidebar {
                         |row| row.hover(|row| row.bg(cx.theme().colors().ghost_element_hover)),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .flex_none()
-                            .debug_selector(|| format!("sidebar-terminal-icon-{index}"))
-                            .child(Icon::new(icon).size(IconSize::Medium).color(if notified {
-                                Color::Accent
-                            } else {
-                                Color::Muted
-                            })),
+                            .w(ROW_BUTTON_SIZE)
+                            .justify_center()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .debug_selector(|| format!("sidebar-terminal-icon-{index}"))
+                                    .child(icon),
+                            ),
                     )
                     .child(
-                        div().flex_1().min_w_0().overflow_hidden().child(
-                            Label::new(metadata.display_title())
-                                .color(if active || selected {
-                                    Color::Default
-                                } else {
-                                    Color::Muted
-                                })
-                                .line_clamp(2),
-                        ),
+                        div()
+                            .id(("terminal-title", index))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(active && self.rename.is_none(), |title| {
+                                title.tooltip(Tooltip::localized_text("Hide Terminal Panel"))
+                            })
+                            .child(self.render_terminal_title(&metadata, active || selected, cx)),
                     )
                     .child(
                         IconButton::new(("close-terminal", index), IconName::Close)
                             .icon_size(IconSize::Small)
-                            .width(px(24.0))
+                            .width(ROW_BUTTON_SIZE)
                             .tooltip(Tooltip::localized_text("Close Terminal"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(panel) =
-                                    close_workspace.as_ref().and_then(|workspace| {
-                                        workspace.read(cx).panel::<WorkspaceTerminalPanel>(cx)
-                                    })
-                                {
-                                    panel.update(cx, |panel, cx| {
-                                        panel.close_terminal(close_metadata.terminal_id, window, cx)
-                                    });
-                                } else {
-                                    TerminalMetadataStore::global(cx).update(cx, |store, cx| {
-                                        store.delete(close_metadata.terminal_id, cx)
-                                    });
-                                }
-                                this.update_entries(cx);
+                                this.close_terminal(id, window, cx);
                                 cx.stop_propagation();
                             }))
                             .render(window, cx)
-                            .height(px(24.0).into()),
+                            .height(ROW_BUTTON_SIZE.into()),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate_entry(index, window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.click_terminal(id, window, cx)),
+                    );
+                let sidebar = cx.weak_entity();
+                right_click_menu(("terminal-menu", index))
+                    .trigger(move |_, _, _| row)
+                    .menu(move |window, cx| {
+                        let previous_focus = window.focused(cx);
+                        let sidebar = sidebar.clone();
+                        ContextMenu::build(window, cx, move |menu, _, _| {
+                            let rename = move |window: &mut Window, cx: &mut App| {
+                                sidebar
+                                    .update(cx, |sidebar, cx| {
+                                        sidebar.start_renaming_terminal(
+                                            id,
+                                            previous_focus.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .log_err();
+                            };
+                            menu.entry("Rename", Some(Box::new(RenameTerminal)), rename)
+                                .localize_last()
+                        })
+                    })
                     .into_any_element()
             }
         }
+    }
+
+    fn render_terminal_title(
+        &self,
+        metadata: &TerminalMetadata,
+        highlighted: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if let Some(rename) = &self.rename
+            && rename.id == metadata.terminal_id
+        {
+            return div()
+                .debug_selector(|| "sidebar-terminal-rename".to_string())
+                .capture_action(
+                    cx.listener(|this, _: &editor::actions::Newline, window, cx| {
+                        this.finish_renaming_terminal(true, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .capture_action(
+                    cx.listener(|this, _: &editor::actions::Cancel, window, cx| {
+                        this.finish_renaming_terminal(false, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                    this.finish_renaming_terminal(true, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+                    this.finish_renaming_terminal(false, window, cx);
+                }))
+                .child(rename.editor.clone())
+                .into_any_element();
+        }
+        Label::new(metadata.display_title())
+            .color(if highlighted {
+                Color::Default
+            } else {
+                Color::Muted
+            })
+            .line_clamp(2)
+            .into_any_element()
     }
 
     fn has_filter_query(&self, cx: &App) -> bool {
@@ -1341,12 +1552,7 @@ impl WorkspaceSidebar for Sidebar {
                     match event {
                         TerminalSwitcherEvent::Confirmed(id) => {
                             this.update_entries(cx);
-                            if let Some(terminal) = this
-                                .terminals
-                                .iter()
-                                .find(|terminal| terminal.metadata.terminal_id == *id)
-                                .cloned()
-                            {
+                            if let Some(terminal) = this.terminal_by_id(*id).cloned() {
                                 this.open_sidebar_terminal(terminal, window, cx);
                             }
                         }
@@ -1415,6 +1621,11 @@ impl Render for Sidebar {
             )
             .border_color(cx.theme().colors().border)
             .on_action(cx.listener(Self::new_terminal_in_group))
+            .on_action(cx.listener(|this, _: &RenameTerminal, window, cx| {
+                if let Some(id) = this.selected_terminal_id() {
+                    this.start_renaming_terminal(id, window.focused(cx), window, cx);
+                }
+            }))
             .on_action(cx.listener(
                 |this, _: &terminal_view::workspace_terminal_panel::CloseTerminal, window, cx| {
                     this.close_selected_terminal(window, cx)

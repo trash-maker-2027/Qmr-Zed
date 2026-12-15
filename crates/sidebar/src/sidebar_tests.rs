@@ -1,6 +1,358 @@
 use super::*;
 use gpui::TestAppContext;
+use terminal_view::workspace_terminal_panel::test_support::add_terminal;
 use util::path;
+
+async fn terminal_sidebar(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<MultiWorkspace>,
+    Entity<Sidebar>,
+    &mut gpui::VisualTestContext,
+) {
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        terminal_view::workspace_terminal_panel::init(cx);
+        cx.bind_keys(
+            settings::KeymapFile::load_asset_allow_partial_failure(
+                settings::DEFAULT_KEYMAP_PATH,
+                cx,
+            )
+            .unwrap(),
+        );
+    });
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/project"), serde_json::json!({"main.rs": ""}))
+        .await;
+    let project = project::Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let (multi, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let sidebar = cx.new_window_entity(|window, cx| Sidebar::new(multi.clone(), window, cx));
+    multi.update(cx, |multi, cx| {
+        multi.register_sidebar(sidebar.clone(), cx);
+        multi.open_sidebar(cx);
+    });
+    (multi, sidebar, cx)
+}
+
+fn add_terminal_panel(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<WorkspaceTerminalPanel> {
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
+        workspace.add_panel(panel.clone(), window, cx);
+        add_terminal(&panel, window, cx);
+        workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
+        panel
+    })
+}
+
+fn add_saved_terminal(
+    multi: &Entity<MultiWorkspace>,
+    title: Option<&'static str>,
+    cx: &mut gpui::VisualTestContext,
+) -> TerminalId {
+    let id = TerminalId::from_key_string("8e8ab7c0-09df-47db-bbc9-666d38165931").unwrap();
+    cx.update(|_, cx| {
+        let project = multi.read(cx).workspace().read(cx).project();
+        let saved = TerminalMetadata {
+            terminal_id: id,
+            force_local: false,
+            workspace_id: None,
+            title: "Shell".into(),
+            custom_title: title.map(SharedString::from),
+            created_at: chrono::Utc::now(),
+            worktree_paths: project.read(cx).worktree_paths(cx),
+            remote_connection: None,
+            working_directory: None,
+        };
+        TerminalMetadataStore::global(cx).update(cx, |store, cx| store.save(saved, cx));
+    });
+    cx.run_until_parked();
+    id
+}
+
+fn terminal_row(
+    sidebar: &Entity<Sidebar>,
+    id: TerminalId,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::Bounds<Pixels> {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    sidebar.read_with(cx, |sidebar, _| {
+        let index = sidebar.terminal_index(id).unwrap();
+        sidebar.list_state.bounds_for_item(index).unwrap()
+    })
+}
+
+#[gpui::test]
+async fn clicking_terminal_rows_toggles_one_surface_without_closing_sessions(
+    cx: &mut TestAppContext,
+) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let panel = add_terminal_panel(&workspace, cx);
+    let (first, first_view) = panel.read_with(cx, |panel, _| {
+        (
+            panel.active_terminal_id().unwrap(),
+            panel.visible_terminal_view().unwrap().clone(),
+        )
+    });
+    let second = cx.update(|window, cx| add_terminal(&panel, window, cx));
+    let second_view = panel.read_with(cx, |panel, _| {
+        panel.visible_terminal_view().unwrap().clone()
+    });
+    let click = |id, cx: &mut gpui::VisualTestContext| {
+        let row = terminal_row(&sidebar, id, cx);
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let assert_visible = |id, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(sidebar.read(cx).visible_terminal_id, id);
+            assert_eq!(
+                WorkspaceTerminalPanel::is_visible(&workspace, cx),
+                id.is_some()
+            );
+            let panel = panel.read(cx);
+            assert!(panel.has_terminal(first) && panel.has_terminal(second));
+            if let Some(id) = id {
+                let view = if id == first {
+                    &first_view
+                } else {
+                    &second_view
+                };
+                assert_eq!(panel.active_terminal_id(), Some(id));
+                assert_eq!(panel.visible_terminal_view(), Some(view));
+                assert!(view.focus_handle(cx).is_focused(window));
+            }
+        });
+        if id.is_some() {
+            let body = cx.debug_bounds("workspace-terminal-body").unwrap();
+            assert_eq!(body, cx.debug_bounds("workspace-terminal-panel").unwrap());
+        } else {
+            assert!(cx.debug_bounds("workspace-terminal-body").is_none());
+        }
+    };
+    cx.run_until_parked();
+    assert_visible(Some(second), cx);
+    click(second, cx);
+    assert_visible(None, cx);
+    click(second, cx);
+    assert_visible(Some(second), cx);
+    click(first, cx);
+    assert_visible(Some(first), cx);
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.filter_editor.focus_handle(cx).focus(window, cx);
+    });
+    click(first, cx);
+    assert_visible(None, cx);
+    click(second, cx);
+    assert_visible(Some(second), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_panel::<WorkspaceTerminalPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    assert_visible(None, cx);
+    click(first, cx);
+    assert_visible(Some(first), cx);
+    let row = terminal_row(&sidebar, second, cx);
+    cx.simulate_click(
+        gpui::point(row.right() - px(15.), row.center().y),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(!panel.has_terminal(second));
+        assert_eq!(panel.visible_terminal_view(), Some(&first_view));
+    });
+    assert_eq!(
+        sidebar.read_with(cx, |sidebar, _| sidebar.visible_terminal_id),
+        Some(first)
+    );
+}
+
+#[gpui::test]
+async fn a_terminal_behind_a_zoomed_editor_is_not_the_visible_terminal(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    cx.update(|_, cx| {
+        let mut settings = workspace::WorkspaceTerminalSettings::get_global(cx).clone();
+        settings.dock = settings::DockPosition::Right;
+        workspace::WorkspaceTerminalSettings::override_global(settings, cx);
+    });
+    let panel = add_terminal_panel(&workspace, cx);
+    let id = panel.read_with(cx, |panel, _| panel.active_terminal_id().unwrap());
+    let pane = workspace.update_in(cx, |workspace, window, cx| {
+        let editor = cx.new(|cx| Editor::single_line(window, cx));
+        workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+        workspace.active_pane().clone()
+    });
+    cx.run_until_parked();
+    let click = |cx: &mut gpui::VisualTestContext| {
+        let row = terminal_row(&sidebar, id, cx);
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx);
+    cx.update(|window, cx| {
+        assert!(!workspace.read(cx).right_dock().read(cx).is_open());
+        assert!(pane.read(cx).has_focus(window, cx));
+    });
+    click(cx);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.zoom_in(&workspace::ZoomIn, window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(pane.read(cx).is_zoomed());
+        assert_eq!(sidebar.read(cx).visible_terminal_id, None);
+    });
+    click(cx);
+    cx.update(|_, cx| {
+        assert!(!pane.read(cx).is_zoomed());
+        assert_eq!(
+            visible_terminal(&workspace, cx),
+            Some((id, DockPosition::Right))
+        );
+    });
+}
+
+#[gpui::test]
+async fn clicking_another_projects_visible_terminal_switches_instead_of_hiding(
+    cx: &mut TestAppContext,
+) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let first = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let first_panel = add_terminal_panel(&first, cx);
+    let first_id = first_panel.read_with(cx, |panel, _| panel.active_terminal_id().unwrap());
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/other"), serde_json::json!({})).await;
+    let project = project::Project::test(fs, [path!("/other").as_ref()], cx).await;
+    let second = multi.update_in(cx, |multi, window, cx| {
+        multi.test_add_workspace(project, window, cx)
+    });
+    let second_panel = add_terminal_panel(&second, cx);
+    let second_id = second_panel.read_with(cx, |panel, _| panel.active_terminal_id().unwrap());
+    for (workspace, id) in [(&first, first_id), (&second, second_id), (&first, first_id)] {
+        let row = terminal_row(&sidebar, id, cx);
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        multi.read_with(cx, |multi, cx| {
+            assert_eq!(multi.workspace(), workspace);
+            assert!(WorkspaceTerminalPanel::is_visible(workspace, cx));
+            assert_eq!(sidebar.read(cx).visible_terminal_id, Some(id));
+        });
+    }
+}
+
+#[gpui::test]
+async fn renaming_a_terminal_in_the_sidebar_preserves_the_active_session(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let panel = add_terminal_panel(&workspace, cx);
+    let first = panel.read_with(cx, |panel, _| panel.active_terminal_id().unwrap());
+    let second = cx.update(|window, cx| add_terminal(&panel, window, cx));
+    let row = terminal_row(&sidebar, first, cx);
+    cx.simulate_mouse_down(
+        row.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        row.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    // RightClickMenu focuses its deferred view after two frames.
+    for _ in 0..2 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    cx.dispatch_action(menu::SelectFirst);
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-terminal-rename").is_some());
+    cx.simulate_input("build");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| {
+        let panel = panel.read(cx);
+        assert_eq!(panel.active_terminal_id(), Some(second));
+        assert!(
+            panel
+                .visible_terminal_view()
+                .unwrap()
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+        assert_eq!(
+            panel
+                .terminal_metadata(first, cx)
+                .unwrap()
+                .custom_title
+                .as_deref(),
+            Some("build")
+        );
+    });
+    multi.update_in(cx, |multi, window, cx| {
+        multi.set_all_groups_expanded(false);
+        multi.close_sidebar(window, cx);
+    });
+    cx.simulate_keystrokes("f2");
+    assert!(cx.debug_bounds("sidebar-terminal-rename").is_some());
+    cx.simulate_input("ignored");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("sidebar-terminal-rename").is_none());
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.active_terminal_id(), Some(second));
+        assert_eq!(
+            panel.terminal_metadata(second, cx).unwrap().custom_title,
+            None
+        );
+    });
+}
+
+#[gpui::test]
+async fn sidebar_rename_does_not_start_a_saved_terminal(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let id = add_saved_terminal(&multi, Some("Previous name"), cx);
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.selection = sidebar.terminal_index(id);
+        sidebar.focus_handle.focus(window, cx);
+    });
+    cx.simulate_keystrokes("f2 delete");
+    cx.simulate_input("test server");
+    cx.simulate_keystrokes("enter");
+    cx.update(|_, cx| {
+        let store = TerminalMetadataStore::global(cx);
+        assert_eq!(
+            store.read(cx).entry(id).unwrap().display_title(),
+            "test server"
+        );
+        assert!(
+            workspace
+                .read(cx)
+                .panel::<WorkspaceTerminalPanel>(cx)
+                .is_none()
+        );
+    });
+    cx.simulate_keystrokes("f2 delete enter");
+    cx.update(|_, cx| {
+        let store = TerminalMetadataStore::global(cx);
+        assert_eq!(store.read(cx).entry(id).unwrap().display_title(), "Shell");
+        assert!(
+            workspace
+                .read(cx)
+                .panel::<WorkspaceTerminalPanel>(cx)
+                .is_none()
+        );
+    });
+}
 
 #[gpui::test]
 async fn opening_a_project_keeps_ungrouped_shells_in_the_same_window(cx: &mut TestAppContext) {
@@ -68,6 +420,20 @@ async fn opening_a_project_keeps_ungrouped_shells_in_the_same_window(cx: &mut Te
     panel.read_with(cx, |panel, cx| {
         assert_eq!(panel.visible_terminal_view(), Some(&view));
         assert!(view.read(cx).terminal().read(cx).has_active_pty_resources());
+    });
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.click_terminal(id, window, cx)
+    });
+    cx.update(|_, cx| {
+        assert!(!WorkspaceTerminalPanel::is_visible(&scratch, cx));
+        assert!(view.read(cx).terminal().read(cx).has_active_pty_resources());
+    });
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.click_terminal(id, window, cx)
+    });
+    cx.update(|_, cx| {
+        assert!(WorkspaceTerminalPanel::is_visible(&scratch, cx));
+        assert_eq!(panel.read(cx).visible_terminal_view(), Some(&view));
     });
     scratch.update_in(cx, |workspace, window, cx| {
         workspace.add_folder_to_project(&workspace::AddFolderToProject, window, cx)
@@ -329,44 +695,8 @@ async fn saved_terminals_remain_visible_after_project_path_changes(cx: &mut Test
 
 #[gpui::test]
 async fn terminal_entries_filter_collapse_and_close(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        let settings = SettingsStore::test(cx);
-        cx.set_global(settings);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        editor::init(cx);
-        terminal_view::workspace_terminal_panel::init(cx);
-    });
-    let fs = fs::FakeFs::new(cx.executor());
-    fs.insert_tree(path!("/project"), serde_json::json!({"main.rs":""}))
-        .await;
-    let project = project::Project::test(fs, [path!("/project").as_ref()], cx).await;
-    let (multi_workspace, cx) =
-        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    multi_workspace.update(cx, |workspace, cx| workspace.retain_active_workspace(cx));
-    multi_workspace.update(cx, |workspace, _| workspace.test_expand_all_groups());
-    let sidebar =
-        cx.new_window_entity(|window, cx| Sidebar::new(multi_workspace.clone(), window, cx));
-    multi_workspace.update(cx, |workspace, cx| {
-        workspace.register_sidebar(sidebar.clone(), cx);
-        workspace.open_sidebar(cx);
-    });
-    cx.run_until_parked();
-    let terminal_id = TerminalId::from_key_string("8e8ab7c0-09df-47db-bbc9-666d38165931").unwrap();
-    cx.update(|_, cx| {
-        let metadata = TerminalMetadata {
-            force_local: false,
-            workspace_id: None,
-            terminal_id,
-            title: "Shell".into(),
-            custom_title: Some("Build".into()),
-            created_at: chrono::Utc::now(),
-            worktree_paths: project.read(cx).worktree_paths(cx),
-            remote_connection: None,
-            working_directory: None,
-        };
-        TerminalMetadataStore::global(cx).update(cx, |store, cx| store.save(metadata, cx));
-    });
-    cx.run_until_parked();
+    let (multi_workspace, sidebar, cx) = terminal_sidebar(cx).await;
+    let terminal_id = add_saved_terminal(&multi_workspace, Some("Build"), cx);
     sidebar.update_in(cx, |sidebar, window, cx| {
         sidebar.update_entries(cx);
         assert_eq!(sidebar.entries.len(), 2);
@@ -466,41 +796,9 @@ async fn terminal_entries_filter_collapse_and_close(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        let settings = SettingsStore::test(cx);
-        cx.set_global(settings);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-        editor::init(cx);
-        terminal_view::workspace_terminal_panel::init(cx);
-    });
-    let fs = fs::FakeFs::new(cx.executor());
-    fs.insert_tree(path!("/project"), serde_json::json!({"main.rs": ""}))
-        .await;
-    let project = project::Project::test(fs, [path!("/project").as_ref()], cx).await;
-    let (multi_workspace, cx) =
-        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let sidebar =
-        cx.new_window_entity(|window, cx| Sidebar::new(multi_workspace.clone(), window, cx));
-    multi_workspace.update(cx, |workspace, cx| {
-        workspace.register_sidebar(sidebar.clone(), cx);
-        workspace.open_sidebar(cx);
-    });
+    let (multi_workspace, sidebar, cx) = terminal_sidebar(cx).await;
     sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(200.)), cx));
-    let terminal_id = TerminalId::from_key_string("8e8ab7c0-09df-47db-bbc9-666d38165931").unwrap();
-    cx.update(|_, cx| {
-        let metadata = TerminalMetadata {
-            terminal_id,
-            force_local: false,
-            workspace_id: None,
-            title: "Shell".into(),
-            custom_title: None,
-            created_at: chrono::Utc::now(),
-            worktree_paths: project.read(cx).worktree_paths(cx),
-            remote_connection: None,
-            working_directory: None,
-        };
-        TerminalMetadataStore::global(cx).update(cx, |store, cx| store.save(metadata, cx));
-    });
+    let terminal_id = add_saved_terminal(&multi_workspace, None, cx);
 
     let height = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
@@ -525,6 +823,11 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
             .width
     };
     let original_icon_width = icon_width(cx);
+    let project_name = cx.debug_bounds("sidebar-project-name-0").unwrap();
+    let icon = cx.debug_bounds("sidebar-terminal-icon-1").unwrap();
+    let chevron = cx.debug_bounds("ICON-ChevronDown").unwrap();
+    assert_eq!(icon.center().x, chevron.center().x);
+    assert!(icon.right() < project_name.left());
     let title = "Compile the server tests";
     rename(title.into(), cx);
     let two_lines = height(cx);
@@ -562,6 +865,13 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
     cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size + px(6.)));
     assert!(height(cx) > two_lines);
     assert!(icon_width(cx) > original_icon_width);
+    assert_eq!(
+        cx.debug_bounds("sidebar-terminal-icon-1")
+            .unwrap()
+            .center()
+            .x,
+        cx.debug_bounds("ICON-ChevronDown").unwrap().center().x,
+    );
     rename("Docs".into(), cx);
     let short_with_larger_font = height(cx);
     rename(title.into(), cx);
