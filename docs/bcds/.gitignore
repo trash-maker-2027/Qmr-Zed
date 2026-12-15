@@ -1,0 +1,3 @@
+# Branch context is local to this checkout, including pending writes.
+/*.md
+/*.md.lock

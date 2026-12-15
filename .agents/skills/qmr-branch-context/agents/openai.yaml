@@ -1,0 +1,6 @@
+interface:
+  display_name: "QMR 分支开发与本地审查"
+  short_description: "记录分支开发意图和 Agent 主要任务，合并前核对测试和本地审查结果"
+
+policy:
+  allow_implicit_invocation: true
