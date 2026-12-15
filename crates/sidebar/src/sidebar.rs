@@ -754,8 +754,8 @@ impl Sidebar {
                 this.finish_renaming_terminal(true, window, cx);
             }),
         });
+        self.reveal_entry(index);
         self.list_state.remeasure_items(index..index + 1);
-        self.list_state.scroll_to_reveal_item(index);
         focus.focus(window, cx);
         cx.notify();
     }
@@ -804,6 +804,18 @@ impl Sidebar {
         }
     }
 
+    fn reveal_entry(&self, index: usize) {
+        if self.list_state.bounds_for_item(index).is_some() {
+            self.list_state.scroll_to_reveal_item(index);
+        } else {
+            // After expanding a group the list has no row heights for pixel-based scrolling yet.
+            self.list_state.scroll_to(gpui::ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
+        }
+    }
+
     fn move_selection(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.entries.len();
         if count == 0 {
@@ -817,7 +829,7 @@ impl Sidebar {
         };
         self.selection = Some(index);
         self.focus_handle.focus(window, cx);
-        self.list_state.scroll_to_reveal_item(index);
+        self.reveal_entry(index);
         cx.notify();
     }
 
@@ -1633,13 +1645,13 @@ impl Render for Sidebar {
             ))
             .on_action(cx.listener(|this, _: &menu::SelectFirst, _, cx| {
                 this.selection = (!this.entries.is_empty()).then_some(0);
-                this.list_state.scroll_to_reveal_item(0);
+                this.reveal_entry(0);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &menu::SelectLast, _, cx| {
                 this.selection = this.entries.len().checked_sub(1);
                 if let Some(index) = this.selection {
-                    this.list_state.scroll_to_reveal_item(index);
+                    this.reveal_entry(index);
                 }
                 cx.notify();
             }))

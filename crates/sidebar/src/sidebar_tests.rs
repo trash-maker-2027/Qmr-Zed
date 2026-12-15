@@ -317,6 +317,48 @@ async fn renaming_a_terminal_in_the_sidebar_preserves_the_active_session(cx: &mu
 }
 
 #[gpui::test]
+async fn renaming_reveals_the_active_terminal_in_a_long_collapsed_group(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    cx.simulate_resize(gpui::size(px(900.), px(400.)));
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let panel = add_terminal_panel(&workspace, cx);
+    cx.update(|window, cx| {
+        for _ in 0..32 {
+            add_terminal(&panel, window, cx);
+        }
+    });
+    cx.run_until_parked();
+    let id = sidebar.update_in(cx, |sidebar, window, cx| {
+        let last = sidebar.entries.last().unwrap();
+        let id = last.terminal_id().unwrap();
+        let key = last.key().clone();
+        panel.update(cx, |panel, cx| {
+            panel.activate_terminal(id, true, window, cx)
+        });
+        sidebar.set_group_expanded(&key, false, cx);
+        sidebar.update_entries(cx);
+        assert!(sidebar.terminal_index(id).is_none());
+        id
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("f2");
+    let editor = cx.debug_bounds("sidebar-terminal-rename").unwrap();
+    assert!(editor.top() > px(0.) && editor.bottom() <= px(400.));
+    cx.simulate_input("Build");
+    cx.simulate_keystrokes("enter");
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(
+            panel
+                .terminal_metadata(id, cx)
+                .unwrap()
+                .custom_title
+                .as_deref(),
+            Some("Build")
+        );
+    });
+}
+
+#[gpui::test]
 async fn sidebar_rename_does_not_start_a_saved_terminal(cx: &mut TestAppContext) {
     let (multi, sidebar, cx) = terminal_sidebar(cx).await;
     let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
@@ -352,6 +394,50 @@ async fn sidebar_rename_does_not_start_a_saved_terminal(cx: &mut TestAppContext)
                 .is_none()
         );
     });
+}
+
+#[gpui::test]
+async fn sidebar_rename_survives_a_pending_terminal_restore(cx: &mut TestAppContext) {
+    use terminal_view::workspace_terminal_panel::test_support;
+    cx.executor().allow_parking();
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    cx.update(|_, cx| test_support::configure_interactive_shell(cx));
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let panel = workspace.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
+        workspace.add_panel(panel.clone(), window, cx);
+        panel
+    });
+    for (title, expected) in [("Build", Some("Build")), ("", None)] {
+        let id = add_saved_terminal(&multi, Some("Previous name"), cx);
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            let mut terminal = sidebar.terminal_by_id(id).unwrap().clone();
+            terminal.metadata.working_directory = Some(env!("CARGO_MANIFEST_DIR").into());
+            sidebar.open_sidebar_terminal(terminal, window, cx);
+            assert!(panel.read(cx).has_pending_terminal(id));
+            sidebar.start_renaming_terminal(id, window.focused(cx), window, cx);
+            sidebar
+                .rename
+                .as_ref()
+                .unwrap()
+                .editor
+                .update(cx, |editor, cx| {
+                    editor.set_text(title, window, cx);
+                });
+            sidebar.finish_renaming_terminal(true, window, cx);
+        });
+        let (restored, view) = test_support::wait_for_ready_shell(&panel, cx).await;
+        assert_eq!(restored, id);
+        cx.update(|window, cx| {
+            assert_eq!(view.read(cx).custom_title(), expected);
+            let store = TerminalMetadataStore::global(cx);
+            assert_eq!(
+                store.read(cx).entry(id).unwrap().custom_title.as_deref(),
+                expected
+            );
+            panel.update(cx, |panel, cx| panel.close_terminal(id, window, cx));
+        });
+    }
 }
 
 #[gpui::test]

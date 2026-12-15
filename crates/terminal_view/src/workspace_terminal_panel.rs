@@ -702,6 +702,15 @@ impl WorkspaceTerminalPanel {
                     view.set_show_workspace_actions(false, cx);
                     view
                 });
+                // The sidebar can rename a saved session or clear its title while the shell starts.
+                let custom_title = TerminalMetadataStore::try_global(cx)
+                    .and_then(|store| {
+                        store
+                            .read(cx)
+                            .entry(terminal_id)
+                            .map(|entry| entry.custom_title.clone())
+                    })
+                    .unwrap_or(custom_title);
                 this.insert_terminal(
                     terminal_id,
                     kind,
