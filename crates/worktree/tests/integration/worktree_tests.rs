@@ -90,6 +90,58 @@ async fn test_traversal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_rename_before_initial_directory_listing_preserves_the_open_file(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    cx.executor().set_num_cpus(2);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({"public.env": "value"}))
+        .await;
+    let (started, listing) = futures::channel::oneshot::channel();
+    let (resume, paused) = futures::channel::oneshot::channel();
+    fs.before_read_dir(
+        path!("/root"),
+        Box::pin(async move {
+            started.send(()).unwrap();
+            paused.await.unwrap();
+        }),
+    );
+    let tree = Worktree::local(
+        Path::new(path!("/root")),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    listing.await.unwrap();
+    let opened = tree
+        .update(cx, |tree, cx| tree.load_file(rel_path("public.env"), cx))
+        .await
+        .unwrap();
+    assert!(!opened.file.is_private);
+    fs.rename(
+        Path::new(path!("/root/public.env")),
+        Path::new(path!("/root/.env")),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    resume.send(()).unwrap();
+    cx.run_until_parked();
+    tree.read_with(cx, |tree, _| {
+        assert!(tree.entry_for_path(rel_path("public.env")).is_none());
+        let renamed = tree.entry_for_path(rel_path(".env")).unwrap();
+        assert!(renamed.is_private);
+        assert_eq!(Some(renamed.id), opened.file.entry_id);
+    });
+}
+
+#[gpui::test]
 async fn test_entry_id_is_reused_when_rename_events_are_split(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
@@ -6989,15 +7041,9 @@ async fn test_remote_worktree_root_repo_metadata_cleared_only_by_completed_scan(
 }
 
 // Regression test: a remote worktree used to emit `UpdatedEntries` with an
-// empty changeset (`Arc::default()`), discarding the changed paths. Consumers
-// that key off those paths - notably the agent's `.agents/skills` refresh -
-// therefore never fired on remote projects, so skills pasted into an already
-// open project were never picked up. The changeset must carry the real paths.
-//
-// This drives the real host -> remote pipeline: a `FakeFs`-backed local
-// worktree scans the filesystem and produces `UpdateWorktree` messages via
-// `observe_updates`, which we relay into a remote worktree exactly as the
-// collab server does.
+// empty changeset (`Arc::default()`), discarding paths needed by file watchers.
+// Drive the remote development pipeline: the host scans a local worktree
+// and sends UpdateWorktree messages to the desktop's remote worktree.
 #[gpui::test]
 async fn test_remote_worktree_update_entries_carry_changed_paths(cx: &mut TestAppContext) {
     init_test(cx);
@@ -7047,9 +7093,7 @@ async fn test_remote_worktree_update_entries_carry_changed_paths(cx: &mut TestAp
         )
     });
 
-    // Relay every `UpdateWorktree` the host emits into the remote worktree,
-    // mirroring how the collab server forwards them. The callback only buffers
-    // the messages; we apply them on the foreground via `relay`.
+    // Buffer updates from the host and apply them on the foreground via relay.
     let pending: Arc<Mutex<Vec<proto::UpdateWorktree>>> = Arc::new(Mutex::new(Vec::new()));
     host.update(cx, |host, cx| {
         let pending = pending.clone();

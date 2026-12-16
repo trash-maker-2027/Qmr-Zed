@@ -1,22 +1,9 @@
 ---
-title: "Zed Development: Glossary"
-description: "Guide to zed development: glossary for Zed development."
+title: Development glossary
+description: Core QMR Zed and GPUI concepts, from application state to panes and multibuffers.
 ---
 
-# Zed Development: Glossary
-
-This page defines terms and structures used throughout the Zed codebase.
-
-It is a best-effort list and a work in progress.
-
-<!--
-TBD: Glossary Improvement
-
-Questions:
-
-- Can we generate this list from doc comments throughout zed?
-- We should have a section that shows the various UI parts and their names. (Can't do that in the channel.)
--->
+# Development glossary
 
 ## Naming conventions
 
@@ -71,51 +58,22 @@ h_flex()
 - `Component`: A builder which can be rendered turning it into an `Element`.
 - `Dispatch tree`: TODO
 - `Focus`: The place where keystrokes are handled first
-- `Focus tree`: Path from the place that has the current focus to the UI Root. Example <img> TODO
+- `Focus tree`: Path from the focused element to the UI root.
 
-## Zed UI
+## QMR Zed UI
 
-- `Window`: A struct representing a Zed window in your desktop environment (see image below). You can have multiple windows open. This is mostly passed around for rendering.
-- `Modal`: A UI element that floats on top of the rest of the UI
-- `Picker`: A struct representing a list of items floating on top of the UI (Modal). You can select an item and confirm. What happens on select or confirm is determined by the picker's delegate. (The 'Modal' in the image below is a picker.)
-- `PickerDelegate`: A trait used to specialize behavior for a `Picker`. The `Picker` stores the `PickerDelegate` in the field delegate.
-- `Center`: The middle of the zed window, the center is split into multiple `Pane`s. In the codebase this is a field on the `Workspace` struct. (see image below).
-- `Pane`: An area in the `Center` where we can place items, such as an editor, multi-buffer or terminal (see image below).
-- `Panel`: An `Entity` implementing the `Panel` trait. Panels can be placed in a `Dock`. In the image below: `ProjectPanel` is in the left dock, `DebugPanel` is in the bottom dock, and `AgentPanel` is in the right dock. `Editor` does not implement `Panel`.
-- `Dock`: A UI element similar to a `Pane` that can be opened and hidden. Up to three docks can be open at once: left, right, and bottom. A dock contains one or more `Panel`s, not `Pane`s.
-
-<img width="1921" height="auto" alt="Screenshot for the Pane and Dock features" src="https://github.com/user-attachments/assets/2cb1170e-2850-450d-89bb-73622b5d07b2" />
-
-- `Project`: One or more `Worktree`s
-- `Worktree`: Represents either local or remote files.
-
-<img width="552" height="auto" alt="Screenshot for the Worktree feature" src="https://github.com/user-attachments/assets/da5c58e4-b02e-4038-9736-27e3509fdbfa" />
-
-- [Multibuffer](https://zed.dev/docs/multibuffers): A list of Editors, a multi-buffer allows editing multiple files simultaneously. A multi-buffer opens when an operation in Zed returns multiple locations, examples: _search_ or _go to definition_. See project search in the image below.
-
-<img width="800" height="auto" alt="Screenshot for the MultiBuffer feature" src="https://github.com/user-attachments/assets/d59dcecd-8ab6-4172-8fb6-b1fc3c3eaf9d" />
+- `Window`: A desktop window. A `MultiWorkspace` manages the projects and workspace terminals in the window.
+- `Modal`: A view drawn above the current workspace.
+- `Picker`: A searchable list of items. A `PickerDelegate` defines how to filter items and handle confirmation.
+- `Pane`: Part of the central editing area that can hold items such as editors or multibuffers.
+- `Panel`: A view implementing the `Panel` trait, such as `ProjectPanel`. A `Dock` groups panels along an edge of the workspace. The [workspace terminal](../workspace-terminals.md) has a separate layout.
+- `Project`: One or more `Worktree`s containing local or remote files.
+- [Multibuffer](../multibuffers.md): An editable view of excerpts from one or more buffers, used for project search and other multi-file operations.
 
 ## Editor
 
-- `Editor`: The text editor type. Most editable surfaces in Zed are an `Editor`, including single-line inputs. Each pane in the image above contains one or more `Editor` instances.
-- `Workspace`: The root of the window
+- `Editor`: The editing surface used for code and many single-line inputs.
+- `Workspace`: The project's panes, panels and other UI state.
 - `Entry`: A file, dir, pending dir or unloaded dir.
 - `Buffer`: The in-memory representation of a 'file' together with relevant data such as syntax trees, git status and diagnostics.
 - `pending selection`: You have mouse down and you're dragging but you have not yet released.
-
-## Collab
-
-- `Collab session`: Multiple users working in a shared `Project`
-- `Upstream client`: The zed client which has shared their workspace
-- `Downstream client`: The zed client joining a shared workspace
-
-## Debugger
-
-- `DapStore`: Is an entity that manages debugger sessions
-- `BreakpointStore`: Is an entity that manages breakpoint states in local and remote instances of Zed
-- `DebugSession`: Manages a debug session's UI and running state
-- `RunningState`: Directly manages all the views of a debug session
-- `VariableList`: The variable and watch list view of a debug session
-- `Console`: TODO
-- `Terminal`: TODO
-- `BreakpointList`: TODO

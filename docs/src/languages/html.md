@@ -1,28 +1,18 @@
 ---
 title: HTML
-description: "Configure HTML language support in Zed, including language servers, formatting, and debugging."
+description: Configure the HTML extension, language server, and formatting in QMR Zed.
 ---
 
 # HTML
 
-HTML support is available through the [HTML extension](https://github.com/zed-industries/zed/tree/main/extensions/html).
+Open {#action zed::Extensions}, select **Zed Marketplace**, search for `HTML`, and choose **Install**. See [installing extensions](../extensions/installing-extensions.md) for the network and approval steps.
 
 - Tree-sitter: [tree-sitter/tree-sitter-html](https://github.com/tree-sitter/tree-sitter-html)
 - Language Server: [microsoft/vscode-html-languageservice](https://github.com/microsoft/vscode-html-languageservice)
 
-This extension is automatically installed, but if you do not want to use it, you can add the following to your settings:
-
-```json [settings]
-{
-  "auto_install_extensions": {
-    "html": false
-  }
-}
-```
-
 ## Formatting
 
-By default Zed uses [Prettier](https://prettier.io/) for formatting HTML.
+By default QMR Zed uses [Prettier](https://prettier.io/) for formatting HTML.
 
 Configure formatting in Settings ({#kb zed::OpenSettings}) under Languages > HTML, or add to your settings file:
 
@@ -34,7 +24,7 @@ Configure formatting in Settings ({#kb zed::OpenSettings}) under Languages > HTM
   }
 ```
 
-You can still trigger formatting manually with {#kb editor::Format} or by opening the [command palette](..//getting-started.md#command-palette) ({#kb command_palette::Toggle}) and selecting "Format Document".
+Run {#action editor::Format} or use {#kb editor::Format} to format manually.
 
 ### LSP Formatting
 
@@ -48,7 +38,7 @@ To use the `vscode-html-language-server` language server auto-formatting instead
   }
 ```
 
-You can customize various [formatting options](https://code.visualstudio.com/docs/languages/html#_formatting) for `vscode-html-language-server` via your Zed `settings.json`:
+You can customize various [formatting options](https://code.visualstudio.com/docs/languages/html#_formatting) for `vscode-html-language-server` via your QMR Zed `settings.json`:
 
 ```json [settings]
   "lsp": {

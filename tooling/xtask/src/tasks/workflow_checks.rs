@@ -8,23 +8,20 @@ use std::{
 
 use annotate_snippets::{Group, Renderer};
 use anyhow::{Result, anyhow};
+use check_permissions::PermissionsError;
+use check_run_patterns::RunValidationError;
 use clap::Parser;
 use itertools::{Either, Itertools};
 use serde_yaml::Value;
-use strum::IntoEnumIterator;
 
-use crate::tasks::workflows::WorkflowType;
-
-use check_permissions::PermissionsError;
-use check_run_patterns::RunValidationError;
-
-pub use check_run_patterns::validate_run_command;
+use check_run_patterns::validate_run_command;
 
 #[derive(Default, Parser)]
 pub struct WorkflowValidationArgs {}
 
 pub fn validate(_: WorkflowValidationArgs) -> Result<()> {
-    let (parsing_errors, file_errors): (Vec<_>, Vec<_>) = get_all_workflow_files()
+    let (parsing_errors, file_errors): (Vec<_>, Vec<_>) = get_all_workflow_files()?
+        .into_iter()
         .map(check_workflow)
         .flat_map(Result::err)
         .partition_map(|error| match error {
@@ -113,20 +110,19 @@ enum WorkflowError {
     ValidationError(Box<WorkflowValidationError>),
 }
 
-fn get_all_workflow_files() -> impl Iterator<Item = PathBuf> {
-    WorkflowType::iter()
-        .map(|workflow_type| workflow_type.folder_path())
-        .flat_map(|folder_path| {
-            fs::read_dir(folder_path).into_iter().flat_map(|entries| {
-                entries
-                    .flat_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .filter(|path| {
-                        path.extension()
-                            .is_some_and(|ext| ext == "yaml" || ext == "yml")
-                    })
-            })
-        })
+fn get_all_workflow_files() -> Result<Vec<PathBuf>> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext == "yaml" || ext == "yml")
+        {
+            files.push(path);
+        }
+    }
+    Ok(files)
 }
 
 fn check_workflow(workflow_file_path: PathBuf) -> Result<(), WorkflowError> {

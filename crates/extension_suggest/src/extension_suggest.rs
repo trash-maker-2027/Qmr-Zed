@@ -232,7 +232,7 @@ pub struct LanguageAdditionSuggestion {
     pub languages: &'static [&'static str],
     pub title: &'static str,
     pub description: &'static str,
-    pub docs_url: &'static str,
+    pub docs_page: &'static str,
     pub install_message: &'static str,
 }
 
@@ -261,8 +261,8 @@ const SUGGESTIONS_BY_LANGUAGE: &[LanguageAdditionSuggestion] = &[LanguageAdditio
         "Vue.js",
     ],
     title: "Emmet is available for this file",
-    description: "Emmet expands abbreviations such as `ul>li*3` into HTML and `m10` into CSS.",
-    docs_url: "https://zed.dev/docs/languages/emmet",
+    description: "Emmet expands abbreviations such as `ul>li*3` into HTML and `m10` into CSS. Install it from Zed Marketplace.",
+    docs_page: "languages/emmet.md",
     install_message: "Install Emmet",
 }];
 

@@ -19,8 +19,8 @@ pub enum CalloutBorderPosition {
 /// let callout = Callout::new()
 ///     .severity(Severity::Warning)
 ///     .icon(IconName::Warning)
-///     .title("Be aware of your subscription!")
-///     .description("Your subscription is about to expire. Renew now!")
+///     .title("Project settings changed")
+///     .description("Reopen the project to apply the new settings.")
 ///     .actions_slot(Button::new("renew", "Renew Now"));
 /// ```
 ///
@@ -274,8 +274,8 @@ impl Component for Callout {
                 "Error with Multiple Actions",
                 Callout::new()
                     .icon(IconName::Close)
-                    .title("Thread reached the token limit")
-                    .description("Start a new thread from a summary to continue the conversation.")
+                    .title("Workspace settings have changed")
+                    .description("Reopen the workspace to apply all changes.")
                     .actions_slot(multiple_actions())
                     .into_any_element(),
             )
@@ -284,8 +284,8 @@ impl Component for Callout {
                 "Multi-line Description",
                 Callout::new()
                     .icon(IconName::Sparkle)
-                    .title("Upgrade to Pro")
-                    .description("• Unlimited threads\n• Priority support\n• Advanced analytics")
+                    .title("Workspace tools")
+                    .description("• File search\n• Source control\n• Integrated terminals")
                     .actions_slot(multiple_actions())
                     .into_any_element(),
             )
@@ -304,13 +304,13 @@ impl Component for Callout {
                                 "Error details:",
                                 "• Quota exceeded for metric",
                                 "• Limit: 0",
-                                "• Model: gemini-3.1-pro",
+                                "• Endpoint: example.org",
                                 "Please retry in 26.33s.",
                                 "Additional details:",
                                 "- Request ID: abc123def456",
                                 "- Timestamp: 2024-01-15T10:30:00Z",
                                 "- Region: us-central1",
-                                "- Service: generativelanguage.googleapis.com",
+                                "- Service: api.example.org",
                                 "- Error Code: RESOURCE_EXHAUSTED",
                                 "- Retry After: 26s",
                                 "This error occurs when you have exceeded your API quota.",

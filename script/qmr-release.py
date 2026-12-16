@@ -201,10 +201,11 @@ def validate_assets(directory, version, commit):
             require(path.read_bytes()[:2] == b"MZ", f"{name}: not a Windows executable")
         elif name.startswith("zed-linux-"):
             with tarfile.open(path, "r:gz") as archive:
-                names = archive.getnames()
-            folder = "zed-preview.app" if release_track(version) == PREVIEW else "zed.app"
-            require(f"{folder}/libexec/zed-editor" in names,
-                    f"{name}: missing libexec/zed-editor in {folder}")
+                folder = "qmrzed-preview.app" if release_track(version) == PREVIEW else "qmrzed.app"
+                files = {info.name for info in archive if info.isfile() and info.size}
+                for binary in ("libexec/qmrzed-editor", "bin/qmrzed"):
+                    require(f"{folder}/{binary}" in files,
+                            f"{name}: missing {binary} in {folder}")
         elif name.endswith(".gz"):
             with gzip.open(path, "rb") as archive:
                 require(bool(archive.read(1)), f"Empty binary: {name}")

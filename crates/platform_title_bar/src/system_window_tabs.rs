@@ -64,7 +64,11 @@ impl SystemWindowTabs {
             was_use_system_window_tabs = use_system_window_tabs;
 
             let tabbing_identifier = if use_system_window_tabs {
-                Some(String::from("zed"))
+                Some(
+                    release_channel::ReleaseChannel::global(cx)
+                        .app_id()
+                        .to_owned(),
+                )
             } else {
                 None
             };

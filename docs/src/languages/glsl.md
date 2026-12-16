@@ -1,11 +1,11 @@
 ---
 title: GLSL
-description: "Configure GLSL language support in Zed, including language servers, formatting, and debugging."
+description: Configure GLSL language support in QMR Zed.
 ---
 
 # GLSL
 
-GLSL (OpenGL Shading Language) support is available through the [GLSL Extension](https://github.com/zed-industries/zed/tree/main/extensions/glsl/)
+For GLSL (OpenGL Shading Language) support, [install the GLSL extension](../extensions/installing-extensions.md) from **Zed Marketplace**.
 
 - Tree-sitter: [theHamsta/tree-sitter-glsl](https://github.com/theHamsta/tree-sitter-glsl)
 - Language Server: [nolanderc/glsl_analyzer](https://github.com/nolanderc/glsl_analyzer)

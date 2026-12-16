@@ -693,6 +693,15 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
         false
     }
 
+    /// Check permission for the final command, including overrides from project settings.
+    async fn authorize_server_start(
+        &self,
+        _binary: &LanguageServerBinary,
+        _source: EntityId,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// True for the extension adapter and false otherwise.
     fn is_extension(&self) -> bool {
         false

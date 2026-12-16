@@ -54,8 +54,6 @@ pub struct LogStore {
 
 struct ProjectState {
     _subscriptions: [Subscription; 2],
-    copilot_server_id: Option<LanguageServerId>,
-    copilot_log_subscription: Option<lsp::Subscription>,
 }
 
 pub trait Message: AsRef<str> {
@@ -671,59 +669,10 @@ impl LogStore {
                                     }
                                 }
                             }
-                            crate::Event::ToggleLspLogs {
-                                peer_id,
-                                server_id,
-                                enabled,
-                                toggled_log_kind,
-                            } => {
-                                let server_key = LanguageServerLogKey::new(
-                                    server_kind_for_id(log_store, *server_id),
-                                    *server_id,
-                                );
-                                log_store.set_downstream_log_stream(
-                                    &server_key,
-                                    *peer_id,
-                                    *toggled_log_kind,
-                                    *enabled,
-                                    cx,
-                                );
-                            }
-                            crate::Event::CollaboratorLeft(peer_id) => {
-                                log_store.release_downstream_log_streams(
-                                    &project.downgrade(),
-                                    Some(*peer_id),
-                                    cx,
-                                );
-                            }
-                            crate::Event::RemoteIdChanged(None) => {
-                                log_store.release_downstream_log_streams(
-                                    &project.downgrade(),
-                                    None,
-                                    cx,
-                                );
-                            }
-                            crate::Event::CollaboratorUpdated {
-                                old_peer_id,
-                                new_peer_id,
-                            } => {
-                                log_store.update_downstream_peer_id(
-                                    &project.downgrade(),
-                                    *old_peer_id,
-                                    *new_peer_id,
-                                );
-                            }
-                            crate::Event::Rejoined | crate::Event::HostReshared => {
-                                // The host can miss a peer-ID update while offline. Synchronize on
-                                // either side's return, since the guest can rejoin first.
-                                log_store.synchronize_log_streams(&project.downgrade(), cx);
-                            }
                             _ => {}
                         }
                     }),
                 ],
-                copilot_server_id: None,
-                copilot_log_subscription: None,
             },
         );
     }
@@ -1134,52 +1083,6 @@ impl LogStore {
         )
     }
 
-    fn release_downstream_log_streams(
-        &mut self,
-        project: &WeakEntity<Project>,
-        peer_id: Option<proto::PeerId>,
-        cx: &mut Context<Self>,
-    ) {
-        let mut streams = Vec::new();
-        for (key, state) in &self.language_servers {
-            if key.kind.project() != Some(project) {
-                continue;
-            }
-            for (downstream_peer_id, log_kinds) in &state.downstream_log_streams {
-                if peer_id.is_none_or(|peer_id| peer_id == *downstream_peer_id) {
-                    streams.extend(
-                        log_kinds
-                            .iter()
-                            .map(|log_kind| (key.clone(), *downstream_peer_id, *log_kind)),
-                    );
-                }
-            }
-        }
-
-        for (key, peer_id, log_kind) in streams {
-            self.set_downstream_log_stream(&key, peer_id, log_kind, false, cx);
-        }
-    }
-
-    fn update_downstream_peer_id(
-        &mut self,
-        project: &WeakEntity<Project>,
-        old_peer_id: proto::PeerId,
-        new_peer_id: proto::PeerId,
-    ) {
-        for (key, state) in &mut self.language_servers {
-            if key.kind.project() == Some(project)
-                && let Some(log_kinds) = state.downstream_log_streams.remove(&old_peer_id)
-            {
-                state
-                    .downstream_log_streams
-                    .entry(new_peer_id)
-                    .or_default()
-                    .extend(log_kinds);
-            }
-        }
-    }
-
     fn update_log_stream_ownership(
         &mut self,
         key: &LanguageServerLogKey,
@@ -1202,20 +1105,6 @@ impl LogStore {
             Self::send_toggle_log_message(key, is_enabled, log_kind, cx);
         }
         Some(())
-    }
-
-    fn synchronize_log_streams(&self, project: &WeakEntity<Project>, cx: &mut App) {
-        for (key, state) in &self.language_servers {
-            if !matches!(&key.kind, LanguageServerKind::Remote { project: server_project } if server_project == project)
-            {
-                continue;
-            }
-            // Disables sent while disconnected were lost, but the host may have
-            // migrated those obsolete subscriptions to our new peer ID.
-            for log_kind in [LogKind::Logs, LogKind::Trace, LogKind::Rpc] {
-                Self::send_toggle_log_message(key, state.has_log_stream(log_kind), log_kind, cx);
-            }
-        }
     }
 
     fn send_toggle_log_message(
@@ -1245,71 +1134,5 @@ impl LogStore {
                 enabled,
             })
             .log_err();
-    }
-
-    pub fn sync_copilot_for_project(
-        &mut self,
-        project: &WeakEntity<Project>,
-        server: Option<Arc<LanguageServer>>,
-        cx: &mut Context<Self>,
-    ) -> Option<()> {
-        let server_kind = LanguageServerKind::Supplementary {
-            project: project.clone(),
-        };
-        let current_server_id = server.as_ref().map(|server| server.server_id());
-        let current_server_matches = server.as_ref().is_some_and(|server| {
-            let server_key = LanguageServerLogKey::new(server_kind.clone(), server.server_id());
-            self.language_servers
-                .get(&server_key)
-                .and_then(|state| state.server())
-                .is_some_and(|current_server| Arc::ptr_eq(&current_server, server))
-        });
-        let project_state = self.projects.get_mut(project)?;
-        if project_state.copilot_server_id == current_server_id && current_server_matches {
-            return Some(());
-        }
-
-        project_state.copilot_log_subscription = None;
-        let previous_server_id = project_state.copilot_server_id.take();
-        if previous_server_id != current_server_id
-            && let Some(previous_server_id) = previous_server_id
-        {
-            let previous_server_key =
-                LanguageServerLogKey::new(server_kind.clone(), previous_server_id);
-            self.remove_language_server(&previous_server_key, cx);
-        }
-
-        let Some(server) = server else {
-            return Some(());
-        };
-        let server_id = server.server_id();
-        let server_key = LanguageServerLogKey::new(server_kind.clone(), server_id);
-        let weak_log_store = cx.weak_entity();
-        let log_subscription =
-            server.on_notification::<lsp::notification::LogMessage, _>(move |params, cx| {
-                weak_log_store
-                    .update(cx, |log_store, cx| {
-                        log_store.add_language_server_log(
-                            &server_key,
-                            MessageType::LOG,
-                            &params.message,
-                            cx,
-                        );
-                    })
-                    .ok();
-            });
-        self.add_language_server(
-            server_kind,
-            server_id,
-            Some(LanguageServerName::new_static("copilot")),
-            None,
-            Some(server),
-            cx,
-        );
-
-        let project_state = self.projects.get_mut(project)?;
-        project_state.copilot_server_id = Some(server_id);
-        project_state.copilot_log_subscription = Some(log_subscription);
-        Some(())
     }
 }

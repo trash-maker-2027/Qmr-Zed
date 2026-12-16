@@ -8,7 +8,6 @@ mod store;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 use gpui::{App, Context, Global, Subscription, Window};
 
@@ -16,10 +15,6 @@ pub use feature_flags_macros::EnumFeatureFlag;
 pub use flags::*;
 pub use settings::{FeatureFlagsSettings, generate_feature_flags_schema};
 pub use store::*;
-
-pub static ZED_DISABLE_STAFF: LazyLock<bool> = LazyLock::new(|| {
-    std::env::var("ZED_DISABLE_STAFF").is_ok_and(|value| !value.is_empty() && value != "0")
-});
 
 impl Global for FeatureFlagStore {}
 
@@ -32,15 +27,12 @@ pub trait FeatureFlagValue:
     /// A stable identifier for this variant used when persisting overrides.
     fn override_key(&self) -> &'static str;
 
-    fn from_wire(wire: &str) -> Option<Self>;
-
     /// Human-readable label for use in the configuration UI.
     fn label(&self) -> &'static str {
         self.override_key()
     }
 
-    /// The variant that represents "on" — what the store resolves to when
-    /// staff rules, `enabled_for_all`, or a server announcement apply.
+    /// The variant used when the flag is enabled by default.
     ///
     /// For enum flags this is usually the same as [`Default::default`] (the
     /// variant marked `#[default]` in the derive). [`PresenceFlag`] overrides
@@ -55,8 +47,7 @@ pub trait FeatureFlagValue:
 ///
 /// The fallback value is [`PresenceFlag::Off`] so that an absent / unknown
 /// flag reads as disabled; the `on_variant` override pins the "enabled"
-/// state to [`PresenceFlag::On`] so staff / server / `enabled_for_all`
-/// resolution still lights the flag up.
+/// state to [`PresenceFlag::On`].
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum PresenceFlag {
     On,
@@ -96,10 +87,6 @@ impl FeatureFlagValue for PresenceFlag {
         }
     }
 
-    fn from_wire(_: &str) -> Option<Self> {
-        Some(PresenceFlag::On)
-    }
-
     fn on_variant() -> Self {
         PresenceFlag::On
     }
@@ -107,10 +94,6 @@ impl FeatureFlagValue for PresenceFlag {
 
 /// To create a feature flag, implement this trait on a trivial type and use it as
 /// a generic parameter when called [`FeatureFlagAppExt::has_flag`].
-///
-/// Feature flags are enabled for members of Zed staff by default. To disable this behavior
-/// so you can test flags being disabled, set ZED_DISABLE_STAFF=1 in your environment,
-/// which will force Zed to treat the current user as non-staff.
 pub trait FeatureFlag {
     const NAME: &'static str;
 
@@ -118,15 +101,12 @@ pub trait FeatureFlag {
     /// on/off flags.
     type Value: FeatureFlagValue;
 
-    /// Returns whether this feature flag is enabled for Zed staff.
-    fn enabled_for_staff() -> bool {
+    /// Whether to enable the flag by default in a debug build.
+    fn enabled_in_debug() -> bool {
         true
     }
 
     /// Returns whether this feature flag is enabled for everyone.
-    ///
-    /// This is generally done on the server, but we provide this as a way to entirely enable a feature flag client-side
-    /// without needing to remove all of the call sites.
     fn enabled_for_all() -> bool {
         false
     }
@@ -203,25 +183,11 @@ where
     }
 }
 
-#[derive(Debug)]
-pub struct OnFlagsReady {
-    pub is_staff: bool,
-}
-
 pub trait FeatureFlagAppExt {
-    fn update_flags(&mut self, staff: bool, flags: Vec<String>);
-    fn set_staff(&mut self, staff: bool);
     fn has_flag<T: FeatureFlag>(&self) -> bool;
     fn flag_value<T: FeatureFlag>(&self) -> T::Value;
-    fn is_staff(&self) -> bool;
 
-    /// Whether feature flag overrides from settings are honored for the
-    /// current user. Overrides are a staff-only affordance.
     fn feature_flag_overrides_enabled(&self) -> bool;
-
-    fn on_flags_ready<F>(&mut self, callback: F) -> Subscription
-    where
-        F: FnMut(OnFlagsReady, &mut App) + 'static;
 
     fn observe_flag<T: FeatureFlag, F>(&mut self, callback: F) -> Subscription
     where
@@ -229,16 +195,6 @@ pub trait FeatureFlagAppExt {
 }
 
 impl FeatureFlagAppExt for App {
-    fn update_flags(&mut self, staff: bool, flags: Vec<String>) {
-        let store = self.default_global::<FeatureFlagStore>();
-        store.update_server_flags(staff, flags);
-    }
-
-    fn set_staff(&mut self, staff: bool) {
-        let store = self.default_global::<FeatureFlagStore>();
-        store.set_staff(staff);
-    }
-
     fn has_flag<T: FeatureFlag>(&self) -> bool {
         self.try_global::<FeatureFlagStore>()
             .map(|store| store.has_flag::<T>(self))
@@ -251,32 +207,9 @@ impl FeatureFlagAppExt for App {
             .unwrap_or_default()
     }
 
-    fn is_staff(&self) -> bool {
-        self.try_global::<FeatureFlagStore>()
-            .map(|store| store.is_staff())
-            .unwrap_or(false)
-    }
-
     fn feature_flag_overrides_enabled(&self) -> bool {
         self.try_global::<FeatureFlagStore>()
             .map_or(false, |store| store.overrides_enabled())
-    }
-
-    fn on_flags_ready<F>(&mut self, mut callback: F) -> Subscription
-    where
-        F: FnMut(OnFlagsReady, &mut App) + 'static,
-    {
-        self.observe_global::<FeatureFlagStore>(move |cx| {
-            let store = cx.global::<FeatureFlagStore>();
-            if store.server_flags_received() {
-                callback(
-                    OnFlagsReady {
-                        is_staff: store.is_staff(),
-                    },
-                    cx,
-                );
-            }
-        })
     }
 
     fn observe_flag<T: FeatureFlag, F>(&mut self, mut callback: F) -> Subscription

@@ -1,24 +1,24 @@
 ---
 title: Windows & Projects
-description: "How Zed handles multiple projects in windows, including the workspace sidebar and options for opening in new windows."
+description: "How QMR Zed handles multiple projects in windows, including the workspace sidebar and options for opening in new windows."
 ---
 
 # Windows & Projects
 
-Zed lets you work on multiple projects in a single window. Projects appear in the workspace sidebar on the left, and you can switch between them while keeping your context intact.
+QMR Zed lets you work on multiple projects in a single window. Projects appear in the workspace sidebar on the left, and you can switch between them while keeping your context intact.
 
 Use the [Workspace Terminals](./workspace-terminals.md) settings to place the workspace sidebar and terminal panel on either side of the editor.
 
 ## How Projects Open
 
-By default, when you open a folder in Zed, it opens as a new project in your current window's workspace sidebar rather than creating a new window. This keeps related work together and preserves your terminal sessions and layout.
+By default, when you open a folder in QMR Zed, it opens as a new project in your current window's workspace sidebar rather than creating a new window. This keeps related work together and preserves your terminal sessions and layout.
 
-| Action             | Result                                      |
-| ------------------ | ------------------------------------------- |
-| File > Open        | Opens in current window (workspace sidebar) |
-| File > Open Recent | Opens in current window (workspace sidebar) |
-| Drag folder to Zed | Opens in current window (workspace sidebar) |
-| `zed ~/project`    | Opens in current window (workspace sidebar) |
+| Action                 | Result                                      |
+| ---------------------- | ------------------------------------------- |
+| File > Open            | Opens in current window (workspace sidebar) |
+| File > Open Recent     | Opens in current window (workspace sidebar) |
+| Drag folder to QMR Zed | Opens in current window (workspace sidebar) |
+| `qmrzed ~/project`     | Opens in current window (workspace sidebar) |
 
 ## Working with Multiple Projects
 
@@ -47,7 +47,7 @@ When using File > Open Recent ({#kb projects::OpenRecent}):
 Use the `-n` flag to force a new window:
 
 ```sh
-zed -n ~/projects/other-project
+qmrzed -n ~/projects/other-project
 ```
 
 Other CLI options for controlling window behavior:
@@ -62,7 +62,7 @@ See [CLI Reference](./reference/cli.md) for full details.
 
 ### Via Settings
 
-You can change the default behavior by setting `cli_default_open_behavior`, which controls CLI opens, and `default_open_behavior`, which controls UI project opens and external open requests, such as macOS Finder's `Open With > Zed`.
+You can change the default behavior by setting `cli_default_open_behavior`, which controls CLI opens, and `default_open_behavior`, which controls UI project opens and external open requests, such as macOS Finder's `Open With > QMR Zed`.
 
 To use separate windows, open the Settings Editor and search for `CLI Default Open Behavior` or `Default Open Behavior`, setting either or both to `new_window`. Or add this to your settings.json:
 
@@ -94,4 +94,4 @@ This adds the folder as an additional root in your current project's file tree, 
 
 - [Workspace Terminals](./workspace-terminals.md): Managing terminal sessions across projects
 - [Getting Started](./getting-started.md): Essential commands and setup
-- [VS Code Migration](./migrate/vs-code.md): How Zed's project model differs from VS Code
+- [VS Code Migration](./migrate/vs-code.md): How QMR Zed's project model differs from VS Code

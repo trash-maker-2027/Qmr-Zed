@@ -89,11 +89,6 @@ impl Project {
         cwd: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
-        if !self.supports_terminal(cx) {
-            return Task::ready(Err(anyhow::anyhow!(
-                "This project does not support terminals"
-            )));
-        }
         let (program, args) = match self.host_shell_command(command, cx) {
             Ok(command) => command,
             Err(error) => return Task::ready(Err(error)),
@@ -462,48 +457,12 @@ mod tests {
     use pretty_assertions::assert_eq;
     use settings::SettingsStore;
 
-    async fn project_on_mock_host(
-        cx: &mut TestAppContext,
-        server: &mut TestAppContext,
-    ) -> Entity<Project> {
-        cx.update(|cx| {
-            release_channel::init(semver::Version::new(0, 0, 0), cx);
-            let settings = SettingsStore::test(cx);
-            cx.set_global(settings);
-        });
-        server.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
-        let local = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
-        let (options, session, guard) = RemoteClient::fake_server(cx, server);
-        let ping = server.new(|_| ());
-        session.add_request_handler::<proto::Ping, _, _, _>(ping.downgrade(), |_, _, _| async {
-            Ok(proto::Ack {})
-        });
-        drop(guard);
-        let client = RemoteClient::connect_mock(options, cx).await;
-        cx.update(|cx| {
-            let local = local.read(cx);
-            Project::remote(
-                client,
-                local.client(),
-                local
-                    .managed_resources()
-                    .expect("test project resources")
-                    .clone(),
-                local.user_store(),
-                local.languages().clone(),
-                local.fs().clone(),
-                false,
-                cx,
-            )
-        })
-    }
-
     #[gpui::test]
     async fn command_terminal_uses_the_remote_host_shell(
         cx: &mut TestAppContext,
         server: &mut TestAppContext,
     ) {
-        let project = project_on_mock_host(cx, server).await;
+        let project = Project::test_remote(cx, server).await;
         project.read_with(cx, |project, cx| {
             let command = "printf '%s' 'two words' | cat";
             let (program, args) = project.host_shell_command(command.into(), cx).unwrap();
@@ -532,7 +491,7 @@ mod tests {
         server: &mut TestAppContext,
     ) {
         cx.executor().allow_parking();
-        let project = project_on_mock_host(cx, server).await;
+        let project = Project::test_remote(cx, server).await;
         let (program, args) = if cfg!(windows) {
             (
                 "cmd.exe",
@@ -606,17 +565,9 @@ mod tests {
         let project = cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);
-            let client = client::Client::new(
-                Arc::new(clock::FakeSystemClock::new()),
-                http_client::FakeHttpClient::with_404_response(),
-                cx,
-            );
-            let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
             Project::remote(
                 remote_client,
-                client,
                 cx.new(|_| managed_resources::ManagedResourceStore::default()),
-                user_store,
                 Arc::new(language::LanguageRegistry::test(
                     cx.background_executor().clone(),
                 )),

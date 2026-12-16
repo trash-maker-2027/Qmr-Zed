@@ -65,14 +65,8 @@ impl ModalView for SecurityModal {
 
     fn on_before_dismiss(&mut self, _: &mut Window, _: &mut Context<Self>) -> DismissDecision {
         match self.trusted {
-            Some(false) => {
-                telemetry::event!("Open in Restricted", source = "Worktree Trust Modal");
-                DismissDecision::Dismiss(true)
-            }
-            Some(true) => {
-                telemetry::event!("Trust and Continue", source = "Worktree Trust Modal");
-                DismissDecision::Dismiss(true)
-            }
+            Some(false) => DismissDecision::Dismiss(true),
+            Some(true) => DismissDecision::Dismiss(true),
             // Block dismiss via escape or clicking outside; user must pick an action
             None => DismissDecision::Dismiss(false),
         }
@@ -201,7 +195,7 @@ impl Render for SecurityModal {
                             )
                             .child(
                                 Label::localized(
-                                    "Review .zed/settings.json for any extensions or commands configured by this project.",
+                                    "Review .zed/settings.json for any tools or commands configured by this project.",
                                 )
                                 .color(Color::Muted),
                             ),
@@ -210,8 +204,7 @@ impl Render for SecurityModal {
                         v_flex()
                             .child(Label::localized("Restricted Mode prevents:").color(Color::Muted))
                             .child(ListBulletItem::new(i18n::text("Project settings from being applied", cx)))
-                            .child(ListBulletItem::new(i18n::text("Language servers from running", cx)))
-                            .child(ListBulletItem::new(i18n::text("MCP Server integrations from installing", cx))),
+                    .child(ListBulletItem::new(i18n::text("Language servers from running", cx))),
                     )
                     .map(|this| {
                         let Some(trust_label) = trust_label else {

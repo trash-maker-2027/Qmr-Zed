@@ -1,15 +1,15 @@
 ---
-title: Editing Code in Zed
-description: Core code editing features in Zed including multi-cursor, refactoring, code actions, and language server integration.
+title: Editing Code in QMR Zed
+description: Core code editing features in QMR Zed including multi-cursor, refactoring, code actions, and language server integration.
 ---
 
 # Editing Code
 
-Zed provides tools to help you write and modify code efficiently. This section covers the core editing features that work alongside your language server.
+QMR Zed provides tools to help you write and modify code efficiently. This section covers the core editing features that work alongside your language server.
 
 ## What's in This Section
 
-- **[Code Completions](./completions.md)** — Autocomplete from language servers and AI-powered edit predictions
+- **[Code Completions](./completions.md)** — Use suggestions from language servers
 - **[Snippets](./snippets.md)** — Insert reusable code templates with tab stops
 - **[Formatting & Linting](./configuring-languages.md#formatting-and-linting)** — Configure automatic code formatting and linter integration
 - **[Diagnostics & Quick Fixes](./diagnostics.md)** — View errors, warnings, and apply fixes from your language server
@@ -17,11 +17,10 @@ Zed provides tools to help you write and modify code efficiently. This section c
 
 ## How These Features Work Together
 
-When you're editing code, Zed combines input from multiple sources:
+When you're editing code, QMR Zed combines input from multiple sources:
 
 1. **Language servers** provide completions, diagnostics, and quick fixes based on your project's types and structure
-2. **[Edit predictions](./ai/edit-prediction.md)** suggest multi-character or multi-line changes as you type
-3. **Multibuffers** let you apply changes across files in one operation
+2. **Multibuffers** let you apply changes across files in one operation
 
 For example, you might:
 
@@ -32,6 +31,5 @@ For example, you might:
 
 ## Related Features
 
-- [AI Features](./ai/overview.md) — Agentic editing, inline code transformations, and AI code completions
 - [Configuring Languages](./configuring-languages.md) — Set up language servers for your project
 - [Key Bindings](./key-bindings.md) — Customize keyboard shortcuts for editing commands

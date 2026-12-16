@@ -260,14 +260,14 @@ impl StatusBar {
                 )
                 .icon_size(IconSize::Small)
                 .tab_index(0isize)
-                .aria_label(i18n::text("Open threads sidebar", cx))
+                .aria_label(i18n::text("Open workspace sidebar", cx))
                 .when(has_notifications, |this| {
                     this.indicator(Indicator::dot().color(Color::Accent))
                         .indicator_border_color(Some(indicator_border))
                 })
                 .tooltip(move |_, cx| {
                     Tooltip::localized_for_action(
-                        "Open Threads Sidebar",
+                        "Open Workspace Sidebar",
                         &ToggleWorkspaceSidebar,
                         cx,
                     )

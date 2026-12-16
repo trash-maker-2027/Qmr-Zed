@@ -30,7 +30,7 @@ pub struct OpenRecentProject {
 actions!(
     zed,
     [
-        /// Show the Zed welcome screen
+        /// Show the QMR Zed welcome screen
         ShowWelcome
     ]
 );
@@ -398,9 +398,9 @@ impl Render for WelcomePage {
         };
 
         let welcome_label = if self.fallback_to_recent_projects {
-            "Welcome back to Zed"
+            "Welcome back to QMR Zed"
         } else {
-            "Welcome to Zed"
+            "Welcome to QMR Zed"
         };
 
         h_flex()
@@ -427,15 +427,8 @@ impl Render for WelcomePage {
                             .justify_center()
                             .mb_4()
                             .gap_4()
-                            .child(Vector::square(VectorName::ZedLogo, rems_from_px(45_f32)))
-                            .child(
-                                v_flex().child(Headline::localized(welcome_label)).child(
-                                    Label::localized("The editor for what's next")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .italic(),
-                                ),
-                            ),
+                            .child(Vector::square(VectorName::QmrZedLogo, rems_from_px(45_f32)))
+                            .child(Headline::localized(welcome_label)),
                     )
                     .child(first_section.render(Default::default(), &self.focus_handle))
                     .child(second_section)
@@ -469,10 +462,6 @@ impl Item for WelcomePage {
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
         i18n::text("Welcome", cx)
-    }
-
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        Some("New Welcome Page Opened")
     }
 
     fn show_toolbar(&self) -> bool {

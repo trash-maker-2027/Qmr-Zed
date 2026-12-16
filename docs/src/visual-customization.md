@@ -1,24 +1,24 @@
 ---
 title: Visual Customization
-description: "Various aspects of Zed's visual layout can be configured in the Settings Editor or settings file."
+description: Customize QMR Zed's fonts, title bar, toolbar, editor, and panels.
 ---
 
 # Visual Customization
 
-Various aspects of Zed's visual layout can be configured in the Settings Editor ({#kb zed::OpenSettings}) or in your settings file ({#kb zed::OpenSettingsFile}).
+Various aspects of QMR Zed's visual layout can be configured in the Settings Editor ({#kb zed::OpenSettings}) or in your settings file ({#kb zed::OpenSettingsFile}).
 
 See [All Settings](./reference/all-settings.md) for additional information and other non-visual settings.
 
 ## Themes
 
-You can install many [themes](./themes.md) and [icon themes](./icon-themes.md) in form of [extensions](./extensions.md) by running {#action zed::Extensions} from the command palette.
+To find additional [themes](./themes.md) and [icon themes](./icon-themes.md), run {#action zed::Extensions} and choose **Zed Marketplace**. See [installing extensions](./extensions/installing-extensions.md).
 
 You can preview/choose amongst your installed themes and icon themes with {#action theme_selector::Toggle} ({#kb theme_selector::Toggle}) and {#action icon_theme_selector::Toggle} which will modify the following settings:
 
 ```json [settings]
 {
-  "theme": "One Dark",
-  "icon_theme": "Zed (Default)"
+  "theme": "Claude Dark",
+  "icon_theme": "Claude Icons"
 }
 ```
 
@@ -27,14 +27,14 @@ If you would like to use distinct themes for light mode/dark mode that can be se
 ```json [settings]
 {
   "theme": {
-    "dark": "One Dark",
-    "light": "One Light",
+    "dark": "Claude Dark",
+    "light": "Claude Light",
     // Mode to use (dark, light) or "system" to follow the OS's light/dark mode (default)
     "mode": "system"
   },
   "icon_theme": {
-    "dark": "Zed (Default)",
-    "light": "Zed (Default)",
+    "dark": "Claude Icons",
+    "light": "Claude Icons",
     // Mode to use (dark, light) or "system" to follow the OS's light/dark mode (default)
     "mode": "system"
   }
@@ -44,15 +44,13 @@ If you would like to use distinct themes for light mode/dark mode that can be se
 ## Fonts
 
 ```json [settings]
-  // UI Font. Use ".SystemUIFont" to use the default system font (SF Pro on macOS),
-  // or ".ZedSans" for the bundled default (currently IBM Plex)
-  "ui_font_family": ".SystemUIFont",
+// Use ".SystemUIFont" for the system font or the bundled family below.
+"ui_font_family": "Maple Mono NF CN",
   "ui_font_weight": 400, // Font weight in standard CSS units from 100 to 900.
   "ui_font_size": 16,
 
-  // Buffer Font - Used by editor buffers
-  // use ".ZedMono" for the bundled default monospace (currently Lilex)
-  "buffer_font_family": "Berkeley Mono", // Font name for editor buffers
+// Font for editor buffers
+"buffer_font_family": "Maple Mono NF CN",
   "buffer_font_size": 15,                 // Font size for editor buffers
   "buffer_font_weight": 400,              // Font weight in CSS units [100-900]
   // Line height "comfortable" (1.618), "standard" (1.3) or custom: `{ "custom": 2 }`
@@ -60,26 +58,13 @@ If you would like to use distinct themes for light mode/dark mode that can be se
 
   // Terminal Font Settings
   "terminal": {
-    "font_family": "",
+  "font_family": "Maple Mono NF CN",
     "font_size": 15,
     // Terminal line height: comfortable (1.618), standard(1.3) or `{ "custom": 2 }`
     "line_height": "standard",
   },
 
-  // Controls the font family and size for agent responses in the agent panel.
-  // If not specified, they fall back to the UI font family and size.
-  "agent_ui_font_family": "Inter",
-  "agent_ui_font_size": 15,
-  // Controls the font family and size for the agent panel's message editor
-  // and user messages.
-  // If not specified, the font family falls back to the buffer font family.
-  "agent_buffer_font_family": "Berkeley Mono",
-  // Controls the font size for the agent panel's message editor, user message,
-  // and any other snippet of code.
-  "agent_buffer_font_size": 12,
-
-  // Controls the font family for Mermaid diagrams in the agent panel and
-  // markdown preview. If not specified, it falls back to the UI font family.
+// Font for Mermaid diagrams in Markdown preview. Falls back to the UI font.
   "mermaid_font_family": "Inter",
 
   "markdown_preview": {
@@ -100,7 +85,7 @@ If you would like to use distinct themes for light mode/dark mode that can be se
 
 ### Font ligatures
 
-By default Zed enables font ligatures which will visually combine certain adjacent characters.
+By default QMR Zed enables font ligatures which will visually combine certain adjacent characters.
 
 For example `=>` will be displayed as `→` and `!=` will be `≠`.
 This is purely cosmetic and the individual characters remain unchanged.
@@ -126,8 +111,6 @@ To disable this behavior use:
 
   // Individual status bar icons can be hidden:
   // "outline_panel": {"button": false },
-  // "collaboration_panel": {"button": false },
-
   // "diagnostics": {"button": false },
   // "search": {"button": false },
 }
@@ -139,10 +122,7 @@ To disable this behavior use:
   // Control which items are shown/hidden in the title bar
   "title_bar": {
     "show_project_items": true,       // Show/hide project host and name
-    "show_onboarding_banner": true,   // Show/hide onboarding banners
-    "show_user_picture": true,        // Show/hide user avatar
-    "show_user_menu": true,           // Show/hide app user button
-    "show_sign_in": true,             // Show/hide sign-in button
+  "show_user_menu": true,           // Show the settings menu
     "open_menus_on_hover": false      // Automatically open menus on hover
   },
 ```
@@ -151,10 +131,10 @@ To disable this behavior use:
 
 ```json [settings]
 {
-  // Force usage of Zed build in path prompts (file and directory pickers)
+  // Force usage of built-in path prompts (file and directory pickers)
   // instead of OS native pickers (false).
   "use_system_path_prompts": true,
-  // Force usage of Zed built in confirmation prompts ("Do you want to save?")
+  // Force usage of built-in confirmation prompts ("Do you want to save?")
   // instead of OS native prompts (false). On linux this is ignored (always false).
   "use_system_prompts": true,
 
@@ -228,9 +208,8 @@ TBD: Centered layout related settings
   // Gutter Settings
   "gutter": {
     "line_numbers": true,         // Show/hide line numbers in the gutter.
-    "runnables": true,            // Show/hide runnables buttons in the gutter.
-    "breakpoints": true,          // Show/hide show breakpoints in the gutter.
-    "folds": true,                // Show/hide show fold buttons in the gutter.
+  "bookmarks": true,            // Show bookmarks.
+  "folds": true,                // Show fold buttons.
     "min_line_number_digits": 4   // Reserve space for N digit line numbers
   },
   "relative_line_numbers": "enabled", // Show relative line numbers in gutter
@@ -273,7 +252,6 @@ TBD: Centered layout related settings
     "breadcrumbs": true, // Whether to show breadcrumbs.
     "quick_actions": true, // Whether to show quick action buttons.
     "selections_menu": true, // Whether to show the Selections menu
-    "agent_review": true, // Whether to show agent review buttons
     "code_actions": false // Whether to show code action buttons
   }
 ```
@@ -418,15 +396,6 @@ TBD: Centered layout related settings
   "completion_menu_item_kind": "off", // off, symbol
   // Turn on colorization of brackets in editors (configurable per language)
   "colorize_brackets": true,
-```
-
-### Edit Predictions {#editor-ai}
-
-```json [settings]
-  "edit_predictions": {
-    "mode": "eager"                  // Automatically show (eager) or hold-alt (subtle)
-  },
-  "show_edit_predictions": true     // Show/hide predictions in editor
 ```
 
 ### Editor Inlay Hints
@@ -590,18 +559,4 @@ See [Terminal settings](./reference/all-settings.md#terminal) for additional non
     },
     "multi_buffer_hide_symbols": false  // Hide symbols in multi-buffer views (show only files)
   }
-```
-
-## Collaboration Panels
-
-```json [settings]
-{
-  // Collaboration Panel
-  "collaboration_panel": {
-    "button": true, // Show/hide status bar icon
-    "dock": "left", // Where to dock: left, right
-    "default_width": 240 // Default width of the collaboration panel.
-  },
-  "show_call_status_icon": true // Shown call status in the OS status bar.
-}
 ```

@@ -73,8 +73,7 @@ impl RemoteOs {
         matches!(self, RemoteOs::Windows)
     }
 
-    /// A human-readable OS name for telemetry. Matches `client::telemetry::os_name`
-    /// ignoring the compositor (as we run headless on remotes).
+    /// A human-readable OS name, independent of the remote shell.
     pub fn display_name(&self) -> &'static str {
         match self {
             RemoteOs::Linux => "Linux",
@@ -336,7 +335,6 @@ pub struct RemoteClient {
     connection_options: RemoteConnectionOptions,
     path_style: PathStyle,
     platform: RemotePlatform,
-    os_version: Option<String>,
     state: Option<State>,
     reconnect_task: Option<Task<()>>,
 }
@@ -365,7 +363,7 @@ impl ConnectionIdentifier {
 
     // This string gets used in a socket name, and so must be relatively short.
     // The total length of:
-    //   /home/{username}/.local/share/zed/server_state/{name}/stdout.sock
+    //   /home/{username}/.local/share/qmrzed/server_state/{name}/stdout.sock
     // Must be less than about 100 characters
     //   https://unix.stackexchange.com/questions/367008/why-is-socket-path-length-limited-to-a-hundred-chars
     // So our strings should be at most 20 characters or so.
@@ -438,16 +436,13 @@ impl RemoteClient {
 
                 let path_style = remote_connection.path_style();
                 let platform = remote_connection.remote_platform();
-                let os_version = remote_connection.remote_os_version();
                 let connection_options = remote_connection.connection_options();
-                let connection_type = connection_options.connection_type();
                 let this = cx.new(|_| Self {
                     client: client.clone(),
                     unique_identifier: unique_identifier.clone(),
                     connection_options,
                     path_style,
                     platform,
-                    os_version: os_version.clone(),
                     state: Some(State::Connecting),
                     reconnect_task: None,
                 });
@@ -540,18 +535,6 @@ impl RemoteClient {
                         heartbeat_task,
                     });
                 });
-
-                // Use the same `remote_*` property schema as the forwarded
-                // remote events (see `client::telemetry::report_remote_event`)
-                // so all remote-origin telemetry can be queried uniformly.
-                telemetry::event!(
-                    "Remote Connection Established",
-                    remote = true,
-                    remote_connection_type = connection_type,
-                    remote_os_name = platform.os.display_name(),
-                    remote_os_version = os_version,
-                    remote_architecture = platform.arch.as_str(),
-                );
 
                 Ok(Some(this))
             });
@@ -1072,6 +1055,14 @@ impl RemoteClient {
         self.client.clone().into()
     }
 
+    pub fn supports_workspace_extension_sync(&self) -> bool {
+        self.client
+            .wait_for_remote_started()
+            .peek()
+            .and_then(Option::as_ref)
+            .is_some_and(|started| started.supports_workspace_extension_sync)
+    }
+
     pub fn connection_options(&self) -> RemoteConnectionOptions {
         self.connection_options.clone()
     }
@@ -1106,12 +1097,6 @@ impl RemoteClient {
     /// connection setup.
     pub fn remote_platform(&self) -> RemotePlatform {
         self.platform
-    }
-
-    /// The OS version of the remote host (e.g. `"ubuntu 24.04"`), detected
-    /// during connection setup. `None` if it could not be determined.
-    pub fn remote_os_version(&self) -> Option<String> {
-        self.os_version.clone()
     }
 
     /// A stable identifier for the kind of remote connection (e.g. `"ssh"`,
@@ -1431,8 +1416,7 @@ impl RemoteConnectionOptions {
         }
     }
 
-    /// A stable identifier for the kind of remote connection, suitable for
-    /// telemetry (e.g. `"ssh"`, `"wsl"`, `"docker"`, `"podman"`).
+    /// Identifies the transport, distinguishing Docker and Podman.
     pub fn connection_type(&self) -> &'static str {
         match self {
             RemoteConnectionOptions::Ssh(_) => "ssh",
@@ -1533,9 +1517,6 @@ pub trait RemoteConnection: Send + Sync {
     fn path_style(&self) -> PathStyle;
     /// The remote platform (OS and architecture), detected during connection setup.
     fn remote_platform(&self) -> RemotePlatform;
-    /// The remote host's OS version (e.g. `"ubuntu 24.04"` or `"15.6.1"`),
-    /// detected during connection setup. `None` if it could not be determined.
-    fn remote_os_version(&self) -> Option<String>;
     fn shell(&self) -> String;
     fn default_system_shell(&self) -> String;
     fn has_wsl_interop(&self) -> bool;
@@ -1630,6 +1611,7 @@ impl ChannelClient {
         let handshake_id = self.next_message_id.fetch_add(1, SeqCst);
         let envelope = proto::RemoteStarted {
             supports_resource_policy_status: true,
+            supports_workspace_extension_sync: true,
         }
         .into_envelope(handshake_id, None, None);
         self.outgoing_tx.lock().unbounded_send(envelope)?;
@@ -2031,10 +2013,6 @@ impl ProtoClient for ChannelClient {
 
     fn message_handler_set(&self) -> &Mutex<ProtoMessageHandlerSet> {
         &self.message_handlers
-    }
-
-    fn is_via_collab(&self) -> bool {
-        false
     }
 
     fn has_wsl_interop(&self) -> bool {

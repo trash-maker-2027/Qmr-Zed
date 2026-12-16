@@ -97,7 +97,6 @@ use {
     anyhow::{Context as _, Result},
     assets::Assets,
     editor::display_map::DisplayRow,
-    feature_flags::FeatureFlagAppExt as _,
     futures::FutureExt as _,
     git_ui::project_diff::ProjectDiff,
     gpui::{
@@ -175,14 +174,12 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     // Initialize all Zed subsystems
     cx.update(|cx| {
         gpui_tokio::init(cx);
+        feature_flags::FeatureFlagStore::init(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
-        client::init(&app_state.client, cx);
-        audio::init(cx);
         workspace::init(app_state.clone(), cx);
         release_channel::init(semver::Version::new(0, 0, 0), cx);
         command_palette::init(cx);
         editor::init(cx);
-        call::init(app_state.client.clone(), app_state.user_store.clone(), cx);
         title_bar::init(cx);
         project_panel::init(cx);
         outline_panel::init(cx);
@@ -220,9 +217,7 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     // Create a project for the workspace
     let project = cx.update(|cx| {
         project::Project::local(
-            app_state.client.clone(),
             app_state.managed_resources.clone(),
-            app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
             None,
@@ -837,22 +832,16 @@ fn init_app_state(cx: &mut App) -> Arc<AppState> {
     let languages = Arc::new(language::LanguageRegistry::test(
         cx.background_executor().clone(),
     ));
-    let clock = Arc::new(clock::FakeSystemClock::new());
-    let http_client = http_client::FakeHttpClient::with_404_response();
-    let client = client::Client::new(clock, http_client, cx);
     let session = cx.new(|cx| session::AppSession::new(Session::test(), cx));
-    let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
-    let workspace_store = cx.new(|cx| workspace::WorkspaceStore::new(client.clone(), cx));
+    let workspace_store = cx.new(|_| workspace::WorkspaceStore::default());
 
+    feature_flags::FeatureFlagStore::init(cx);
     theme_settings::init(theme::LoadThemes::JustBase, cx);
-    client::init(&client, cx);
 
     let app_state = Arc::new(AppState {
-        client,
         managed_resources: AppState::create_managed_resources(fs.clone(), cx),
         fs,
         languages,
-        user_store,
         workspace_store,
         build_window_options: |_, _| Default::default(),
         session,
@@ -884,9 +873,7 @@ fn run_settings_ui_subpage_visual_tests(
 
     let project = cx.update(|cx| {
         project::Project::local(
-            app_state.client.clone(),
             app_state.managed_resources.clone(),
-            app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
             None,
@@ -1097,9 +1084,7 @@ import { AiPaneTabContext } from 'context';
     // Create project
     let project = cx.update(|cx| {
         project::Project::local(
-            app_state.client.clone(),
             app_state.managed_resources.clone(),
-            app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
             None,
@@ -1130,11 +1115,19 @@ import { AiPaneTabContext } from 'context';
         cx.run_until_parked();
     }
 
-    // Test 1: Diff view with feature flag enabled
-    // Enable the feature flag
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["diff-review".to_string()]);
-    });
+    let set_diff_review = |enabled: bool, cx: &mut App| {
+        use gpui::UpdateGlobal;
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                let value = if enabled { "on" } else { "off" };
+                content
+                    .feature_flags
+                    .get_or_insert_default()
+                    .insert("diff-review".into(), value.into());
+            });
+        });
+    };
+    cx.update(|cx| set_diff_review(true, cx));
 
     let project_for_window = project.clone();
     let app_state_for_window = app_state.clone();
@@ -1182,11 +1175,7 @@ import { AiPaneTabContext } from 'context';
         update_baseline,
     )?;
 
-    // Test 2: Diff view with feature flag disabled
-    // Disable the feature flag
-    cx.update(|cx| {
-        cx.update_flags(false, vec![]);
-    });
+    cx.update(|cx| set_diff_review(false, cx));
 
     // Refresh window
     cx.update_window(workspace_window.into(), |_, window, _cx| {
@@ -1207,10 +1196,7 @@ import { AiPaneTabContext } from 'context';
     )?;
 
     // Test 3: Regular editor with flag enabled (should NOT show button)
-    // Re-enable the feature flag
-    cx.update(|cx| {
-        cx.update_flags(true, vec!["diff-review".to_string()]);
-    });
+    cx.update(|cx| set_diff_review(true, cx));
 
     // Create a new window with just a regular editor
     let project_for_window = project.clone();
@@ -1635,9 +1621,7 @@ fn create_project_with_worktree(
 ) -> Result<Entity<Project>> {
     let project = cx.update(|cx| {
         project::Project::local(
-            app_state.client.clone(),
             app_state.managed_resources.clone(),
-            app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
             None,

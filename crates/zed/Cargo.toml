@@ -1,8 +1,8 @@
 [package]
-description = "The fast, collaborative code editor."
+description = "QMR Zed, an independent desktop code editor based on Zed."
 edition.workspace = true
 name = "zed"
-version = "2026.12.14"
+version = "2026.12.16"
 publish.workspace = true
 license = "GPL-3.0-or-later"
 default-run = "qmrzed"
@@ -17,7 +17,6 @@ runtime_shaders = ["gpui_platform/runtime_shaders"]
 track-project-leak = ["gpui/leak-detection"]
 test-support = [
     "gpui/test-support",
-    "gpui_platform/screen-capture",
     "dep:image",
     "workspace/test-support",
     "project/test-support",
@@ -30,7 +29,6 @@ test-support = [
 ]
 visual-tests = [
     "gpui/test-support",
-    "gpui_platform/screen-capture",
     "gpui_platform/test-support",
     "dep:image",
     "dep:tempfile",
@@ -40,7 +38,6 @@ visual-tests = [
     "editor/test-support",
     "terminal_view/test-support",
     "image_viewer/test-support",
-    "clock/test-support",
     "db/test-support",
     "fs/test-support",
     "recent_projects/test-support",
@@ -62,19 +59,14 @@ activity_indicator.workspace = true
 anyhow.workspace = true
 askpass.workspace = true
 assets.workspace = true
-audio.workspace = true
 auto_update.workspace = true
 auto_update_ui.workspace = true
 breadcrumbs.workspace = true
-call.workspace = true
 call_hierarchy.workspace = true
-channel.workspace = true
 chrono.workspace = true
 clap.workspace = true
 cli.workspace = true
 client.workspace = true
-clock = { workspace = true, optional = true }
-collab_ui.workspace = true
 collections.workspace = true
 command_palette.workspace = true
 component_preview.workspace = true
@@ -95,18 +87,16 @@ fs.workspace = true
 futures.workspace = true
 git.workspace = true
 git_hosting_providers.workspace = true
-git_ui = { workspace = true, features = ["call"] }
+git_ui.workspace = true
 git_ui_core.workspace = true
 go_to_line.workspace = true
 gpui = { workspace = true, features = ["profiler", "stacker"] }
 gpui_platform = { workspace = true, features = [
-    "screen-capture",
     "font-kit",
     "wayland",
     "x11",
 ] }
 gpui_tokio.workspace = true
-hang_telemetry.workspace = true
 image = { workspace = true, optional = true }
 itertools.workspace = true
 rayon.workspace = true
@@ -114,7 +104,6 @@ semver.workspace = true
 system_specs.workspace = true
 tabular_data_preview.workspace = true
 tempfile = { workspace = true, optional = true }
-
 http_client.workspace = true
 image_viewer.workspace = true
 input_latency_ui.workspace = true
@@ -140,7 +129,6 @@ menu.workspace = true
 migrator.workspace = true
 mimalloc = { version = "0.1", optional = true }
 miniprofiler_ui.workspace = true
-notifications.workspace = true
 onboarding.workspace = true
 outline.workspace = true
 outline_panel.workspace = true
@@ -151,12 +139,10 @@ profiling.workspace = true
 project.workspace = true
 project_panel.workspace = true
 project_symbols.workspace = true
-proto.workspace = true
 recent_projects.workspace = true
 release_channel.workspace = true
 remote.workspace = true
 repl.workspace = true
-reqwest = { workspace = true, features = ["multipart"] }
 reqwest_client.workspace = true
 rope.workspace = true
 search.workspace = true
@@ -173,15 +159,11 @@ snippets_ui.workspace = true
 svg_preview.workspace = true
 sysinfo.workspace = true
 tab_switcher.workspace = true
-telemetry.workspace = true
-telemetry_events.workspace = true
 terminal_view.workspace = true
 theme.workspace = true
 theme_extension.workspace = true
 theme_selector.workspace = true
 theme_settings.workspace = true
-time.workspace = true
-time_format.workspace = true
 title_bar.workspace = true
 toolchain_selector.workspace = true
 tracing.workspace = true
@@ -196,7 +178,6 @@ vim_mode_setting.workspace = true
 which_key.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true
-zed_credentials_provider.workspace = true
 zed_env_vars.workspace = true
 zlog.workspace = true
 zlog_settings.workspace = true
@@ -218,16 +199,12 @@ gpui = { workspace = true, features = ["profiler", "wayland", "x11"] }
 ashpd = { workspace = true, features = ["notification"] }
 image.workspace = true
 
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.build-dependencies]
-image.workspace = true
-
-
-[target.'cfg(target_os = "linux")'.build-dependencies]
-pkg-config = "0.3.22"
+[build-dependencies]
+# Resize the X11 icon on any build host, without compiling the editor's other codecs.
+image = { version = "0.25.1", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 activity_indicator = { workspace = true, features = ["test-support"] }
-call = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 env_logger.workspace = true
 fs = { workspace = true, features = ["test-support"] }
@@ -247,7 +224,6 @@ image.workspace = true
 search = { workspace = true, features = ["test-support"] }
 repl = { workspace = true, features = ["test-support"] }
 
-
 [package.metadata.bundle-dev]
 icon = ["resources/app-icon-dev@2x.png", "resources/app-icon-dev.png"]
 identifier = "io.github.Sanstoolow0513.QMRZed-Dev"
@@ -255,7 +231,7 @@ name = "QMR Zed Dev"
 category = "Developer Tool"
 osx_minimum_system_version = "10.15.7"
 osx_info_plist_exts = ["resources/info/*"]
-osx_url_schemes = ["qmrzed"]
+osx_url_schemes = ["qmrzed-dev"]
 
 [package.metadata.bundle-nightly]
 icon = ["resources/app-icon-nightly@2x.png", "resources/app-icon-nightly.png"]
@@ -264,7 +240,7 @@ name = "QMR Zed Nightly"
 category = "Developer Tool"
 osx_minimum_system_version = "10.15.7"
 osx_info_plist_exts = ["resources/info/*"]
-osx_url_schemes = ["qmrzed"]
+osx_url_schemes = ["qmrzed-nightly"]
 
 [package.metadata.bundle-preview]
 icon = ["resources/app-icon-preview@2x.png", "resources/app-icon-preview.png"]
@@ -273,7 +249,7 @@ name = "QMR Zed Preview"
 category = "Developer Tool"
 osx_minimum_system_version = "10.15.7"
 osx_info_plist_exts = ["resources/info/*"]
-osx_url_schemes = ["qmrzed"]
+osx_url_schemes = ["qmrzed-preview"]
 
 [package.metadata.bundle-stable]
 icon = ["resources/app-icon@2x.png", "resources/app-icon.png"]

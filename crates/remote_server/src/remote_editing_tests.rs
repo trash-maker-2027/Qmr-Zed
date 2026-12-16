@@ -3,8 +3,6 @@
 /// We neead to find a way to test Windows-Non-Windows interactions.
 use crate::headless_project::HeadlessProject;
 
-use client::{Client, UserStore};
-use clock::FakeSystemClock;
 use collections::{HashMap, HashSet};
 
 use languages::rust_lang;
@@ -25,7 +23,7 @@ use gpui::{
     AppContext as _, Entity, ImageSource, IntoElement as _, SharedString, TestAppContext,
     UpdateGlobal, VisualContext, img, px, size,
 };
-use http_client::{BlockedHttpClient, FakeHttpClient};
+use http_client::BlockedHttpClient;
 use language::{
     Buffer, FakeLspAdapter, LanguageConfig, LanguageMatcher, LanguageRegistry, LineEnding,
     OffsetRangeExt, Point, PointUtf16,
@@ -35,8 +33,6 @@ use lsp::{
     CompletionContext, CompletionResponse, CompletionTriggerKind, DEFAULT_LSP_REQUEST_TIMEOUT,
     LanguageServerId, LanguageServerName,
 };
-#[cfg(not(windows))]
-use project::{};
 use project::{
     CompletionSource, LanguageServerLogType, ProgressToken, Project, ProjectPath,
     buffer_store::BufferStoreEvent,
@@ -48,8 +44,6 @@ use project::{
     worktree_store::WorktreeStoreEvent,
 };
 use remote::{ConnectionState, RemoteClient, RemoteClientEvent};
-#[cfg(not(windows))]
-use remote::{MOCK_STDIO_FRAME_HEX, command::RemoteCommand};
 use rpc::{ErrorCode, ErrorExt as _, proto};
 use serde_json::json;
 use settings::{
@@ -73,6 +67,65 @@ use util::{
     paths::{PathMatcher, PathStyle},
     rel_path::rel_path,
 };
+
+#[gpui::test]
+async fn test_remote_extension_sync_requires_a_workspace_cache(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let client = project.read_with(cx, |project, cx| {
+        project.remote_client().unwrap().read(cx).proto_client()
+    });
+    client
+        .request(proto::SyncExtensions::default())
+        .await
+        .expect_err("a temporary setup connection cannot own a persistent cache");
+    let sync = |id: u8| proto::SyncExtensions {
+        workspace_cache_id: vec![id; 16],
+        ..Default::default()
+    };
+    assert!(client.request(sync(0)).await.is_err());
+    assert!(!fs.is_dir(paths::remote_extension_caches_dir()).await);
+    let first = client.request(sync(1)).await.unwrap();
+    assert!(fs.is_dir(Path::new(&first.tmp_dir)).await);
+    client
+        .request(sync(2))
+        .await
+        .expect_err("one server cannot switch workspaces during a sync");
+    assert_eq!(
+        client.request(sync(1)).await.unwrap().tmp_dir,
+        first.tmp_dir
+    );
+}
+
+#[gpui::test]
+async fn test_remote_extension_sync_does_not_use_the_connection_number(
+    cx: &mut TestAppContext,
+    first_server: &mut TestAppContext,
+    second_server: &mut TestAppContext,
+    reopened_server: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(first_server.executor());
+    let mut cache_paths = Vec::new();
+    for (server, id) in [(first_server, 1), (second_server, 2), (reopened_server, 1)] {
+        let (project, _headless) = init_test(&fs, cx, server).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let response = client
+            .request(proto::SyncExtensions {
+                workspace_cache_id: vec![id; 16],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        cache_paths.push(response.tmp_dir);
+    }
+    assert_ne!(cache_paths[0], cache_paths[1]);
+    assert_eq!(cache_paths[0], cache_paths[2]);
+}
 
 #[gpui::test]
 async fn test_basic_remote_editing(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
@@ -297,108 +350,6 @@ async fn test_remote_buffer_path_swap(cx: &mut TestAppContext, server_cx: &mut T
             });
         }
     }
-}
-
-#[gpui::test]
-async fn test_remote_telemetry_event_forwarding(
-    cx: &mut TestAppContext,
-    server_cx: &mut TestAppContext,
-) {
-    // This mirrors `init_test`, but retains the server-side session so the test
-    // can drive a forwarded telemetry event over the proto channel (as
-    // `init_telemetry_forwarding` does on a real remote server).
-    let server_fs = FakeFs::new(server_cx.executor());
-    server_fs
-        .insert_tree(
-            path!("/code"),
-            json!({ "project1": { "README.md": "# project 1" } }),
-        )
-        .await;
-
-    cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
-    server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
-
-    let (opts, server_session, _) = RemoteClient::fake_server(cx, server_cx);
-    let http_client = Arc::new(BlockedHttpClient);
-    let languages = Arc::new(LanguageRegistry::new(cx.executor()));
-    let proxy = Arc::new(ExtensionHostProxy::new());
-    server_cx.update(HeadlessProject::init);
-    let headless = server_cx.new(|cx| {
-        HeadlessProject::new(
-            crate::HeadlessAppState {
-                session: server_session.clone(),
-                fs: server_fs.clone(),
-                http_client,
-                managed_resources: HeadlessProject::create_managed_resources(
-                    server_session.clone(),
-                    cx,
-                ),
-                languages,
-                extension_host_proxy: proxy,
-                startup_time: std::time::Instant::now(),
-            },
-            false,
-            cx,
-        )
-    });
-
-    let ssh = RemoteClient::connect_mock(opts, cx).await;
-    let project = build_project(ssh, cx);
-    project
-        .update(cx, {
-            let headless = headless.clone();
-            |_, cx| cx.on_release(|_, _| drop(headless))
-        })
-        .detach();
-
-    // The remote server forwards a bare `FlexibleEvent` as JSON; mirror that
-    // here by sending the proto message the forwarding task would send.
-    let event_json = json!({
-        "event_type": "fs_watcher_poll",
-        "event_properties": { "path": "/code/project1" },
-    })
-    .to_string();
-    server_session
-        .send(proto::TelemetryEvent {
-            project_id: proto::REMOTE_SERVER_PROJECT_ID,
-            event_json,
-        })
-        .unwrap();
-    cx.executor().run_until_parked();
-
-    let events = project.read_with(cx, |project, _| {
-        project.client().telemetry().queued_events()
-    });
-    assert_eq!(
-        events.len(),
-        1,
-        "the forwarded event should be reported once"
-    );
-    let event = &events[0];
-    assert_eq!(event.event_type, "fs_watcher_poll");
-    // The event's original properties survive the round-trip.
-    assert_eq!(
-        event.event_properties.get("path"),
-        Some(&serde_json::Value::String("/code/project1".to_string()))
-    );
-    // The client stamps the remote host metadata it learned at connection time.
-    // The mock connection reports a Linux/x86_64 host over a "mock" connection.
-    assert_eq!(
-        event.event_properties.get("remote"),
-        Some(&serde_json::Value::Bool(true))
-    );
-    assert_eq!(
-        event.event_properties.get("remote_connection_type"),
-        Some(&serde_json::Value::String("mock".to_string()))
-    );
-    assert_eq!(
-        event.event_properties.get("remote_os_name"),
-        Some(&serde_json::Value::String("Linux".to_string()))
-    );
-    assert_eq!(
-        event.event_properties.get("remote_architecture"),
-        Some(&serde_json::Value::String("x86_64".to_string()))
-    );
 }
 
 async fn do_search_and_assert(
@@ -1201,6 +1152,96 @@ async fn switching_desktop_profile_updates_remote_resource_policy(
     let policy = store.read_with(server_cx, |store, _| store.permissions().into_content());
     assert_eq!(policy.default, Some(ResourcePermission::Allowed));
     assert_eq!(policy.management, Some(ResourceManagement::Automatic));
+}
+
+#[gpui::test]
+async fn desktop_profile_extension_capabilities_reach_the_remote(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    use settings::ActiveSettingsProfileName;
+
+    let fs = FakeFs::new(server_cx.executor());
+    let (_project, _headless) = init_test_with_connection_config(&fs, cx, server_cx, |_, cx| {
+        cx.set_global(ActiveSettingsProfileName("restricted".into()));
+        let mut settings = SettingsStore::test(cx);
+        settings
+            .set_user_settings(
+                r#"{"profiles":{"restricted":{"settings":{"granted_extension_capabilities":[]}}}}"#,
+                cx,
+            )
+            .expect("desktop profiles");
+        cx.set_global(settings);
+    })
+    .await;
+    let _profile_subscription = cx.update(SettingsStore::observe_active_settings_profile_name);
+    let capabilities = |context: &TestAppContext| {
+        context.read(|cx| {
+            cx.global::<SettingsStore>()
+                .merged_settings()
+                .extension
+                .granted_extension_capabilities
+                .clone()
+                .unwrap_or_default()
+        })
+    };
+    cx.run_until_parked();
+    assert!(capabilities(cx).is_empty());
+    assert_eq!(capabilities(server_cx), capabilities(cx));
+
+    for profile in ["", "restricted", ""] {
+        cx.update(|cx| cx.set_global(ActiveSettingsProfileName(profile.into())));
+        cx.run_until_parked();
+        assert_eq!(capabilities(cx).is_empty(), !profile.is_empty());
+        assert_eq!(capabilities(server_cx), capabilities(cx));
+    }
+
+    server_cx.update_global(|store: &mut SettingsStore, cx| {
+        store
+            .set_server_settings(r#"{"granted_extension_capabilities":[]}"#, cx)
+            .expect("restrict extensions on the host");
+    });
+    for profile in ["restricted", ""] {
+        cx.update(|cx| cx.set_global(ActiveSettingsProfileName(profile.into())));
+        cx.run_until_parked();
+        assert!(capabilities(server_cx).is_empty());
+    }
+}
+
+#[gpui::test]
+async fn remote_extension_capabilities_distinguish_missing_and_invalid_snapshots(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let client = project.read_with(cx, |project, cx| {
+        project.remote_client().unwrap().read(cx).proto_client()
+    });
+    cx.run_until_parked();
+    for (snapshot, expected_count) in [(Some("[]"), 0), (None, 1), (Some("invalid"), 0)] {
+        client
+            .send(proto::UpdateUserSettings {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                contents:
+                    r#"{"granted_extension_capabilities":[{"kind":"npm:install","package":"foo"}]}"#
+                        .into(),
+                effective_extension_capabilities: snapshot.map(str::to_owned),
+                ..Default::default()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        server_cx.read(|cx| {
+            let settings = cx.global::<SettingsStore>();
+            let capabilities = settings
+                .merged_settings()
+                .extension
+                .granted_extension_capabilities
+                .as_ref()
+                .unwrap();
+            assert_eq!(capabilities.len(), expected_count, "snapshot {snapshot:?}");
+        });
+    }
 }
 
 #[gpui::test]
@@ -6010,7 +6051,7 @@ async fn test_remote_project_creation_notifies_new_entity_observers(
 }
 
 #[gpui::test]
-async fn test_remote_log_streams_follow_aggregate_demand(
+async fn test_remote_log_streams_follow_local_view_count(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -6060,7 +6101,6 @@ async fn test_remote_log_streams_follow_aggregate_demand(
         );
     });
 
-    let peer_id = proto::PeerId { owner_id: 1, id: 1 };
     local_log_store.update(cx, |log_store, cx| {
         log_store.retain_view_log_stream(&remote_server_key, LogKind::Rpc, cx);
     });
@@ -6073,122 +6113,11 @@ async fn test_remote_log_streams_follow_aggregate_demand(
             .is_some_and(|state| state.rpc_state.is_some())
     }));
 
-    project.update(cx, |_, cx| {
-        cx.emit(project::Event::ToggleLspLogs {
-            peer_id,
-            server_id,
-            enabled: true,
-            toggled_log_kind: LogKind::Rpc,
-        });
-    });
-    local_log_store.update(cx, |log_store, cx| {
-        log_store.release_view_log_stream(&remote_server_key, LogKind::Rpc, cx);
-    });
-    cx.run_until_parked();
-    server_cx.run_until_parked();
-    assert!(
-        headless_log_store.read_with(server_cx, |log_store, _| {
-            log_store
-                .language_servers
-                .get(&headless_server_key)
-                .is_some_and(|state| state.rpc_state.is_some())
-        }),
-        "releasing a local view must preserve downstream demand on the remote host"
-    );
-
-    let other_project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
-    local_log_store.update(cx, |log_store, cx| {
-        log_store.add_project(&other_project, cx);
-    });
-    for event in [project::Event::Rejoined, project::Event::HostReshared] {
-        // Forget upstream ownership without changing the remaining downstream demand.
-        headless_log_store.update(server_cx, |log_store, cx| {
-            assert!(
-                log_store
-                    .language_servers
-                    .remove(&headless_server_key)
-                    .is_some()
-            );
-            log_store.add_language_server(
-                headless_server_key.kind.clone(),
-                server_id,
-                None,
-                None,
-                None,
-                cx,
-            );
-        });
-        other_project.update(cx, |_, cx| cx.emit(event.clone()));
-        cx.run_until_parked();
-        server_cx.run_until_parked();
-        assert!(
-            headless_log_store.read_with(server_cx, |log_store, _| {
-                log_store
-                    .language_servers
-                    .get(&headless_server_key)
-                    .is_some_and(|state| state.rpc_state.is_none())
-            }),
-            "reconnecting another project must not replay this project's streams"
-        );
-
-        for _ in 0..2 {
-            project.update(cx, |_, cx| cx.emit(event.clone()));
-            cx.run_until_parked();
-            server_cx.run_until_parked();
-            assert!(
-                headless_log_store.read_with(server_cx, |log_store, _| {
-                    log_store
-                        .language_servers
-                        .get(&headless_server_key)
-                        .is_some_and(|state| state.rpc_state.is_some())
-                }),
-                "{event:?} must replay downstream-only demand without a local view"
-            );
-        }
-    }
-
-    project.update(cx, |_, cx| {
-        cx.emit(project::Event::CollaboratorLeft(peer_id));
-    });
-    cx.run_until_parked();
-    server_cx.run_until_parked();
-    assert!(headless_log_store.read_with(server_cx, |log_store, _| {
-        log_store
-            .language_servers
-            .get(&headless_server_key)
-            .is_some_and(|state| state.rpc_state.is_none())
-    }));
-
-    project.update(cx, |_, cx| {
-        cx.emit(project::Event::ToggleLspLogs {
-            peer_id,
-            server_id,
-            enabled: true,
-            toggled_log_kind: LogKind::Rpc,
-        });
-    });
-    cx.run_until_parked();
-    server_cx.run_until_parked();
-    assert!(
-        headless_log_store.read_with(server_cx, |log_store, _| {
-            log_store
-                .language_servers
-                .get(&headless_server_key)
-                .is_some_and(|state| state.rpc_state.is_some())
-        }),
-        "downstream demand must enable the stream on the remote host"
-    );
-
     local_log_store.update(cx, |log_store, cx| {
         log_store.retain_view_log_stream(&remote_server_key, LogKind::Rpc, cx);
     });
-    project.update(cx, |_, cx| {
-        cx.emit(project::Event::ToggleLspLogs {
-            peer_id,
-            server_id,
-            enabled: false,
-            toggled_log_kind: LogKind::Rpc,
-        });
+    local_log_store.update(cx, |log_store, cx| {
+        log_store.release_view_log_stream(&remote_server_key, LogKind::Rpc, cx);
     });
     cx.run_until_parked();
     server_cx.run_until_parked();
@@ -6199,7 +6128,7 @@ async fn test_remote_log_streams_follow_aggregate_demand(
                 .get(&headless_server_key)
                 .is_some_and(|state| state.rpc_state.is_some())
         }),
-        "releasing downstream demand must preserve a local view on the remote host"
+        "the remote stream must stay active until the last local view is closed"
     );
 
     local_log_store.update(cx, |log_store, cx| {
@@ -6213,78 +6142,6 @@ async fn test_remote_log_streams_follow_aggregate_demand(
             .get(&headless_server_key)
             .is_some_and(|state| state.rpc_state.is_none())
     }));
-    project.update(cx, |_, cx| {
-        cx.emit(project::Event::Rejoined);
-        cx.emit(project::Event::HostReshared);
-    });
-    cx.run_until_parked();
-    server_cx.run_until_parked();
-    assert!(
-        headless_log_store.read_with(server_cx, |log_store, _| {
-            log_store
-                .language_servers
-                .get(&headless_server_key)
-                .is_some_and(|state| state.rpc_state.is_none())
-        }),
-        "reconnecting must not replay streams without any remaining demand"
-    );
-
-    for has_local_view in [false, true] {
-        project
-            .update(cx, |project, cx| project.shared(1, cx))
-            .expect("project should be shareable");
-        if has_local_view {
-            local_log_store.update(cx, |log_store, cx| {
-                log_store.retain_view_log_stream(&remote_server_key, LogKind::Rpc, cx);
-            });
-        }
-        project.update(cx, |_, cx| {
-            cx.emit(project::Event::ToggleLspLogs {
-                peer_id,
-                server_id,
-                enabled: true,
-                toggled_log_kind: LogKind::Rpc,
-            });
-        });
-        cx.run_until_parked();
-        server_cx.run_until_parked();
-        assert!(headless_log_store.read_with(server_cx, |log_store, _| {
-            log_store
-                .language_servers
-                .get(&headless_server_key)
-                .is_some_and(|state| state.rpc_state.is_some())
-        }));
-
-        project
-            .update(cx, |project, cx| project.unshare(cx))
-            .expect("shared project should unshare");
-        cx.run_until_parked();
-        server_cx.run_until_parked();
-        assert_eq!(
-            headless_log_store.read_with(server_cx, |log_store, _| {
-                log_store
-                    .language_servers
-                    .get(&headless_server_key)
-                    .map(|state| state.rpc_state.is_some())
-            }),
-            Some(has_local_view),
-            "unsharing must release downstream demand while preserving local views"
-        );
-
-        if has_local_view {
-            local_log_store.update(cx, |log_store, cx| {
-                log_store.release_view_log_stream(&remote_server_key, LogKind::Rpc, cx);
-            });
-            cx.run_until_parked();
-            server_cx.run_until_parked();
-            assert!(headless_log_store.read_with(server_cx, |log_store, _| {
-                log_store
-                    .language_servers
-                    .get(&headless_server_key)
-                    .is_some_and(|state| state.rpc_state.is_none())
-            }));
-        }
-    }
 }
 
 #[gpui::test]
@@ -6301,7 +6158,7 @@ async fn test_log_store_keys_remote_events_by_primary_kind_on_supplementary_id_c
     let log_store = cx.new(|cx| LogStore::new(false, cx));
     log_store.update(cx, |log_store, cx| log_store.add_project(&project, cx));
 
-    // A supplementary server (e.g. Copilot) allocates its ID from the local
+    // A supplementary server allocates its ID from the local
     // registry, which may collide numerically with a host-side server ID.
     let server_id = LanguageServerId(42);
     let supplementary_server_key = LanguageServerLogKey::new(
@@ -6373,7 +6230,10 @@ async fn managed_resource_approvals_reach_the_client(
         type Key = String;
         type Context = ();
         type CommandKind = managed_resources::NpmCommandKind;
-        fn context(_: &mut gpui::App) -> gpui::Task<anyhow::Result<std::rc::Rc<()>>> {
+        fn context(
+            _: &ExecutionBillRoot,
+            _: &mut gpui::App,
+        ) -> gpui::Task<anyhow::Result<std::rc::Rc<()>>> {
             gpui::Task::ready(Ok(std::rc::Rc::new(())))
         }
         fn id(key: &String) -> ResourceId {
@@ -6411,7 +6271,12 @@ async fn managed_resource_approvals_reach_the_client(
     let (workspace, cx) = cx
         .add_window_view(|window, cx| workspace::Workspace::test_new(project.clone(), window, cx));
     for (settings, answer, denied) in [
-        (r#"{}"#, None, false),
+        (r#"{}"#, Some("Allow"), false),
+        (
+            r#"{"experimental":{"permissions":{"management":"automatic","default":"allowed"}}}"#,
+            Some("Deny"),
+            true,
+        ),
         (
             r#"{"experimental":{"permissions":{"management":"ask"}}}"#,
             Some("Deny"),
@@ -6461,6 +6326,8 @@ async fn managed_resource_approvals_reach_the_client(
                 "must wait for the client"
             );
             assert!(!cx.has_pending_prompt());
+            assert!(cx.debug_bounds("Allow Always").is_none());
+            assert!(cx.debug_bounds("Deny Always").is_none());
             workspace.read_with(cx, |workspace, _| {
                 assert_eq!(workspace.notification_views().len(), 1)
             });
@@ -6499,7 +6366,7 @@ async fn ssh_always_approvals_use_desktop_user_settings(
         type Key = String;
         type Context = ();
         type CommandKind = managed_resources::NpmCommandKind;
-        fn context(_: &mut gpui::App) -> gpui::Task<anyhow::Result<Rc<()>>> {
+        fn context(_: &ExecutionBillRoot, _: &mut gpui::App) -> gpui::Task<anyhow::Result<Rc<()>>> {
             gpui::Task::ready(Ok(Rc::new(())))
         }
         fn id(key: &String) -> ResourceId {
@@ -6966,39 +6833,6 @@ fn init_logger() {
     zlog::init_test();
 }
 
-#[cfg(not(windows))]
-fn stdio_launch_args(output_path: &Path, initialize_result: &str) -> Vec<String> {
-    let script = format!(
-        r#"printf '%s\n' "${MOCK_STDIO_FRAME_HEX}" > "$1"
-IFS= read -r line
-printf '%s\n' "$line" >> "$1"
-id=$(printf '%s' "$line" | sed -nE 's/^\{{"jsonrpc":"2.0","id":("[^"]*"|[0-9]+),.*/\1/p')
-printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$2"
-exec cat >/dev/null"#
-    );
-    vec![
-        String::from("-c"),
-        script,
-        String::from("sh"),
-        output_path.display().to_string(),
-        String::from(initialize_result),
-    ]
-}
-
-#[cfg(not(windows))]
-fn read_stdio_launch(output_path: &Path) -> (RemoteCommand, serde_json::Value) {
-    let output = std::fs::read_to_string(output_path).unwrap();
-    let (frame_hex, first_line) = output.trim_end().split_once('\n').unwrap();
-    let frame = (0..frame_hex.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&frame_hex[index..index + 2], 16).unwrap())
-        .collect::<Vec<_>>();
-    let mut frame = &frame[..];
-    let command = RemoteCommand::read(&mut frame).unwrap();
-    assert_eq!(frame, b"");
-    (command, serde_json::from_str(first_line).unwrap())
-}
-
 fn build_project(ssh: Entity<RemoteClient>, cx: &mut TestAppContext) -> Entity<Project> {
     cx.update(|cx| {
         if !cx.has_global::<SettingsStore>() {
@@ -7007,22 +6841,9 @@ fn build_project(ssh: Entity<RemoteClient>, cx: &mut TestAppContext) -> Entity<P
         }
     });
 
-    let client = cx.update(|cx| {
-        Client::new(
-            Arc::new(FakeSystemClock::new()),
-            FakeHttpClient::with_404_response(),
-            cx,
-        )
-    });
-
     let node = cx.new(|_| managed_resources::ManagedResourceStore::default());
-    let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
     let languages = Arc::new(LanguageRegistry::test(cx.executor()));
     let fs = FakeFs::new(cx.executor());
 
-    cx.update(|cx| {
-        Project::init(&client, cx);
-    });
-
-    cx.update(|cx| Project::remote(ssh, client, node, user_store, languages, fs, false, cx))
+    cx.update(|cx| Project::remote(ssh, node, languages, fs, false, cx))
 }

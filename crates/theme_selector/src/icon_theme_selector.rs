@@ -277,12 +277,6 @@ impl PickerDelegate for IconThemeSelectorDelegate {
                 .name(SystemAppearance::global(cx).0)
         });
 
-        telemetry::event!(
-            "Settings Changed",
-            setting = "icon_theme",
-            value = theme_name
-        );
-
         let appearance = Appearance::from(window.appearance());
 
         update_settings_file(self.fs.clone(), cx, move |settings, _| {
@@ -449,7 +443,7 @@ impl PickerDelegate for IconThemeSelectorDelegate {
                                 .color(Color::Muted),
                         )
                         .on_click(|_event, _window, cx| {
-                            cx.open_url("https://zed.dev/docs/icon-themes");
+                            cx.open_url(&release_channel::docs_url("icon-themes.md"));
                         }),
                 )
                 .child(h_flex().gap_2().children(compare_button).child(

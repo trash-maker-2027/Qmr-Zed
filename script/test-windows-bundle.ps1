@@ -18,7 +18,7 @@ $repository = Split-Path -Parent $PSScriptRoot
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $repository 'target'))
 $testRoot = Join-Path $taskRoot "windows-bundle-test-$([guid]::NewGuid().ToString('N'))"
 $savedEnvironment = @{}
-foreach ($name in @('ZED_WORKSPACE', 'RELEASE_VERSION', 'GITHUB_ENV', 'ALLOW_MISSING_LICENSES')) {
+foreach ($name in @('ZED_WORKSPACE', 'RELEASE_VERSION', 'GITHUB_ENV', 'ALLOW_MISSING_LICENSES', 'QMR_APPX_PUBLISHER')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 
@@ -63,7 +63,10 @@ function Start-Process {
 
 function Test-LicenseNotices {
     function cargo {
-        if ($args[0] -eq 'install') { return }
+        if ($args[0] -eq 'install') {
+            Assert-Equal $args[[Array]::IndexOf($args, '--features') + 1] 'cli' 'Build the cargo-about executable'
+            return
+        }
         if ($args[1] -eq '--version') { return "cargo-about $CARGO_ABOUT_VERSION" }
         Assert-Equal ($args -contains '--fail') (-not $env:ALLOW_MISSING_LICENSES) 'Require licenses by default'
         Assert-Equal $args[[Array]::IndexOf($args, '-o') + 1] $output 'License output path'
@@ -96,6 +99,89 @@ function Test-InstallerMessages {
     Write-Host 'PASS: Inno Setup translations and uninstall entries'
 }
 
+function Test-UpgradeTaskCleanup([string]$Installer, $Definitions, [string]$Directory) {
+    $cleanup = Join-Path $Directory 'remove-associations.iss'
+    Assert-File $cleanup
+    $generated = @(Get-Content -LiteralPath $cleanup)
+    $entries = [regex]::Matches($Installer, 'Subkey: "Software\\Classes\\(\.[^\\"]+)\\OpenWithProgids"; ValueType: string; ValueName: "\{#RegValueName\}\1"')
+    Assert-Equal ($entries.Count -gt 0) $true 'Expected file type registrations'
+    Assert-Equal $generated.Count $entries.Count 'Cover every file type with upgrade cleanup'
+    foreach ($entry in $entries) {
+        $extension = $entry.Groups[1].Value
+        $pattern = "RemoveOwnedAssociation\('" + [regex]::Escape($extension) + "', ExpandConstant\('\{cm:SourceFile,[^']+\}'\)\);"
+        Assert-Equal @($generated -match $pattern).Count 1 "Remove only a known association: $extension"
+    }
+    Assert-Equal $Installer.Contains('#include "remove-associations.iss"') $true 'Compile matching file type cleanup'
+    Assert-Equal ($Installer -match 'ssInstall then begin\s+ReadPreviousTasks\(\);') $true 'Read the prior selection before replacing installer metadata'
+    Assert-Equal $Installer.Contains("Uninstall\{#AppId}_is1") $true 'Read only this channel'
+    Assert-Equal $Installer.Contains("'Inno Setup: App Path'") $true 'Check the previous installation directory'
+    Assert-Equal $Installer.Contains("CompareText(InstalledPath, ExpandConstant('{app}')) = 0") $true 'Keep tasks from other installations'
+    Assert-Equal $Installer.Contains("'Inno Setup: Selected Tasks'") $true 'Check the previous task selection'
+    foreach ($task in 'desktopicon', 'associatewithfiles') {
+        Assert-Equal $Installer.Contains("if TaskWasRemoved('$task') then") $true "Only remove a previously installed $task"
+    }
+    Assert-Equal ($Installer -match "Pos\(',' \+ TaskName \+ ',', PreviousTasks\) > 0\)\s+and not WizardIsTaskSelected\(TaskName\)") $true 'Check both task selections'
+    Assert-Equal $Installer.Contains("CompareText(AppId, '{#AppUserId}') <> 0") $true 'Check the channel of the file class'
+    Assert-Equal $Installer.Contains("DeleteMatchingValue(OpenWith, ProgId, '')") $true 'Remove only our Open With entry'
+    Assert-Equal $Installer.Contains("CompareText(Target, ExpandConstant('{app}\{#AppExeName}.exe')) = 0") $true 'Check the shortcut target'
+    Assert-Equal $Installer.Contains("(Arguments = '')") $true 'Preserve shortcuts with custom arguments'
+    Assert-Equal $Installer.Contains("(Hotkey = '')") $true 'Preserve shortcuts with hotkeys'
+    Assert-Equal $Installer.Contains("CompareText(WorkingDir, ExpandConstant('{app}')) = 0") $true 'Preserve a custom working directory'
+    Assert-Equal $Installer.Contains('Icon := Shortcut.IconLocation;') $true 'Check for customized shortcut icons'
+    Assert-Equal $Installer.Contains('(Shortcut.WindowStyle = 1)') $true 'Keep a custom window style'
+    $taskList = [regex]::Match($Installer, "PreviousTasks := '([^']+)' \+ Lowercase\(Tasks\) \+ '([^']+)';")
+    Assert-Equal $taskList.Success $true 'Check full task names, not substrings'
+    foreach ($prior in @('', 'associatewithfiles', 'mydesktopicon', 'desktopicon', 'DESKTOPICON,associatewithfiles')) {
+        $names = $taskList.Groups[1].Value + $prior.ToLowerInvariant() + $taskList.Groups[2].Value
+        Assert-Equal $names.Contains(',desktopicon,') ('desktopicon' -in ($prior -split ',')) "Previous selection: $prior"
+    }
+    $guard = [regex]::Matches($Installer, "if not DeleteMatchingValue\(Key \+ '\\shell\\open\\command', '', ExpandConstant\('([^']+)'\)\) then\s+Exit;")
+    Assert-Equal $guard.Count 2 'Protocols and file classes both require matching open commands'
+    $app = "C:\Program Files\$($Definitions.AppName)"
+    $owned = $guard[1].Groups[1].Value.Replace('{app}', $app).Replace('{#AppExeName}', $Definitions.AppExeName)
+    Assert-Equal $owned ('"{0}\QMRZed.exe" "%1"' -f $app) 'Match the old file association command'
+}
+
+function Test-LegacyProtocolMigration([string]$Installer, $Definitions) {
+    $entries, $code = $Installer -split '(?m)^\[Code\]', 2
+    # An earlier QMR install logged an unconditional delete of the entire zed key.
+    # A foreign handler installed after our upgrade must outlive the uninstaller.
+    $mode = [regex]::Match($entries, '(?m)^UninstallLogMode=(\w+)').Groups[1].Value
+    Assert-Equal ($entries -match '(?m)^UsePreviousTasks=yes') $true 'Keep earlier component choices when replacing the log'
+    Assert-Equal ($entries -match '(?im)^Root:.*\\\{#UrlScheme\}.*uninsdelete') $false 'Do not unconditionally delete a reassigned handler'
+    Assert-Equal $entries.Contains('Software\Classes\zed') $false 'Never register or blindly delete the upstream protocol'
+    Assert-Equal $code.Contains("Key := 'Software\Classes\' + Scheme;") $true 'Check the user registration for the selected scheme'
+    Assert-Equal $code.Contains('CompareText(Actual, Expected) = 0') $true 'Only remove exact legacy values'
+    Assert-Equal $code.Contains('RegDeleteKeyIfEmpty(HKCU, Key);') $true 'Preserve unrelated handler data'
+    $upgradeScheme = [regex]::Match($code, "ssPostInstall then\s+begin\s+RemoveOwnedProtocol\('([^']+)'\);").Groups[1].Value
+    $removeScheme = [regex]::Match($code, "CurUninstallStep <> usUninstall then begin\s+exit;\s+end;\s+RemoveOwnedProtocol\('([^']+)'\);").Groups[1].Value
+    $removeScheme = $removeScheme.Replace('{#UrlScheme}', $Definitions.UrlScheme)
+    Assert-Equal $upgradeScheme 'zed' 'Migrate after a successful installation'
+    Assert-Equal $removeScheme $Definitions.UrlScheme 'Release only the matching channel when uninstalling'
+
+    # Expand the installer guard for this channel, without touching the host registry.
+    $guard = [regex]::Match($code, "if not DeleteMatchingValue\(Key \+ '\\shell\\open\\command', '', ExpandConstant\('([^']+)'\)\) then\s+Exit;")
+    Assert-Equal $guard.Success $true 'Stop migration if the command is not ours'
+    $app = "C:\Program Files\$($Definitions.AppName)"
+    $owned = $guard.Groups[1].Value.Replace('{app}', $app).Replace('{#AppExeName}', $Definitions.AppExeName)
+    $previous = '"{0}\QMRZed.exe" "%1"' -f $app
+    Assert-Equal ($owned -ieq $previous) $true 'Release the previous zed:// association for this channel'
+    foreach ($foreign in @('', '"C:\Program Files\Zed\Zed.exe" "%1"', '"C:\Other\QMRZed.exe" "%1"', "$previous --custom")) {
+        Assert-Equal ($owned -ieq $foreign) $false "Do not remove a foreign or customized command: $foreign"
+        $handlers = @{ zed = $previous; $Definitions.UrlScheme = $owned }
+        if ($handlers[$upgradeScheme] -ieq $owned) { $handlers.Remove($upgradeScheme) }
+        Assert-Equal $handlers.ContainsKey('zed') $false 'Upgrade releases an owned zed:// handler'
+        $handlers['zed'] = $foreign
+        foreach ($current in @($owned, $foreign)) {
+            $handlers[$Definitions.UrlScheme] = $current
+            if ($handlers[$removeScheme] -ieq $owned) { $handlers.Remove($removeScheme) }
+            if ($mode -ne 'overwrite') { $handlers.Remove('zed') }
+            Assert-Equal $handlers['zed'] $foreign 'Do not replay the old delete during uninstall'
+            Assert-Equal $handlers.ContainsKey($Definitions.UrlScheme) ($current -ne $owned) 'Keep a reassigned fork protocol'
+        }
+    }
+}
+
 try {
     New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
     Push-Location $repository
@@ -114,6 +200,7 @@ try {
 
     foreach ($Architecture in @('x86_64', 'aarch64')) {
         foreach ($channel in @('stable', 'preview', 'nightly', 'dev')) {
+            $env:QMR_APPX_PUBLISHER = if ($channel -eq 'dev') { 'CN=Test Publisher' } else { $null }
             $caseRoot = Join-Path $testRoot "$Architecture-$channel"
             $env:ZED_WORKSPACE = $caseRoot
             $env:RELEASE_VERSION = if ($channel -eq 'preview') { '2026.12.13-pre.2' } else { '2026.12.13' }
@@ -121,21 +208,23 @@ try {
             $CargoOutDir = "target/$Architecture-pc-windows-msvc/release"
             $target = "$Architecture-pc-windows-msvc"
             $innoDir = Join-Path $caseRoot 'inno'
-            foreach ($directory in @($CargoOutDir, 'inno', 'inno/make_appx', 'inno/appx', 'inno/bin', 'inno/tools',
-                    'crates/explorer_command_injector', 'AGS_SDK-6.3.0/ags_lib/lib',
+            foreach ($directory in @($CargoOutDir, 'inno', 'inno/make_appx', 'inno/appx', 'inno/bin',
+                    'crates/explorer_command_injector', 'crates/zed/resources',
                     'conpty/build/native/runtimes/x64', 'conpty/build/native/runtimes/arm64',
                     'conpty/runtimes/win-x64/native', 'conpty/runtimes/win-arm64/native')) {
                 New-Item -ItemType Directory -Path (Join-Path $caseRoot $directory) -Force | Out-Null
             }
             Copy-Item -Path "$repository/crates/explorer_command_injector/AppxManifest*.xml" -Destination "$caseRoot/crates/explorer_command_injector"
+            $iconName = if ($channel -eq 'stable') { 'app-icon.png' } else { "app-icon-$channel.png" }
+            Copy-Item -LiteralPath "$repository/crates/zed/resources/$iconName" -Destination "$caseRoot/crates/zed/resources"
             foreach ($file in @('zed.sh', 'zed.iss')) {
                 Copy-Item -LiteralPath "$repository/crates/zed/resources/windows/$file" -Destination $innoDir
             }
-            foreach ($file in @('qmrzed.exe', 'zed.exe', 'cli.exe', 'auto_update_helper.exe', 'explorer_command_injector.dll')) {
+            foreach ($file in @('qmrzed.exe', 'zed.exe', 'cli.exe', 'explorer_command_injector.dll')) {
                 Set-Content -LiteralPath (Join-Path "$caseRoot/$CargoOutDir" $file) -Value $file -NoNewline
             }
-            foreach ($file in @('AGS_SDK-6.3.0/ags_lib/lib/amd_ags_x64.dll',
-                    'conpty/build/native/runtimes/x64/OpenConsole.exe', 'conpty/build/native/runtimes/arm64/OpenConsole.exe',
+            foreach ($file in @('conpty/build/native/runtimes/x64/OpenConsole.exe',
+                    'conpty/build/native/runtimes/arm64/OpenConsole.exe',
                     'conpty/runtimes/win-x64/native/conpty.dll', 'conpty/runtimes/win-arm64/native/conpty.dll')) {
                 Set-Content -LiteralPath (Join-Path $caseRoot $file) -Value 'dependency fixture'
             }
@@ -158,7 +247,7 @@ try {
                 Pop-Location
             }
 
-            foreach ($file in @('QMRZed.exe', 'bin/qmrzed.exe', 'bin/qmrzed', 'tools/auto_update_helper.exe',
+            foreach ($file in @('QMRZed.exe', 'bin/qmrzed.exe', 'bin/qmrzed',
                     'appx/zed_explorer_command_injector.appx', 'appx/zed_explorer_command_injector.dll')) {
                 Assert-File (Join-Path $innoDir $file)
             }
@@ -167,11 +256,28 @@ try {
             Assert-Equal (Get-Content "$innoDir/bin/qmrzed" -Raw) (Get-Content "$repository/crates/zed/resources/windows/zed.sh" -Raw) 'Install the shell launcher'
 
             [xml]$manifest = Get-Content "$innoDir/make_appx/AppxManifest.xml" -Raw
+            $expectedPublisher = if ($channel -eq 'dev') { 'CN=Test Publisher' } else { 'CN=QMR Zed' }
+            Assert-Equal $manifest.Package.Identity.Publisher $expectedPublisher 'Explorer package publisher'
+            $scheme = if ($channel -eq 'stable') { 'qmrzed' } else { "qmrzed-$channel" }
+            Assert-Equal $compilerDefinitions['UrlScheme'] $scheme 'Fork URL protocol'
+            $installer = Get-Content -LiteralPath "$innoDir/zed.iss" -Raw
+            Assert-Equal $installer.Contains('Software\Classes\{#UrlScheme}\shell\open\command') $true 'Register the selected protocol'
+            Test-LegacyProtocolMigration $installer $compilerDefinitions
+            Test-UpgradeTaskCleanup $installer $compilerDefinitions $innoDir
+            Assert-Equal $installer.Contains('script\terms') $false 'Do not present upstream service terms'
+            Assert-Equal $installer.Contains('Source: "LICENSE-GPL"') $true 'Keep the editor license'
+            Assert-Equal $installer.Contains('Source: "LICENSE-APACHE"') $true 'Keep the Apache license'
             $application = $manifest.SelectSingleNode('//*[local-name()="Application"]')
             $comClass = $manifest.SelectSingleNode('//*[local-name()="Class"]')
+            Assert-Equal $application.Id $compilerDefinitions['RegValueName'] 'Fork application ID'
+            $visual = $manifest.SelectSingleNode('//*[local-name()="VisualElements"]')
+            foreach ($logo in @($manifest.Package.Properties.Logo, $visual.Square150x150Logo, $visual.Square44x44Logo)) {
+                Assert-File (Join-Path "$innoDir/make_appx" $logo)
+            }
             Assert-File (Join-Path $innoDir $application.Executable)
             Assert-File (Join-Path $innoDir $comClass.Path)
             foreach ($verb in $manifest.SelectNodes('//*[local-name()="Verb"]')) {
+                Assert-Equal $verb.Id "OpenWith$($application.Id)" 'Fork context-menu ID'
                 Assert-Equal $verb.Clsid $comClass.Id 'Context-menu COM registration'
             }
             $identity = 'Sanstoolow0513.QMRZed'

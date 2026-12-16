@@ -1,6 +1,6 @@
 ---
 title: PHP
-description: "Configure PHP language support in Zed, including language servers, formatting, and debugging."
+description: Configure PHP language support in QMR Zed.
 ---
 
 # PHP
@@ -38,7 +38,7 @@ where php
 
 ## Choosing a language server
 
-The PHP extension uses [LSP language servers](https://microsoft.github.io/language-server-protocol) with Phpactor as the default. If you want to use other language servers that support Zed (e.g. Intelephense, PHP Tools or PHPantom), make sure to follow the documentation on how to implement it.
+The PHP extension uses [LSP language servers](https://microsoft.github.io/language-server-protocol) with Phpactor as the default. If you want to use other language servers that support QMR Zed (e.g. Intelephense, PHP Tools or PHPantom), make sure to follow the documentation on how to implement it.
 
 ### Intelephense
 
@@ -120,7 +120,7 @@ or, set environment variable `DEVSENSE_PHP_LS_LICENSE` on `.env` file in your pr
 DEVSENSE_PHP_LS_LICENSE="your_license_key"
 ```
 
-Check out the documentation of [PHP Tools for Zed](https://docs.devsense.com/other/zed/) for more details.
+Check out the documentation of [PHP Tools for QMR Zed](https://docs.devsense.com/other/zed/) for more details.
 
 ### Phpactor
 
@@ -164,7 +164,7 @@ Configure language servers in Settings ({#kb zed::OpenSettings}) under Languages
 
 ## PHPDoc
 
-Zed supports syntax highlighting for PHPDoc comments.
+QMR Zed supports syntax highlighting for PHPDoc comments.
 
 - Tree-sitter: [claytonrcarter/tree-sitter-phpdoc](https://github.com/claytonrcarter/tree-sitter-phpdoc)
 

@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use cloud_api_types::{ExtensionApiManifest, ExtensionMetadata, ExtensionProvides};
+use extension::{ExtensionApiManifest, ExtensionMetadata, ExtensionProvides};
 use extension::{ExtensionManifest, SchemaVersion};
 use extension_host::{ExtensionOperation, ExtensionStatus, ExtensionStore};
 use gpui::{Anchor, ElementId, Entity, Point, SharedString, prelude::*};
@@ -189,17 +189,14 @@ impl ExtensionCard {
         (SharedString::from(extension_id.clone()), operation as usize).into()
     }
 
-    fn uninstall_button(extension_id: &Arc<str>, is_dev: bool) -> Button {
-        Button::new(
+    fn uninstall_button(extension_id: &Arc<str>) -> Button {
+        Button::localized(
             Self::button_id(extension_id, ExtensionOperation::Remove),
             "Uninstall",
         )
         .on_click({
             let extension_id = extension_id.clone();
             move |_, _, cx| {
-                if !is_dev {
-                    telemetry::event!("Extension Uninstalled", extension_id);
-                }
                 ExtensionStore::global(cx).update(cx, |store, cx| {
                     store
                         .uninstall_extension(extension_id.clone(), cx)
@@ -216,7 +213,7 @@ impl ExtensionCard {
     ) -> ExtensionCardActions {
         let is_dev = kind == LocalExtensionKind::Dev;
         let rebuild = is_dev.then(|| {
-            Button::new(
+            Button::localized(
                 SharedString::from(format!("rebuild-{}", extension.id)),
                 "Rebuild",
             )
@@ -231,7 +228,7 @@ impl ExtensionCard {
                 }
             })
         });
-        let uninstall = Self::uninstall_button(&extension.id, is_dev)
+        let uninstall = Self::uninstall_button(&extension.id)
             .when_else(
                 is_dev,
                 |button| button.color(Color::Accent),
@@ -247,7 +244,7 @@ impl ExtensionCard {
     }
 
     fn install_button(extension_id: &Arc<str>) -> Button {
-        Button::new(
+        Button::localized(
             Self::button_id(extension_id, ExtensionOperation::Install),
             "Install",
         )
@@ -260,7 +257,6 @@ impl ExtensionCard {
         .on_click({
             let extension_id = extension_id.clone();
             move |_, _, cx| {
-                telemetry::event!("Extension Installed");
                 ExtensionStore::global(cx).update(cx, |store, cx| {
                     store.install_latest_extension(extension_id.clone(), cx)
                 });
@@ -291,11 +287,11 @@ impl ExtensionCard {
                 Some(Self::install_button(&extension.id).disabled(Self::disables_actions(status))),
             ],
             ExtensionStatus::Upgrading | ExtensionStatus::Removing => {
-                let uninstall = Self::uninstall_button(&extension.id, false)
+                let uninstall = Self::uninstall_button(&extension.id)
                     .style(ButtonStyle::OutlinedGhost)
                     .disabled(Self::disables_actions(status));
                 let upgrade = matches!(status, ExtensionStatus::Upgrading).then(|| {
-                    Button::new(
+                    Button::localized(
                         Self::button_id(&extension.id, ExtensionOperation::Upgrade),
                         "Upgrade",
                     )
@@ -306,13 +302,13 @@ impl ExtensionCard {
             }
             ExtensionStatus::Installed(installed_version) => {
                 let uninstall =
-                    Self::uninstall_button(&extension.id, false).style(ButtonStyle::OutlinedGhost);
+                    Self::uninstall_button(&extension.id).style(ButtonStyle::OutlinedGhost);
                 let upgrade = (installed_version != &extension.manifest.version).then(|| {
                     let is_compatible = extension_host::is_version_compatible(
                         ReleaseChannel::global(cx),
                         extension,
                     );
-                    Button::new(
+                    Button::localized(
                         Self::button_id(&extension.id, ExtensionOperation::Upgrade),
                         "Upgrade",
                     )
@@ -322,9 +318,7 @@ impl ExtensionCard {
                             let version = extension.manifest.version.clone();
                             move |_, cx| {
                                 Tooltip::simple(
-                                    format!(
-                                        "v{version} is not compatible with this version of Zed."
-                                    ),
+                                            i18n::format("v{version} is not compatible with this version of QMR Zed.", &[("version", version.as_ref())], cx),
                                     cx,
                                 )
                             }
@@ -335,7 +329,6 @@ impl ExtensionCard {
                         let extension_id = extension.id.clone();
                         let version = extension.manifest.version.clone();
                         move |_, _, cx| {
-                            telemetry::event!("Extension Installed", extension_id, version);
                             ExtensionStore::global(cx).update(cx, |store, cx| {
                                 store
                                     .upgrade_extension(extension_id.clone(), version.clone(), cx)
@@ -370,32 +363,19 @@ fn provided_feature_labels(
 ) -> Vec<&'static str> {
     provides
         .into_iter()
-        .filter(|provides| {
-            !provides.is_deprecated()
-                && !matches!(
-                    provides,
-                    ExtensionProvides::AgentServers
-                        | ExtensionProvides::ContextServers
-                        | ExtensionProvides::DebugAdapters
-                )
-        })
-        .map(extension_provides_label)
+        .filter_map(extension_provides_label)
         .collect()
 }
 
-pub(crate) fn extension_provides_label(provides: ExtensionProvides) -> &'static str {
+pub(crate) fn extension_provides_label(provides: ExtensionProvides) -> Option<&'static str> {
     match provides {
-        ExtensionProvides::Themes => "Themes",
-        ExtensionProvides::IconThemes => "Icon Themes",
-        ExtensionProvides::Languages => "Languages",
-        ExtensionProvides::Grammars => "Grammars",
-        ExtensionProvides::LanguageServers => "Language Servers",
-        ExtensionProvides::ContextServers => "MCP Servers",
-        ExtensionProvides::AgentServers => "Agent Servers",
-        ExtensionProvides::SlashCommands => "Slash Commands",
-        ExtensionProvides::IndexedDocsProviders => "Indexed Docs Providers",
-        ExtensionProvides::Snippets => "Snippets",
-        ExtensionProvides::DebugAdapters => "Debug Adapters",
+        ExtensionProvides::Themes => Some("Themes"),
+        ExtensionProvides::IconThemes => Some("Icon Themes"),
+        ExtensionProvides::Languages => Some("Languages"),
+        ExtensionProvides::Grammars => Some("Grammars"),
+        ExtensionProvides::LanguageServers => Some("Language Servers"),
+        ExtensionProvides::Snippets => Some("Snippets"),
+        _ => None,
     }
 }
 
@@ -423,8 +403,8 @@ impl Component for ExtensionCard {
                     name: name.to_owned(),
                     version: version.into(),
                     description: Some(description.to_owned()),
-                    authors: vec!["Zed Industries".to_owned()],
-                    repository: "https://github.com/zed-industries/zed".to_owned(),
+                    authors: vec!["Extension Developer".to_owned()],
+                    repository: "https://github.com/example/extension".to_owned(),
                     schema_version: Some(1),
                     wasm_api_version: None,
                     provides: BTreeSet::from_iter(provides),
@@ -437,12 +417,12 @@ impl Component for ExtensionCard {
         fn dev_extension() -> Arc<ExtensionManifest> {
             Arc::new(ExtensionManifest {
                 // Fake ID which will never be accepted during publishing
-                id: "zed-demo-theme".into(),
+                id: "demo-theme".into(),
                 name: "Local Theme".to_owned(),
                 version: "0.1.0".into(),
                 schema_version: SchemaVersion::ZERO,
                 description: Some("A locally installed extension under development.".to_owned()),
-                repository: Some("https://github.com/zed-industries/zed".to_owned()),
+                repository: Some("https://github.com/example/extension".to_owned()),
                 authors: vec!["Extension Developer".to_owned()],
                 lib: Default::default(),
                 themes: Vec::new(),
@@ -615,9 +595,11 @@ impl RenderOnce for ExtensionCard {
                                 }))
                                 .when(!provided_features.is_empty(), |parent| {
                                     parent.child(
-                                        h_flex()
-                                            .gap_1()
-                                            .children(provided_features.into_iter().map(Chip::new)),
+                                        h_flex().gap_1().children(
+                                            provided_features.into_iter().map(|label| {
+                                                Chip::new(i18n::static_text(label, cx))
+                                            }),
+                                        ),
                                     )
                                 }),
                         )
@@ -685,7 +667,10 @@ impl RenderOnce for ExtensionCard {
                                             .icon_size(IconSize::Small)
                                             .tooltip(move |_, cx| {
                                                 Tooltip::with_meta(
-                                                    "Visit Extension Repository",
+                                                    i18n::static_text(
+                                                        "Visit Extension Repository",
+                                                        cx,
+                                                    ),
                                                     None,
                                                     repository_url_for_tooltip.clone(),
                                                     cx,

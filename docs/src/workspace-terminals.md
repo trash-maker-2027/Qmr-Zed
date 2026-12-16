@@ -1,3 +1,8 @@
+---
+title: Workspace Terminals
+description: Open, organize, and restore terminal sessions in the QMR Zed workspace sidebar.
+---
+
 # Workspace Terminals
 
 Use the workspace sidebar to keep projects and terminal sessions in one window.
@@ -21,14 +26,21 @@ that project.
 
 The workspace terminal panel fills the central area when no files or other
 content are open. Opening a file restores the terminal's saved dock width and
-the editor beside it. The hide button in the terminal header keeps its process
-running; selecting the terminal in the sidebar shows it again. The close button
-ends the session.
+the editor beside it.
+
+Click the visible terminal's row in the sidebar to hide the panel. Click it
+again to show the same session, or click another row to switch sessions in the
+same panel. Hiding or switching terminals keeps their processes running. The
+**×** on a row ends that session.
+
+Right-click a terminal row and choose **Rename**, or use
+{#action workspace_terminal::RenameTerminal} in the terminal. Edit the name in
+the sidebar. Clear it to restore the title set by the shell.
 
 The file tree, Git panel and **Workspace Terminals** buttons sit on the right
 side of the window title bar. Click a button to open its panel, then click it
 again to hide it. Open Outline, Project Search and Project Diagnostics from
-**More** in the same row. Click a terminal title to rename it. Use
+**More** in the same row. Use
 {#action workspace_terminal::ToggleSearch} to search its output.
 
 {#action workspace_sidebar::ToggleTerminalSwitcher} switches between terminal
@@ -69,7 +81,7 @@ Remote terminal sessions continue to use their project's remote connection.
 
 ## Upgrading from the Agent Panel
 
-qmr-zed migrates the former `agent.threads_sidebar` settings and terminal-related
+QMR Zed migrates the former `agent.threads_sidebar` settings and terminal-related
 panel settings to `workspace_sidebar` and `workspace_terminal`. Explicit new
 settings take precedence. Saved terminal identifiers, titles, paths and panel
 selection remain compatible with the previous version.
@@ -87,7 +99,7 @@ available in the editor settings menu. Existing `status_bar` settings for the
 position and language buttons still control those buttons; the old global
 status bar visibility setting no longer creates a bottom bar.
 
-qmr-zed does not include Agents, inline assistants, AI edit predictions, model
+QMR Zed does not include Agents, inline assistants, AI edit predictions, model
 providers or MCP servers. Old AI settings cannot enable them. Existing Agent
 conversation files are left on disk and are not loaded. Programs you choose to
 run in a terminal are unaffected.

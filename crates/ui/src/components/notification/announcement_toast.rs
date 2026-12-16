@@ -171,17 +171,12 @@ impl Component for AnnouncementToast {
                 .w_80()
                 .child(
                     AnnouncementToast::new()
-                        .heading("Introducing Parallel Agents")
-                        .description("Run multiple agent threads simultaneously across projects.")
+                        .heading("Workspace Terminals")
+                        .description("Open multiple terminals in one workspace.")
                         .bullet_item(ListBulletItem::new(
-                            "Mix and match Zed's agent with any ACP-compatible agent",
+                            "Switch between terminals in the sidebar",
                         ))
-                        .bullet_item(ListBulletItem::new(
-                            "Optional worktree isolation keeps agents from conflicting",
-                        ))
-                        .bullet_item(ListBulletItem::new(
-                            "Updated workspace layout designed for agentic workflows",
-                        ))
+                        .bullet_item(ListBulletItem::new("Rename a terminal with F2"))
                         .primary_action_label("Try Now")
                         .secondary_action_label("Learn More"),
                 )

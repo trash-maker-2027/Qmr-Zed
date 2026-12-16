@@ -1,121 +1,44 @@
 ---
-title: Uninstall
-description: "This guide covers how to uninstall Zed on different operating systems."
+title: Uninstall QMR Zed
+description: Remove the fork's application files without deleting projects or upstream Zed data.
 ---
 
-# Uninstall
+# Uninstall QMR Zed
 
-This guide covers how to uninstall Zed on different operating systems.
-
-## macOS
-
-### Standard Installation
-
-If you installed Zed by downloading it from the website:
-
-1. Quit Zed if it's running
-2. Open Finder and go to your Applications folder
-3. Drag Zed to the Trash (or right-click and select "Move to Trash")
-4. Empty the Trash
-
-### Homebrew Installation
-
-If you installed Zed using Homebrew, use the following command:
-
-```sh
-brew uninstall --cask zed
-```
-
-Or for the preview version:
-
-```sh
-brew uninstall --cask zed@preview
-```
-
-### Removing User Data (Optional)
-
-To completely remove all Zed configuration files and data:
-
-1. Open Finder
-2. Press `Cmd + Shift + G` to open "Go to Folder"
-3. Delete the following directories if they exist:
-   - `~/Library/Application Support/Zed`
-   - `~/Library/Saved Application State/dev.zed.Zed.savedState`
-   - `~/Library/Logs/Zed`
-   - `~/Library/Caches/dev.zed.Zed`
-   - `~/Library/Caches/Zed`
-   - `~/.config/zed`
-   - `~/.local/state/Zed`
-
-## Linux
-
-### Standard Uninstall
-
-If Zed was installed using the default installation script, run:
-
-```sh
-zed --uninstall
-```
-
-You'll be prompted whether to keep or delete your preferences. After making a choice, you should see a message that Zed was successfully uninstalled.
-
-If the `zed` command is not found in your PATH, try:
-
-```sh
-$HOME/.local/bin/zed --uninstall
-```
-
-or:
-
-```sh
-$HOME/.local/zed.app/bin/zed --uninstall
-```
-
-### Package Manager
-
-If you installed Zed using a package manager (such as Flatpak, Snap, or a distribution-specific package manager), consult that package manager's documentation for uninstallation instructions.
-
-### Manual Removal
-
-If the uninstall command fails or Zed was installed to a custom location, you can manually remove:
-
-- Installation directory: `~/.local/zed.app` (or your custom installation path)
-- Binary symlink: `~/.local/bin/zed`
-- Configuration and data: `~/.config/zed`
+Close QMR Zed before uninstalling it. Select the same channel that you
+installed. The fork does not use the upstream `zed` command to uninstall.
 
 ## Windows
 
-### Standard Installation
+Open **Settings → Apps → Installed apps**, select **QMR Zed** or
+**QMR Zed Preview**, and choose **Uninstall**.
 
-1. Quit Zed if it's running
-2. Open Settings (Windows key + I)
-3. Go to "Apps" > "Installed apps" (or "Apps & features" on Windows 10)
-4. Search for "Zed"
-5. Click the three dots menu next to Zed and select "Uninstall"
-6. Follow the prompts to complete the uninstallation
+## Linux
 
-Alternatively, you can:
+For an installation made with this fork's `script/install.sh`, run:
 
-1. Open the Start menu
-2. Right-click on Zed
-3. Select "Uninstall"
+```sh
+qmrzed --uninstall
+```
 
-### Removing User Data (Optional)
+Use `qmrzed-preview --uninstall` for preview. The script removes the matching
+application bundle, its CLI link, and the unmodified desktop entry. It leaves
+customized entries, settings, extensions, projects, and other channels alone.
+A portable CLI can't uninstall the default installation. If you extracted
+a portable archive, remove only the bundle you extracted. Use your package
+manager to remove a package-managed installation.
 
-To completely remove all Zed configuration files and data:
+## macOS
 
-1. Press `Windows key + R` to open Run
-2. Type `%APPDATA%` and press Enter
-3. Delete the `Zed` folder if it exists
-4. Press `Windows key + R` again, type `%LOCALAPPDATA%` and press Enter
-5. Delete the `Zed` folder if it exists
+Move the local **QMR Zed** app bundle to the Trash. If you installed a CLI
+symlink, verify its target with `readlink` before removing it.
 
-## Troubleshooting
+## User data
 
-If you encounter issues during uninstallation:
+The [data directories](./installation.md#data-directories) may contain unsaved
+buffers, settings, and extensions shared across channels. Back them up before
+removing anything. Check for a custom `--user-data-dir` and do not delete
+your project's `.zed` directory or files belonging to a separate Zed installation.
 
-- **macOS/Windows**: Ensure Zed is completely quit before attempting to uninstall. Check Activity Manager (macOS) or Task Manager (Windows) for any running Zed processes.
-- **Linux**: If the uninstall script fails, check the error message and consider manual removal of the directories listed above.
-- **All platforms**: If you want to start fresh while keeping Zed installed, you can delete the configuration directories instead of uninstalling the application entirely.
-
-For additional help, see our [Linux-specific documentation](./linux.md) or visit the [Zed community](https://zed.dev/community-links).
+The remote server under `~/.qmrzed_server` on a remote host is separate from
+the desktop app. Other QMR Zed connections may still be using it.

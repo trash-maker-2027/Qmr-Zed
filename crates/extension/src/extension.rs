@@ -3,6 +3,7 @@ pub mod extension_builder;
 mod extension_events;
 mod extension_host_proxy;
 mod extension_manifest;
+mod marketplace;
 mod types;
 
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ pub use crate::capabilities::*;
 pub use crate::extension_events::*;
 pub use crate::extension_host_proxy::*;
 pub use crate::extension_manifest::*;
+pub use crate::marketplace::*;
 pub use crate::types::*;
 
 /// Initializes the `extension` crate.
@@ -57,6 +59,12 @@ pub trait Extension: Send + Sync + 'static {
     fn path_from_extension(&self, path: &Path) -> PathBuf {
         path::normalize_path(&self.work_dir().join(path))
     }
+
+    async fn authorize_server_start(
+        &self,
+        binary: &::lsp::LanguageServerBinary,
+        source: EntityId,
+    ) -> Result<()>;
 
     async fn language_server_command(
         &self,

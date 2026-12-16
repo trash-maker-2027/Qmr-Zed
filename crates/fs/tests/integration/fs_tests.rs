@@ -481,6 +481,27 @@ async fn test_copy_recursive_with_ignoring(executor: BackgroundExecutor) {
 }
 
 #[gpui::test]
+async fn test_realfs_write_new_never_overwrites_existing_entries(executor: BackgroundExecutor) {
+    let fs = RealFs::new(None, executor);
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("receipt");
+    gpui::block_on(fs.write_new(&file, b"original")).unwrap();
+    assert!(gpui::block_on(fs.write_new(&file, b"replacement")).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"original");
+
+    #[cfg(unix)]
+    {
+        let link = temp_dir.path().join("symlink");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(gpui::block_on(fs.write_new(&link, b"replacement")).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"original");
+        std::fs::remove_file(&file).unwrap();
+        assert!(gpui::block_on(fs.write_new(&link, b"replacement")).is_err());
+        assert!(!file.exists());
+    }
+}
+
+#[gpui::test]
 async fn test_realfs_atomic_write(executor: BackgroundExecutor) {
     // With the file handle still open, the file should be replaced
     // https://github.com/zed-industries/zed/issues/30054

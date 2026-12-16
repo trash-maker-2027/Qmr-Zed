@@ -72,9 +72,7 @@ impl ReqwestClient {
     /// bytes received on a response body and resets on every chunk, so it
     /// aborts a silently stalled stream without disturbing a healthy one that
     /// merely goes quiet between chunks. Callers streaming long-lived responses
-    /// (e.g. LLM completions, which can pause for tens of seconds during
-    /// provider-side reasoning while keep-alive bytes still flow) should size
-    /// it comfortably above the provider's keep-alive interval.
+    /// should allow enough time between chunks or keep-alive messages.
     ///
     /// Note: on macOS the timeout is measured against a monotonic clock that
     /// pauses during system sleep, so it does not fire from a suspend alone;

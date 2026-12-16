@@ -3,7 +3,6 @@ Param(
     [Parameter()][Alias('i')][switch]$Install,
     [Parameter()][Alias('h')][switch]$Help,
     [Parameter()][Alias('a')][string]$Architecture,
-    [Parameter()][switch]$SkipSentry,
     [Parameter()][string]$Name
 )
 
@@ -52,12 +51,11 @@ Pop-Location
 $target = "$Architecture-pc-windows-msvc"
 
 if ($Help) {
-    Write-Output "Usage: bundle-windows.ps1 [-Architecture <arch>] [-Install] [-SkipSentry] [-Help]"
+    Write-Output "Usage: bundle-windows.ps1 [-Architecture <arch>] [-Install] [-Help]"
     Write-Output "Build the installer for Windows."
     Write-Output "Options:"
     Write-Output "  -Architecture, -a Which architecture to build (x86_64 or aarch64)"
     Write-Output "  -Install, -i      Run the installer after building."
-    Write-Output "  -SkipSentry       Skip uploading debug symbols in CI."
     Write-Output "  -Help, -h         Show this help message."
     exit 0
 }
@@ -73,10 +71,6 @@ if ($env:ZED_RELEASE_CHANNEL -match '^(stable|preview|nightly|dev)$') {
 }
 $env:RELEASE_CHANNEL = $channel
 Pop-Location
-if ([string]::IsNullOrWhiteSpace($env:ZED_UPDATE_EXPLANATION)) {
-    $env:ZED_UPDATE_EXPLANATION = "QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases."
-}
-
 function CheckEnvironmentVariables {
     if(-not $env:CI) {
         return
@@ -119,7 +113,6 @@ function PrepareForBundle {
     New-Item -Path "$innoDir\make_appx" -ItemType Directory -Force
     New-Item -Path "$innoDir\appx" -ItemType Directory -Force
     New-Item -Path "$innoDir\bin" -ItemType Directory -Force
-    New-Item -Path "$innoDir\tools" -ItemType Directory -Force
 
     rustup target add $target
 }
@@ -129,16 +122,11 @@ function GenerateLicenses {
 }
 
 function BuildZedAndItsFriends {
-    Write-Output "Building Zed and its friends, for channel: $channel"
-    # Build qmrzed.exe, cli.exe and auto_update_helper.exe
-    cargo --config .cargo/bundle-config.toml build --locked --release --package zed --package cli --package auto_update_helper --target $target
+    Write-Output "Building QMR Zed for channel: $channel"
+    cargo --config .cargo/bundle-config.toml build --locked --release --package zed --package cli --target $target
     $editorBinary = ".\$CargoOutDir\qmrzed.exe"
-    if (-not (Test-Path -LiteralPath $editorBinary)) {
-        $editorBinary = ".\$CargoOutDir\zed.exe"
-    }
     Copy-Item -LiteralPath $editorBinary -Destination "$innoDir\QMRZed.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
-    Copy-Item -Path ".\$CargoOutDir\auto_update_helper.exe" -Destination "$innoDir\auto_update_helper.exe" -Force
     # Build explorer_command_injector.dll
     switch ($channel) {
         "stable" {
@@ -178,13 +166,9 @@ function BuildRemoteServer {
 
 function ZipZedAndItsFriendsDebug {
     $editorSymbols = ".\$CargoOutDir\qmrzed.pdb"
-    if (-not (Test-Path -LiteralPath $editorSymbols)) {
-        $editorSymbols = ".\$CargoOutDir\zed.pdb"
-    }
     $items = @(
         $editorSymbols,
         ".\$CargoOutDir\cli.pdb",
-        ".\$CargoOutDir\auto_update_helper.pdb",
         ".\$CargoOutDir\explorer_command_injector.pdb",
         ".\$CargoOutDir\remote_server.pdb"
     ) | Where-Object { Test-Path -LiteralPath $_ }
@@ -194,34 +178,6 @@ function ZipZedAndItsFriendsDebug {
     }
 
     Compress-Archive -Path $items -DestinationPath ".\$CargoOutDir\QMRZed-$env:RELEASE_VERSION-$env:ZED_RELEASE_CHANNEL.dbg.zip" -Force
-}
-
-
-function UploadToSentry {
-    if (-not (Get-Command "sentry-cli" -ErrorAction SilentlyContinue)) {
-        Write-Output "sentry-cli not found. skipping sentry upload."
-        Write-Output "install with: 'winget install -e --id=Sentry.sentry-cli'"
-        return
-    }
-    if ([string]::IsNullOrWhiteSpace($env:SENTRY_AUTH_TOKEN)) {
-        Write-Output "missing SENTRY_AUTH_TOKEN. skipping sentry upload."
-        return
-    }
-    Write-Output "Uploading zed debug symbols to sentry..."
-    for ($i = 1; $i -le 3; $i++) {
-        try {
-            sentry-cli debug-files upload --include-sources --wait -p zed -o zed-dev $CargoOutDir
-            break
-        }
-        catch {
-            Write-Output "Sentry upload attempt $i failed: $_"
-            if ($i -eq 3) {
-                Write-Output "All sentry upload attempts failed"
-                throw
-            }
-            Start-Sleep -Seconds 2
-        }
-    }
 }
 
 function MakeAppx {
@@ -239,7 +195,16 @@ function MakeAppx {
             $manifestFile = "$env:ZED_WORKSPACE\crates\explorer_command_injector\AppxManifest-Nightly.xml"
         }
     }
-    Copy-Item -Path "$manifestFile" -Destination "$innoDir\make_appx\AppxManifest.xml"
+    $stagedManifest = Join-Path $innoDir 'make_appx\AppxManifest.xml'
+    [xml]$appx = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8
+    if (-not [string]::IsNullOrWhiteSpace($env:QMR_APPX_PUBLISHER)) {
+        $appx.Package.Identity.Publisher = $env:QMR_APPX_PUBLISHER
+    }
+    $appx.Save([IO.Path]::GetFullPath($stagedManifest))
+    $icon = if ($channel -eq 'stable') { 'app-icon.png' } else { "app-icon-$channel.png" }
+    $resources = Join-Path $innoDir 'make_appx\resources'
+    New-Item -Path $resources -ItemType Directory -Force | Out-Null
+    Copy-Item -LiteralPath "$env:ZED_WORKSPACE\crates\zed\resources\$icon" -Destination "$resources\app-icon.png"
     $makeAppx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter makeappx.exe |
         Where-Object { $_.FullName -match '\\x64\\makeappx\.exe$' } |
         Sort-Object FullName -Descending |
@@ -253,7 +218,7 @@ function SignZedAndItsFriends {
         return
     }
 
-    $files = "$innoDir\QMRZed.exe,$innoDir\cli.exe,$innoDir\auto_update_helper.exe,$innoDir\zed_explorer_command_injector.dll,$innoDir\zed_explorer_command_injector.appx"
+    $files = "$innoDir\QMRZed.exe,$innoDir\cli.exe,$innoDir\zed_explorer_command_injector.dll,$innoDir\zed_explorer_command_injector.appx"
     & "$innoDir\sign.ps1" $files
 }
 
@@ -269,7 +234,6 @@ function CollectFiles {
     Move-Item -Path "$innoDir\zed_explorer_command_injector.dll" -Destination "$innoDir\appx\zed_explorer_command_injector.dll" -Force
     Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\qmrzed.exe" -Force
     Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\qmrzed" -Force
-    Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
     if($Architecture -eq "aarch64") {
         New-Item -Type Directory -Path "$innoDir\arm64" -Force
         Move-Item -Path ".\conpty\build\native\runtimes\arm64\OpenConsole.exe" -Destination "$innoDir\arm64\OpenConsole.exe" -Force
@@ -286,6 +250,14 @@ function CollectFiles {
 
 function BuildInstaller {
     $issFilePath = "$innoDir\zed.iss"
+    # Cleanup must use exactly the same file types and localized names as
+    # registration. Do not enumerate or wildcard-delete user file classes.
+    $fileTypes = [regex]::Matches((Get-Content -LiteralPath $issFilePath -Raw),
+        'Subkey: "Software\\Classes\\\{#RegValueName\}(\.[A-Za-z0-9_+-]+)"; ValueType: string; ValueName: ""; ValueData: "(\{cm:SourceFile,[A-Za-z0-9 .+#_()-]+\})"; Flags: uninsdeletekey; Tasks: associatewithfiles')
+    $fileTypes | ForEach-Object {
+        "    RemoveOwnedAssociation('$($_.Groups[1].Value)', ExpandConstant('$($_.Groups[2].Value)'));"
+    } | Set-Content -LiteralPath "$innoDir\remove-associations.iss" -Encoding utf8
+
     switch ($channel) {
         "stable" {
             $appId = "{{C4A8E2F1-6B37-4D90-9A12-7E5F0C8B3D61}"
@@ -365,6 +337,7 @@ function BuildInstaller {
         "NumericVersion" = $env:RELEASE_VERSION.Replace('-pre.', '.')
         "SourceDir"      = "$env:ZED_WORKSPACE"
         "AppxName"       = $appAppxName
+        "UrlScheme"      = if ($channel -eq 'stable') { 'qmrzed' } else { "qmrzed-$channel" }
     }
 
     $defs = @()
@@ -400,9 +373,6 @@ function BuildInstaller {
 
 ParseZedWorkspace
 $innoDir = "$env:ZED_WORKSPACE\inno\$Architecture"
-$debugArchive = "$CargoOutDir\QMRZed-$env:RELEASE_VERSION-$env:ZED_RELEASE_CHANNEL.dbg.zip"
-$debugStoreKey = "$env:ZED_RELEASE_CHANNEL/QMRZed-$env:RELEASE_VERSION-$env:ZED_RELEASE_CHANNEL.dbg.zip"
-
 CheckEnvironmentVariables
 PrepareForBundle
 GenerateLicenses
@@ -414,10 +384,6 @@ ZipZedAndItsFriendsDebug
 DownloadConpty
 CollectFiles
 BuildInstaller
-
-if ($env:CI -and -not $SkipSentry) {
-    UploadToSentry
-}
 
 if ($buildSuccess) {
     Write-Output "Build successful"

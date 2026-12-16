@@ -1,13 +1,13 @@
 pub mod wit;
 
-use crate::capability_granter::CapabilityGranter;
+use crate::capability_granter::{CapabilityGranter, GrantedCapabilities};
 use crate::{ExtensionManifest, ExtensionSettings};
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use extension::{
-    CodeLabel, Command, Completion, ContextServerConfiguration, ExtensionCapability,
-    ExtensionHostProxy, KeyValueStoreDelegate, ProjectDelegate, SlashCommand,
-    SlashCommandArgumentCompletion, SlashCommandOutput, Symbol, WorktreeDelegate,
+    CodeLabel, Command, Completion, ContextServerConfiguration, ExtensionHostProxy,
+    KeyValueStoreDelegate, ProjectDelegate, SlashCommand, SlashCommandArgumentCompletion,
+    SlashCommandOutput, Symbol, WorktreeDelegate,
 };
 use fs::Fs;
 use futures::future::LocalBoxFuture;
@@ -23,11 +23,11 @@ use gpui::{App, AsyncApp, BackgroundExecutor, Entity, EntityId, Task};
 use http_client::HttpClient;
 use language::LanguageName;
 use lsp::LanguageServerName;
-use managed_resources::ManagedResourceStore;
+use managed_resources::{ExtensionOperation, ManagedResourceStore, ResourcePermission};
 use moka::sync::Cache;
 use release_channel::ReleaseChannel;
 use semver::Version;
-use settings::Settings;
+use settings::{Settings, SettingsStore};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -51,7 +51,7 @@ pub struct WasmHost {
     fs: Arc<dyn Fs>,
     pub work_dir: PathBuf,
     /// The capabilities granted to extensions running on the host.
-    pub(crate) granted_capabilities: Vec<ExtensionCapability>,
+    pub(crate) granted_capabilities: GrantedCapabilities,
     _main_thread_message_task: Task<()>,
     main_thread_message_tx: mpsc::UnboundedSender<MainThreadCall>,
 }
@@ -82,6 +82,23 @@ impl extension::Extension for WasmExtension {
         self.work_dir.clone()
     }
 
+    async fn authorize_server_start(
+        &self,
+        binary: &lsp::LanguageServerBinary,
+        source: EntityId,
+    ) -> Result<()> {
+        let program = binary.path.to_string_lossy().into_owned();
+        let args: Vec<_> = binary
+            .arguments
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        self.call_with_language_server_status_source(source, move |_, store| {
+            async move { store.data_mut().authorize_program(&program, &args).await }.boxed()
+        })
+        .await?
+    }
+
     async fn language_server_command(
         &self,
         language_server_id: LanguageServerName,
@@ -101,7 +118,6 @@ impl extension::Extension for WasmExtension {
                     )
                     .await?
                     .map_err(|err| store.data().extension_error(err))?;
-
                 Ok(command.into())
             }
             .boxed()
@@ -520,14 +536,24 @@ impl WasmHost {
         work_dir: PathBuf,
         cx: &mut App,
     ) -> Arc<Self> {
+        // The first desktop settings snapshot can arrive after remote startup.
+        // Running WASM instances must also see subsequent revocations.
+        let granted_capabilities = GrantedCapabilities::from(
+            ExtensionSettings::get_global(cx)
+                .granted_capabilities
+                .clone(),
+        );
+        let settings_subscription = cx.observe_global::<SettingsStore>({
+            let grants = granted_capabilities.clone();
+            move |cx| grants.update(&ExtensionSettings::get_global(cx).granted_capabilities)
+        });
         let (tx, mut rx) = mpsc::unbounded::<MainThreadCall>();
         let task = cx.spawn(async move |cx| {
+            let _settings_subscription = settings_subscription;
             while let Some(message) = rx.next().await {
                 message(cx).await;
             }
         });
-
-        let extension_settings = ExtensionSettings::get_global(cx);
 
         Arc::new(Self {
             engine: wasm_engine(cx.background_executor()),
@@ -537,7 +563,7 @@ impl WasmHost {
             managed_resources,
             proxy,
             release_channel: ReleaseChannel::global(cx),
-            granted_capabilities: extension_settings.granted_capabilities.clone(),
+            granted_capabilities,
             _main_thread_message_task: task,
             main_thread_message_tx: tx,
         })
@@ -654,8 +680,12 @@ impl WasmHost {
         #[cfg(target_os = "windows")]
         let path = path.replace('\\', "/");
 
+        // Direct WASI sockets would bypass the approval prompts in the extension host APIs.
         let mut ctx = WasiCtxBuilder::new();
-        ctx.inherit_stdio()
+        ctx.allow_ip_name_lookup(false)
+            .allow_tcp(false)
+            .allow_udp(false)
+            .inherit_stdio()
             .env("PWD", &path)
             .env("RUST_BACKTRACE", "full");
 
@@ -845,6 +875,47 @@ impl WasmExtension {
 }
 
 impl WasmState {
+    async fn authorize(&mut self, operation: ExtensionOperation) -> Result<()> {
+        let store = self.host.managed_resources.clone();
+        let id = self.manifest.id.clone().into();
+        let source = self.language_server_status_source;
+        // Don't hold the main-thread message queue while waiting for a user decision.
+        let approval = self
+            .on_main_thread(move |cx| {
+                futures::future::ready(ManagedResourceStore::request_extension_operation(
+                    &store, id, source, operation, cx,
+                ))
+                .boxed_local()
+            })
+            .await;
+        if approval.await != ResourcePermission::Allowed {
+            bail!("extension operation was not approved");
+        }
+        Ok(())
+    }
+
+    async fn authorized_http_client(&mut self, url: &str) -> Result<Arc<dyn HttpClient>> {
+        let url = url::Url::parse(url)?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "expected an HTTP(S) URL"
+        );
+        // The approval UI must never display query parameters or embedded credentials.
+        self.authorize(ExtensionOperation::Network {
+            origin: url.origin().ascii_serialization(),
+        })
+        .await?;
+        Ok(self.host.http_client.clone())
+    }
+
+    async fn authorize_program(&mut self, program: &str, args: &[String]) -> Result<()> {
+        self.authorize(ExtensionOperation::RunCommand {
+            program: program.to_owned(),
+            args: args.to_vec(),
+        })
+        .await
+    }
+
     fn on_main_thread<T, Fn>(&self, f: Fn) -> impl 'static + Future<Output = T>
     where
         T: 'static + Send,

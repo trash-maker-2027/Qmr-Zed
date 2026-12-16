@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scripts=$(cd "$(dirname "$0")" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export HOME="$scratch/Test Home"
+export QMR_ZED_BUNDLE_PATH="$scratch/bundle.tar.gz"
+mkdir -p "$scratch/bin" "$HOME/.local/share/applications"
+printf '#!/bin/sh\necho Linux\n' > "$scratch/bin/uname"
+chmod +x "$scratch/bin/uname"
+export PATH="$scratch/bin:$PATH"
+
+expect_conflict() {
+    if sh "$scripts/install.sh"; then
+        echo "Replaced a launcher not owned by this installation: $launcher" >&2
+        exit 1
+    fi
+}
+
+for channel in stable preview nightly dev; do
+    export QMR_ZED_CHANNEL="$channel"
+    suffix="-$channel"
+    label="-${channel^}"
+    if [[ $channel == stable ]]; then suffix=; label=; fi
+    name="qmrzed$suffix"
+    desktop="share/applications/io.github.Sanstoolow0513.QMRZed$label.desktop"
+    app="$HOME/.local/$name.app"
+    launcher="$HOME/.local/$desktop"
+    bundle="$scratch/$name.app"
+    mkdir -p "$bundle/bin" "$bundle/libexec" "$bundle/share/applications"
+    printf '#!/bin/sh\nexit 0\n' > "$bundle/bin/qmrzed"
+    cp "$bundle/bin/qmrzed" "$bundle/libexec/qmrzed-editor"
+    chmod +x "$bundle/bin/qmrzed" "$bundle/libexec/qmrzed-editor"
+    printf '[Desktop Entry]\nTryExec=qmrzed\nExec=qmrzed %%U\nIcon=qmrzed\n' > "$bundle/$desktop"
+    tar -czf "$QMR_ZED_BUNDLE_PATH" -C "$scratch" "$name.app"
+
+    printf 'TryExec=/opt/custom/qmrzed\n' > "$launcher"
+    expect_conflict
+    [[ $(<"$launcher") == 'TryExec=/opt/custom/qmrzed' && ! -e $app ]]
+    rm "$launcher"
+    ln -s "$scratch/other.desktop" "$launcher"
+    expect_conflict
+    [[ -L $launcher && ! -e $app ]]
+    rm "$launcher"
+
+    sh "$scripts/install.sh"
+    grep -Fxq "TryExec=$app/bin/qmrzed" "$launcher"
+    if sh "$scripts/uninstall.sh" "$bundle/bin/qmrzed"; then
+        echo "A portable CLI removed another installation" >&2
+        exit 1
+    fi
+    [[ -f $app/bin/qmrzed && -f $launcher ]]
+    sh "$scripts/install.sh"
+    printf 'X-Custom=true\n' >> "$launcher"
+    printf 'original' > "$app/keep"
+    expect_conflict
+    [[ -f $app/keep ]]
+    sh "$scripts/uninstall.sh"
+    grep -Fxq 'X-Custom=true' "$launcher"
+    rm "$launcher"
+    sh "$scripts/install.sh"
+    sh "$scripts/uninstall.sh" "$(cd -P "$app" && pwd -P)/bin/qmrzed"
+    [[ ! -e $app && ! -e $launcher && ! -L $HOME/.local/bin/$name ]]
+    echo "PASS: $channel launchers survive conflicts and support upgrades and removal"
+done

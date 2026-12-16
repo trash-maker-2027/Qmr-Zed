@@ -4,7 +4,7 @@ AppName={#AppName}
 AppVerName={#AppDisplayName}
 AppPublisher=QMR Zed
 AppPublisherURL=https://github.com/trash-maker-2027/Qmr-Zed
-AppSupportURL=https://github.com/trash-maker-2027/Qmr-Zed/releases
+AppSupportURL=https://github.com/trash-maker-2027/Qmr-Zed/issues
 AppUpdatesURL=https://github.com/trash-maker-2027/Qmr-Zed/releases
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -14,12 +14,14 @@ OutputDir={#OutputDir}
 OutputBaseFilename={#AppSetupName}
 Compression=lzma
 SolidCompression=yes
-AppMutex={code:GetAppMutex}
+AppMutex={#AppMutex}
 SetupMutex={#AppMutex}Setup
-; WizardImageFile="{#ResourcesDir}\inno-100.bmp,{#ResourcesDir}\inno-125.bmp,{#ResourcesDir}\inno-150.bmp,{#ResourcesDir}\inno-175.bmp,{#ResourcesDir}\inno-200.bmp,{#ResourcesDir}\inno-225.bmp,{#ResourcesDir}\inno-250.bmp"
-; WizardSmallImageFile="{#ResourcesDir}\inno-small-100.bmp,{#ResourcesDir}\inno-small-125.bmp,{#ResourcesDir}\inno-small-150.bmp,{#ResourcesDir}\inno-small-175.bmp,{#ResourcesDir}\inno-small-200.bmp,{#ResourcesDir}\inno-small-225.bmp,{#ResourcesDir}\inno-small-250.bmp"
 SetupIconFile={#ResourcesDir}\{#AppIconName}.ico
 UninstallDisplayIcon={app}\{#AppExeName}.exe
+; Older QMR logs contain an unconditional delete of the shared zed:// key.
+; Keep previous task selections, but never replay obsolete uninstall actions.
+UninstallLogMode=overwrite
+UsePreviousTasks=yes
 ChangesEnvironment=true
 ChangesAssociations=true
 MinVersion=10.0.16299
@@ -43,23 +45,13 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en.isl"; LicenseFile: "script\terms\terms.rtf"
-Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"; LicenseFile: "script\terms\terms.rtf"
+Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en.isl"
+Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"
 
 [UninstallDelete]
-; Delete logs
-Type: filesandordirs; Name: "{app}\tools"
-Type: filesandordirs; Name: "{app}\updates"
 ; Delete newer files which may not have been added by the initial installation
 Type: filesandordirs; Name: "{app}\x64"
 Type: filesandordirs; Name: "{app}\arm64"
-
-[InstallDelete]
-; Earlier fork installers used upstream executable names in this install directory.
-Type: files; Name: "{app}\Zed.exe"
-Type: files; Name: "{app}\bin\zed.exe"
-Type: files; Name: "{app}\bin\zed"
-
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -72,17 +64,18 @@ Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "{cm:Other}"
 Name: "{app}"; AfterInstall: DisableAppDirInheritance
 
 [Files]
-Source: "{#ResourcesDir}\{#AppExeName}.exe"; DestDir: "{code:GetInstallDir}"; Flags: ignoreversion
-Source: "{#ResourcesDir}\bin\*"; DestDir: "{code:GetInstallDir}\bin"; Flags: ignoreversion
-Source: "{#ResourcesDir}\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "LICENSE-GPL"; DestDir: "{app}"; Flags: ignoreversion
+Source: "LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ResourcesDir}\{#AppExeName}.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ResourcesDir}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#ResourcesDir}\appx\*"; DestDir: "{app}\appx"; Flags: ignoreversion; Check: IsWindows11OrLater
 #ifexist ResourcesDir + "\x64\OpenConsole.exe"
-Source: "{#ResourcesDir}\x64\OpenConsole.exe"; DestDir: "{code:GetInstallDir}\x64"; Flags: ignoreversion
+Source: "{#ResourcesDir}\x64\OpenConsole.exe"; DestDir: "{app}\x64"; Flags: ignoreversion
 #endif
 #ifexist ResourcesDir + "\arm64\OpenConsole.exe"
-Source: "{#ResourcesDir}\arm64\OpenConsole.exe"; DestDir: "{code:GetInstallDir}\arm64"; Flags: ignoreversion
+Source: "{#ResourcesDir}\arm64\OpenConsole.exe"; DestDir: "{app}\arm64"; Flags: ignoreversion
 #endif
-Source: "{#ResourcesDir}\conpty.dll"; DestDir: "{code:GetInstallDir}"; Flags: ignoreversion
+Source: "{#ResourcesDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; AppUserModelID: "{#AppUserId}"
@@ -1262,12 +1255,15 @@ Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#RegValueName}\command"; Valu
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AddToPath|{app}\bin}"; Tasks: addtopath; Check: NeedsAddToPath(ExpandConstant('{app}\bin'))
 
 ; URI Scheme
-Root: HKCU; Subkey: "Software\Classes\zed"; ValueType: "string"; ValueData: "URL:zed Protocol"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\zed"; ValueType: "string"; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\zed\DefaultIcon"; ValueType: "string"; ValueData: "{app}\{#AppExeName}.exe,1"
-Root: HKCU; Subkey: "Software\Classes\zed\shell\open\command"; ValueType: "string"; ValueData: """{app}\{#AppExeName}.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}"; ValueType: "string"; ValueData: "URL:{#UrlScheme} Protocol"
+Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}"; ValueType: "string"; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}\DefaultIcon"; ValueType: "string"; ValueData: "{app}\{#AppExeName}.exe,1"
+Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}\shell\open\command"; ValueType: "string"; ValueData: """{app}\{#AppExeName}.exe"" ""%1"""
 
 [Code]
+var
+  PreviousTasks: String;
+
 function WizardNotSilent(): Boolean;
 begin
   Result := not WizardSilent();
@@ -1314,12 +1310,45 @@ function AddToPath(path: string): string;
 var
   OrigPath: string;
 begin
-  RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath)
+  RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath);
 
   if (Length(OrigPath) > 0) and (OrigPath[Length(OrigPath)] = ';') then
     Result := OrigPath + path
   else
     Result := OrigPath + ';' + path
+end;
+
+function DeleteMatchingValue(Key, ValueName, Expected: String): Boolean;
+var
+  Actual: String;
+begin
+  Result := RegQueryStringValue(HKCU, Key, ValueName, Actual) and
+            (CompareText(Actual, Expected) = 0);
+  if Result then begin
+    Result := RegDeleteValue(HKCU, Key, ValueName);
+    if not Result then
+      Log('Could not remove registry value: ' + Key + '\' + ValueName);
+  end;
+end;
+
+procedure RemoveOwnedProtocol(Scheme: String);
+var
+  Key: String;
+begin
+  // Older QMR installers claimed zed://. Only retire our exact command,
+  // never another installation, another channel, or a customized handler.
+  Key := 'Software\Classes\' + Scheme;
+  if not DeleteMatchingValue(Key + '\shell\open\command', '', ExpandConstant('"{app}\{#AppExeName}.exe" "%1"')) then
+    Exit;
+
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open\command');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell');
+  DeleteMatchingValue(Key + '\DefaultIcon', '', ExpandConstant('{app}\{#AppExeName}.exe,1'));
+  RegDeleteKeyIfEmpty(HKCU, Key + '\DefaultIcon');
+  DeleteMatchingValue(Key, '', 'URL:' + Scheme + ' Protocol');
+  DeleteMatchingValue(Key, 'URL Protocol', '');
+  RegDeleteKeyIfEmpty(HKCU, Key);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -1330,15 +1359,16 @@ var
   NewPath: string;
   i: Integer;
 begin
-  if not CurUninstallStep = usUninstall then begin
+  if CurUninstallStep <> usUninstall then begin
     exit;
   end;
+  RemoveOwnedProtocol('{#UrlScheme}');
   if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path)
   then begin
     exit;
   end;
   NewPath := '';
-  InstalledPath := ExpandConstant('{app}\bin')
+  InstalledPath := ExpandConstant('{app}\bin');
   Explode(Parts, Path, ';');
   for i:=0 to GetArrayLength(Parts)-1 do begin
     if CompareText(Parts[i], InstalledPath) <> 0 then begin
@@ -1411,44 +1441,101 @@ begin
   end;
 end;
 
-function SwitchHasValue(Name: string; Value: string): Boolean;
+procedure RemoveOwnedAssociation(Extension, Caption: String);
+var
+  ProgId, Key, AppId, OpenWith: String;
 begin
-  Result := CompareText(ExpandConstant('{param:' + Name + '}'), Value) = 0;
+  ProgId := '{#RegValueName}' + Extension;
+  Key := 'Software\Classes\' + ProgId;
+  if not RegQueryStringValue(HKCU, Key, 'AppUserModelID', AppId) or
+     (CompareText(AppId, '{#AppUserId}') <> 0) then
+    Exit;
+  if not DeleteMatchingValue(Key + '\shell\open\command', '', ExpandConstant('"{app}\{#AppExeName}.exe" "%1"')) then
+    Exit;
+
+  OpenWith := 'Software\Classes\' + Extension + '\OpenWithProgids';
+  DeleteMatchingValue(OpenWith, ProgId, '');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open\command');
+  DeleteMatchingValue(Key + '\shell\open', 'Icon', ExpandConstant('"{app}\{#AppExeName}.exe"'));
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell');
+  DeleteMatchingValue(Key, 'AppUserModelID', '{#AppUserId}');
+  DeleteMatchingValue(Key, '', Caption);
+  RegDeleteKeyIfEmpty(HKCU, Key);
 end;
 
-function IsUpdating(): Boolean;
+procedure RemoveOwnedDesktopIcon();
+var
+  Path, Target, Arguments, Description, WorkingDir, Hotkey, Icon: String;
+  Shell, Shortcut: Variant;
 begin
-  Result := SwitchHasValue('update', 'true') and WizardSilent();
+  Path := ExpandConstant('{autodesktop}\{#AppName}.lnk');
+  if not FileExists(Path) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(Path);
+    Target := Shortcut.TargetPath;
+    Arguments := Shortcut.Arguments;
+    Description := Shortcut.Description;
+    WorkingDir := Shortcut.WorkingDirectory;
+    Hotkey := Shortcut.Hotkey;
+    Icon := Shortcut.IconLocation;
+    if (CompareText(Target, ExpandConstant('{app}\{#AppExeName}.exe')) = 0) and
+       (CompareText(WorkingDir, ExpandConstant('{app}')) = 0) and
+       ((Icon = '') or (Icon = ',0') or
+        (CompareText(Icon, ExpandConstant('{app}\{#AppExeName}.exe,0')) = 0)) and
+       (Hotkey = '') and (Shortcut.WindowStyle = 1) and
+       (Arguments = '') and (Description = '') then
+      if not DeleteFile(Path) then
+        Log('Could not remove the old QMR Zed desktop shortcut.');
+  except
+    Log('Could not verify the old desktop shortcut. Leaving it in place.');
+  end;
+end;
+
+procedure ReadPreviousTasks();
+var
+  Key, InstalledPath, Tasks: String;
+begin
+  // The same shortcut name and target can also belong to a user-created link.
+  // Read the previous selection before Setup replaces the uninstall record.
+  PreviousTasks := '';
+  Key := ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppId}_is1');
+  if RegQueryStringValue(HKCU, Key, 'Inno Setup: App Path', InstalledPath) and
+     (CompareText(InstalledPath, ExpandConstant('{app}')) = 0) and
+     RegQueryStringValue(HKCU, Key, 'Inno Setup: Selected Tasks', Tasks) then
+    PreviousTasks := ',' + Lowercase(Tasks) + ',';
+end;
+
+function TaskWasRemoved(TaskName: String): Boolean;
+begin
+  Result := (Pos(',' + TaskName + ',', PreviousTasks) > 0) and not WizardIsTaskSelected(TaskName);
+end;
+
+procedure RemoveDeselectedTasks();
+begin
+  // The new uninstall log cannot remove components skipped by this upgrade.
+  if TaskWasRemoved('desktopicon') then
+    RemoveOwnedDesktopIcon();
+  if TaskWasRemoved('associatewithfiles') then begin
+#include "remove-associations.iss"
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssInstall) and IsWindows11OrLater() then
-    RemoveAppxPackage();
+  if CurStep = ssInstall then begin
+    ReadPreviousTasks();
+    if IsWindows11OrLater() then
+      RemoveAppxPackage();
+  end;
   if CurStep = ssPostInstall then
   begin
+    RemoveOwnedProtocol('zed');
+    RemoveDeselectedTasks();
     RemoveDeselectedContextMenus();
     if IsWindows11OrLater() then
       AddAppxPackage();
-    if IsUpdating() then
-    begin
-      SaveStringToFile(ExpandConstant('{app}\updates\versions.txt'), '{#Version}' + #13#10, True);
-    end
   end;
-end;
-
-function GetAppMutex(Param: string): string;
-begin
-  if IsUpdating() then
-    Result := ''
-  else
-    Result := '{#AppMutex}';
-end;
-
-function GetInstallDir(Param: string): string;
-begin
-  if IsUpdating() then
-    Result := ExpandConstant('{app}\install')
-  else
-    Result := ExpandConstant('{app}');
 end;

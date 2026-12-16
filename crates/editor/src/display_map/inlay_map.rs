@@ -336,15 +336,7 @@ impl<'a> Iterator for InlayChunks<'a> {
 
                 let mut renderer = None;
                 let mut highlight_style = match inlay.id {
-                    InlayId::EditPrediction(_) => self.highlight_styles.edit_prediction.map(|s| {
-                        if inlay.text().chars().all(|c| c.is_whitespace()) {
-                            s.whitespace
-                        } else {
-                            s.insertion
-                        }
-                    }),
                     InlayId::Hint(_) => self.highlight_styles.inlay_hint,
-                    InlayId::DebuggerValue(_) => self.highlight_styles.inlay_hint,
                     InlayId::ReplResult(_) => {
                         let text = inlay.text().to_string();
                         renderer = Some(ChunkRenderer {
@@ -817,14 +809,15 @@ impl InlayMap {
                     .take(len)
                     .collect::<String>();
 
-                let next_inlay = if i % 2 == 0 {
+                // REPL results use a single-line renderer; use plain text hints for newlines.
+                let next_inlay = if i % 2 == 0 || text.contains('\n') {
                     Inlay::mock_hint(
                         post_inc(next_inlay_id),
                         snapshot.buffer.anchor_at(position, bias),
                         &text,
                     )
                 } else {
-                    Inlay::edit_prediction(
+                    Inlay::repl_result(
                         post_inc(next_inlay_id),
                         snapshot.buffer.anchor_at(position, bias),
                         &text,
@@ -1731,7 +1724,7 @@ mod tests {
                         .anchor_before(MultiBufferOffset(3)),
                     "|123|",
                 ),
-                Inlay::edit_prediction(
+                Inlay::repl_result(
                     post_inc(&mut next_inlay_id),
                     buffer
                         .read(cx)
@@ -1966,7 +1959,7 @@ mod tests {
                         .anchor_before(MultiBufferOffset(4)),
                     "|456|",
                 ),
-                Inlay::edit_prediction(
+                Inlay::mock_hint(
                     post_inc(&mut next_inlay_id),
                     buffer
                         .read(cx)

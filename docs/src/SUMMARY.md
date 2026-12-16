@@ -28,39 +28,16 @@
 - [Git](./git.md)
 - [Modelines](./modelines.md)
 
-# Collaboration
-
-- [Overview](./collaboration/overview.md)
-  - [Channels](./collaboration/channels.md)
-  - [Contacts and Private Calls](./collaboration/contacts-and-private-calls.md)
-
 # Remote Development
 
 - [Overview](./remote-development.md)
 - [Environment Variables](./environment.md)
 - [Dev Containers](./dev-containers.md)
 
-# Account & Billing
-
-- [Authenticate](./authentication.md)
-- [Plans & Pricing](./account/plans-and-pricing.md)
-- [Zed-Hosted Models](./account/zed-hosted-models.md)
-- [Billing](./account/billing.md)
-
-# Zed Business
-
-- [Overview](./business/overview.md)
-- [Organizations](./business/organizations.md)
-- [Roles & Permissions](./roles.md)
-- [Admin Controls](./business/admin-controls.md)
-- [Business Support](./business/business-support.md)
-
 # Privacy & Security
 
 - [Worktree Trust](./worktree-trust.md)
-- [Privacy for Business](./business/privacy.md)
-- [Telemetry](./telemetry.md)
-- [SOC2](./soc2.md)
+- [Privacy and Network Access](./privacy.md)
 
 # Platform Support
 
@@ -70,6 +47,8 @@
 
 # Customization
 
+- [Settings](./configuring-zed.md)
+  - [Glob Patterns](./globs.md)
 - [Appearance](./appearance.md)
   - [Themes](./themes.md)
   - [Icon Themes](./icon-themes.md)
@@ -162,19 +141,11 @@
 - [Overview](./extensions.md)
 - [Installing Extensions](./extensions/installing-extensions.md)
 - [Developing Extensions](./extensions/developing-extensions.md)
-- [Publishing Your Extension](./extensions/publishing/overview.md)
-  - [License Requirements](./extensions/publishing/license-requirements.md)
-  - [Publishing Prerequisites](./extensions/publishing/prerequisites.md)
-  - [Publishing Guide](./extensions/publishing/publishing-guide.md)
-  - [Updating an Extension](./extensions/publishing/updating-and-maintenance.md)
-  - [Frequently Asked Questions](./extensions/publishing/faq.md)
 - [Extension Capabilities](./extensions/capabilities.md)
 - [Language Extensions](./extensions/languages.md)
 - [Theme Extensions](./extensions/themes.md)
 - [Icon Theme Extensions](./extensions/icon-themes.md)
 - [Snippets Extensions](./extensions/snippets.md)
-- [MCP Server Extensions](./extensions/mcp-extensions.md)
-- [Agent Server Extensions](./extensions/agent-servers.md)
 
 # Coming From…
 
@@ -190,9 +161,9 @@
 - [All Actions](./all-actions.md)
 - [CLI Reference](./reference/cli.md)
 
-# Developing Zed
+# Developing QMR Zed
 
-- [Developing Zed](./development.md)
+- [Developing QMR Zed](./development.md)
   - [macOS](./development/macos.md)
   - [Linux](./development/linux.md)
   - [Windows](./development/windows.md)

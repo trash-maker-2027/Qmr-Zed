@@ -1185,21 +1185,21 @@ fn test_remote_selections_in_range(cx: &mut App) {
             })
             .collect()
     };
-    let set_agent_cursors = |buffer: &Entity<Buffer>, rows: &[u32], cx: &mut App| {
+    let set_remote_cursors = |buffer: &Entity<Buffer>, rows: &[u32], cx: &mut App| {
         buffer.update(cx, |buffer, cx| {
             let cursors = cursors(buffer, rows);
-            buffer.set_agent_selections(cursors, false, CursorShape::Hollow, cx);
+            buffer.set_test_remote_selections(cursors, false, CursorShape::Hollow, cx);
         });
     };
-    // Local cursors in buffers 0 and 1, agent cursors in buffers 1 and 3. Buffer 2 has none.
+    // Local cursors in buffers 0 and 1, remote cursors in buffers 1 and 3. Buffer 2 has none.
     for buffer in &buffers[..2] {
         buffer.update(cx, |buffer, cx| {
             let cursors = cursors(buffer, &[1, 4]);
             buffer.set_active_selections(cursors, false, CursorShape::Bar, cx);
         });
     }
-    set_agent_cursors(&buffers[1], &[0, 5], cx);
-    set_agent_cursors(&buffers[3], &[4], cx);
+    set_remote_cursors(&buffers[1], &[0, 5], cx);
+    set_remote_cursors(&buffers[3], &[4], cx);
 
     // Skipping excerpts must not change the result, for any range.
     let snapshot = multibuffer.read(cx).snapshot(cx);
@@ -1242,12 +1242,12 @@ fn test_remote_selections_in_range(cx: &mut App) {
             })
             .collect::<Vec<_>>()
     };
-    let agent_cursors = |cx: &mut App| cursors_of(ReplicaId::AGENT, false, cx);
+    let remote_cursors = |cx: &mut App| cursors_of(ReplicaId::REMOTE_SERVER, false, cx);
 
-    assert_eq!(agent_cursors(cx), [(1, 0), (1, 5), (3, 4)]);
+    assert_eq!(remote_cursors(cx), [(1, 0), (1, 5), (3, 4)]);
     assert_eq!(cursors_of(ReplicaId::LOCAL, false, cx), []);
     assert_eq!(
-        cursors_of(ReplicaId::AGENT, true, cx),
+        cursors_of(ReplicaId::REMOTE_SERVER, true, cx),
         [(1, 0), (1, 5), (3, 4)]
     );
     assert_eq!(
@@ -1255,16 +1255,16 @@ fn test_remote_selections_in_range(cx: &mut App) {
         [(0, 1), (0, 4), (1, 1), (1, 4)]
     );
 
-    // The agent moves its cursors, then removes them.
-    set_agent_cursors(&buffers[1], &[1], cx);
-    assert_eq!(agent_cursors(cx), [(1, 1), (3, 4)]);
-    set_agent_cursors(&buffers[3], &[5], cx);
-    assert_eq!(agent_cursors(cx), [(1, 1), (3, 5)]);
-    set_agent_cursors(&buffers[1], &[], cx);
-    set_agent_cursors(&buffers[3], &[], cx);
-    assert_eq!(agent_cursors(cx), []);
+    // The remote replica moves its cursors, then removes them.
+    set_remote_cursors(&buffers[1], &[1], cx);
+    assert_eq!(remote_cursors(cx), [(1, 1), (3, 4)]);
+    set_remote_cursors(&buffers[3], &[5], cx);
+    assert_eq!(remote_cursors(cx), [(1, 1), (3, 5)]);
+    set_remote_cursors(&buffers[1], &[], cx);
+    set_remote_cursors(&buffers[3], &[], cx);
+    assert_eq!(remote_cursors(cx), []);
 
-    // A buffer's agent cursors stay with it when it moves to another path, and go away
+    // A buffer's remote cursors stay with it when it moves to another path, and go away
     // when it is replaced or removed.
     let set_path = |index: u64, buffer: &Entity<Buffer>, cx: &mut App| {
         multibuffer.update(cx, |multibuffer, cx| {
@@ -1278,20 +1278,20 @@ fn test_remote_selections_in_range(cx: &mut App) {
             );
         });
     };
-    set_agent_cursors(&buffers[1], &[0], cx);
-    set_agent_cursors(&buffers[3], &[4], cx);
-    assert_eq!(agent_cursors(cx), [(1, 0), (3, 4)]);
+    set_remote_cursors(&buffers[1], &[0], cx);
+    set_remote_cursors(&buffers[3], &[4], cx);
+    assert_eq!(remote_cursors(cx), [(1, 0), (3, 4)]);
     // Buffer 1 now comes after buffer 3.
     set_path(10, &buffers[1], cx);
-    assert_eq!(agent_cursors(cx), [(3, 4), (1, 0)]);
+    assert_eq!(remote_cursors(cx), [(3, 4), (1, 0)]);
     // A buffer without cursors replaces buffer 3.
     let replacement = cx.new(|cx| Buffer::local("replacement", cx));
     set_path(3, &replacement, cx);
-    assert_eq!(agent_cursors(cx), [(1, 0)]);
+    assert_eq!(remote_cursors(cx), [(1, 0)]);
     multibuffer.update(cx, |multibuffer, cx| {
         multibuffer.remove_excerpts_for_buffer(buffers[1].read(cx).remote_id(), cx);
     });
-    assert_eq!(agent_cursors(cx), []);
+    assert_eq!(remote_cursors(cx), []);
 }
 
 thread_local! {
@@ -1348,15 +1348,15 @@ fn test_remote_selections_in_range_skips_buffers_without_them(cx: &mut App) {
     assert_eq!(selections_and_steps(false, cx), (0, 0));
 
     buffers[100].update(cx, |buffer, cx| {
-        buffer.set_agent_selections(cursor(buffer), false, CursorShape::Hollow, cx);
+        buffer.set_test_remote_selections(cursor(buffer), false, CursorShape::Hollow, cx);
     });
-    // One buffer has the agent's cursor, so one excerpt is visited.
+    // One buffer has the remote cursor, so one excerpt is visited.
     assert_eq!(selections_and_steps(false, cx), (1, 1));
     // Local selections can be in any buffer, so asking for them visits every excerpt.
     assert_eq!(selections_and_steps(true, cx), (2, buffers.len()));
 
-    // The agent's cursor is gone, so nothing is visited again.
-    buffers[100].update(cx, |buffer, cx| buffer.remove_agent_selections(cx));
+    // The remote cursor is gone, so nothing is visited again.
+    buffers[100].update(cx, |buffer, cx| buffer.remove_test_remote_selections(cx));
     assert_eq!(selections_and_steps(false, cx), (0, 0));
 }
 
@@ -4757,7 +4757,7 @@ async fn test_random_multibuffer(cx: &mut TestAppContext, mut rng: StdRng) {
                         let offset =
                             buffer.clip_offset(rng.random_range(0..=buffer.len()), Bias::Left);
                         let cursor = buffer.anchor_before(offset);
-                        log::info!("setting an agent cursor in buffer {:?}", buffer.remote_id());
+                        log::info!("setting a remote cursor in buffer {:?}", buffer.remote_id());
                         Arc::from([Selection {
                             id: 0,
                             start: cursor,
@@ -4766,10 +4766,10 @@ async fn test_random_multibuffer(cx: &mut TestAppContext, mut rng: StdRng) {
                             goal: text::SelectionGoal::None,
                         }])
                     } else {
-                        log::info!("removing agent cursors in buffer {:?}", buffer.remote_id());
+                        log::info!("removing remote cursors in buffer {:?}", buffer.remote_id());
                         Arc::default()
                     };
-                    buffer.set_agent_selections(selections, false, CursorShape::Hollow, cx);
+                    buffer.set_test_remote_selections(selections, false, CursorShape::Hollow, cx);
                 });
             }
             _ => {

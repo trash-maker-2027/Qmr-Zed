@@ -1,3 +1,29 @@
+(() => {
+  const oldPage = /\/extensions\/developing-extensions(?:\.html)?\/?$/;
+  if (!oldPage.test(window.location.pathname)) return;
+
+  const publishingAnchors = new Set([
+    "#extension-publishing-prerequisites",
+    "#extension-license-requirements",
+    "#forking-and-cloning-the-repo",
+    "#publishing-your-extension",
+    "#updating-an-extension",
+  ]);
+  const redirectPublishingLink = () => {
+    if (!publishingAnchors.has(window.location.hash)) return;
+    const destination = new URL(window.location.href);
+    destination.pathname = destination.pathname.replace(
+      oldPage,
+      "/extensions.html",
+    );
+    destination.hash = "publishing-to-the-upstream-registry";
+    window.location.replace(destination.href);
+  };
+
+  redirectPublishingLink();
+  window.addEventListener("hashchange", redirectPublishingLink);
+})();
+
 function detectOS() {
   var userAgent = navigator.userAgent;
 
@@ -203,18 +229,20 @@ const copyPageActions = () => {
     document.querySelector("#content main .content-wrap") ||
     document.querySelector("#content > main");
 
-  const markdownAlternateHref = () =>
-    document
-      .querySelector('link[rel="alternate"][type="text/markdown"]')
-      ?.getAttribute("href");
+  const markdown = JSON.parse(
+    document.getElementById("page-markdown").textContent,
+  );
+  if (markdown === null) {
+    headerCopyMarkdownButton?.remove();
+    return;
+  }
 
   const insertPageActionButtons = () => {
     const contentRoot = getContentRoot();
     if (
       !contentRoot ||
       contentRoot.querySelector(".page-actions") ||
-      !headerCopyMarkdownButton ||
-      !markdownAlternateHref()
+      !headerCopyMarkdownButton
     ) {
       return;
     }
@@ -238,27 +266,7 @@ const copyPageActions = () => {
     header.append(firstHeading, actions);
   };
 
-  const markdownUrl = () => {
-    const alternateHref = markdownAlternateHref();
-    if (!alternateHref) return null;
-
-    const url = new URL(alternateHref, window.location.href);
-    if (
-      url.origin === window.location.origin &&
-      url.pathname.startsWith("/docs/") &&
-      !window.location.pathname.startsWith("/docs/")
-    ) {
-      return url.pathname.replace(/^\/docs/, "") || "/";
-    }
-
-    if (url.origin === window.location.origin) {
-      return `${url.pathname}${url.search}${url.hash}`;
-    }
-
-    return url.pathname;
-  };
-
-  const fetchAndCopyMarkdown = async (button) => {
+  const copyMarkdown = async (button) => {
     // Prevent multiple simultaneous requests
     if (isLoading) return;
 
@@ -266,21 +274,7 @@ const copyPageActions = () => {
       isLoading = true;
       changeButtonIcon(button, "fa fa-spinner fa-spin", 0); // Don't auto-restore spinner
 
-      const url = markdownUrl();
-      if (!url) {
-        throw new Error("Markdown alternate link not found");
-      }
-
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(
-          `Failed to fetch markdown: ${response.status} ${response.statusText}`,
-        );
-      }
-
-      const markdownContent = await response.text();
-
-      await copyText(markdownContent);
+      await copyText(markdown);
 
       changeButtonIcon(button, "fa fa-check", 1000);
       showToast("Markdown copied to clipboard!");
@@ -294,7 +288,7 @@ const copyPageActions = () => {
   };
 
   headerCopyMarkdownButton?.addEventListener("click", () =>
-    fetchAndCopyMarkdown(headerCopyMarkdownButton),
+    copyMarkdown(headerCopyMarkdownButton),
   );
 
   insertPageActionButtons();

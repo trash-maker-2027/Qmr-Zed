@@ -8,7 +8,6 @@ use std::{panic::Location, pin::Pin};
 use system_specs::GpuSpecs;
 
 use std::{
-    collections::BTreeMap,
     env,
     fs::{self, File},
     io, panic,
@@ -181,7 +180,6 @@ pub struct CrashServer {
     initialization_params: Mutex<Option<InitCrashHandler>>,
     panic_info: Mutex<Option<CrashPanic>>,
     active_gpu: Mutex<Option<system_specs::GpuSpecs>>,
-    tags: Mutex<BTreeMap<String, String>>,
     abort_message_location: Mutex<Option<AbortMessageLocation>>,
     shutdown: Arc<AtomicBool>,
     has_connection: Arc<AtomicBool>,
@@ -200,10 +198,6 @@ pub struct CrashInfo {
     pub abort_message: Option<String>,
     pub gpus: Vec<system_specs::GpuInfo>,
     pub active_gpu: Option<system_specs::GpuSpecs>,
-    /// Session state the crashed application attached with [`set_tag`], keyed
-    /// by Sentry submission field.
-    #[serde(default)]
-    pub tags: BTreeMap<String, String>,
 }
 
 /// Where to find the C runtime's abort diagnostic in the crashed process's
@@ -232,16 +226,6 @@ pub struct CrashPanic {
     pub span: String,
 }
 
-/// The Sentry field identifying the crashing user, which the uploader falls
-/// back to filling in itself when a session never reported one.
-pub const SENTRY_USER_ID: &str = "sentry[user][id]";
-
-#[derive(Debug, Clone)]
-pub struct UserInfo {
-    pub metrics_id: Option<String>,
-    pub is_staff: Option<bool>,
-}
-
 fn send_crash_server_message(crash_client: &Arc<Client>, message: CrashServerMessage) {
     let data = match serde_json::to_vec(&message) {
         Ok(data) => data,
@@ -260,48 +244,6 @@ pub fn set_gpu_info(crash_client: &Arc<Client>, specs: GpuSpecs) {
     send_crash_server_message(crash_client, CrashServerMessage::GPUInfo(specs));
 }
 
-pub fn set_user_info(crash_client: &Arc<Client>, info: UserInfo) {
-    set_tags(
-        crash_client,
-        [
-            (SENTRY_USER_ID, info.metrics_id),
-            (
-                "sentry[user][is_staff]",
-                info.is_staff.map(|is_staff| is_staff.to_string()),
-            ),
-        ],
-    );
-}
-
-/// Attaches a value to every crash this session produces from now on, or clears
-/// it when `value` is `None`. A later call with the same key replaces the
-/// earlier value, so independent callers can each track state that changes
-/// during a session without coordinating.
-///
-/// `key` is the Sentry submission field to upload the value under, such as
-/// `sentry[user][username]` or any name under `sentry[tags]`, which is why the
-/// value reaches Sentry without the crash handler modelling what it means.
-pub fn set_tag(crash_client: &Arc<Client>, key: impl Into<String>, value: Option<String>) {
-    set_tags(crash_client, [(key, value)]);
-}
-
-/// Applies several tag updates as one crash-handler message, so a crash cannot
-/// observe part of a logical state change.
-pub fn set_tags<K>(crash_client: &Arc<Client>, tags: impl IntoIterator<Item = (K, Option<String>)>)
-where
-    K: Into<String>,
-{
-    let tags = tags
-        .into_iter()
-        .map(|(key, value)| (key.into(), value))
-        .collect::<Vec<_>>();
-    debug_assert!(
-        tags.iter().all(|(key, _)| key.starts_with("sentry[")),
-        "crash tag keys must be Sentry submission fields"
-    );
-    send_crash_server_message(crash_client, CrashServerMessage::SetTags(tags));
-}
-
 /// Requests an orderly exit from the crash-handler sidecar.
 pub fn shutdown_crash_handler(crash_client: &Arc<Client>) {
     send_crash_server_message(crash_client, CrashServerMessage::Shutdown);
@@ -312,7 +254,6 @@ enum CrashServerMessage {
     Init(InitCrashHandler),
     Panic(CrashPanic),
     GPUInfo(GpuSpecs),
-    SetTags(Vec<(String, Option<String>)>),
     AbortMessageLocation(AbortMessageLocation),
     Shutdown,
 }
@@ -485,7 +426,6 @@ impl minidumper::ServerHandler for CrashServer {
             abort_message,
             active_gpu: self.active_gpu.lock().clone(),
             gpus,
-            tags: self.tags.lock().clone(),
         };
 
         let crash_data_path = self
@@ -511,19 +451,6 @@ impl minidumper::ServerHandler for CrashServer {
             CrashServerMessage::GPUInfo(gpu_specs) => {
                 self.active_gpu.lock().replace(gpu_specs);
             }
-            CrashServerMessage::SetTags(updates) => {
-                let mut tags = self.tags.lock();
-                for (key, value) in updates {
-                    match value {
-                        Some(value) => {
-                            tags.insert(key, value);
-                        }
-                        None => {
-                            tags.remove(&key);
-                        }
-                    }
-                }
-            }
             CrashServerMessage::AbortMessageLocation(location) => {
                 self.abort_message_location.lock().replace(location);
             }
@@ -545,7 +472,7 @@ impl minidumper::ServerHandler for CrashServer {
 
 /// Rust's string-slicing panics embed the user's string content in the message,
 /// e.g. "byte index 4 is out of bounds of `a`". Strip that suffix so we
-/// don't upload arbitrary user text in crash reports.
+/// avoid including arbitrary user text in crash reports.
 fn strip_user_string_from_panic(message: &str) -> String {
     const STRING_PANIC_PREFIXES: &[&str] = &[
         // Older rustc (pre-1.95):
@@ -729,7 +656,6 @@ pub fn crash_server(socket: &Path, logs_dir: PathBuf) {
             Box::new(CrashServer {
                 initialization_params: Mutex::default(),
                 panic_info: Mutex::default(),
-                tags: Mutex::default(),
                 abort_message_location: Mutex::default(),
                 shutdown: shutdown.clone(),
                 has_connection,
@@ -746,53 +672,8 @@ pub fn crash_server(socket: &Path, logs_dir: PathBuf) {
 mod tests {
     use super::*;
 
-    /// Clearing a tag has to remove it rather than record an empty value,
-    /// because that is how an application withdraws identifying state from
-    /// crashes it has not produced yet.
     #[test]
-    fn setting_tags_updates_and_removes_values() {
-        let server = test_crash_server();
-
-        server.receive(CrashServerMessage::SetTags(vec![
-            (SENTRY_USER_ID.to_string(), Some("metrics-1".to_string())),
-            (
-                "sentry[user][is_staff]".to_string(),
-                Some("true".to_string()),
-            ),
-            (
-                "sentry[tags][custom]".to_string(),
-                Some("first".to_string()),
-            ),
-            (
-                "sentry[tags][custom]".to_string(),
-                Some("second".to_string()),
-            ),
-        ]));
-        assert_eq!(
-            server.tags.lock().clone(),
-            BTreeMap::from([
-                (SENTRY_USER_ID.to_string(), "metrics-1".to_string()),
-                ("sentry[user][is_staff]".to_string(), "true".to_string()),
-                ("sentry[tags][custom]".to_string(), "second".to_string()),
-            ])
-        );
-
-        server.receive(CrashServerMessage::SetTags(vec![
-            (SENTRY_USER_ID.to_string(), None),
-            ("sentry[user][is_staff]".to_string(), None),
-        ]));
-        assert_eq!(
-            server.tags.lock().clone(),
-            BTreeMap::from([("sentry[tags][custom]".to_string(), "second".to_string())])
-        );
-    }
-
-    /// A crash is reported by the build that starts next, so an upgrade always
-    /// reads crash data written by the previous build. Tags were introduced
-    /// after `user_info`, and dropping a stale identity is acceptable, but
-    /// failing to parse would discard the whole crash.
-    #[test]
-    fn crash_info_written_before_tags_existed_still_parses() {
+    fn legacy_identity_fields_are_not_retained() {
         let crash_info: CrashInfo = serde_json::from_str(
             r#"{
                 "init": {
@@ -812,7 +693,9 @@ mod tests {
         .expect("crash data from an older build must still parse");
 
         assert_eq!(crash_info.init.session_id, "session-1");
-        assert!(crash_info.tags.is_empty());
+        let output = serde_json::to_value(crash_info).expect("serialize local crash data");
+        assert!(output.get("user_info").is_none());
+        assert!(output.get("tags").is_none());
     }
 
     #[test]
@@ -903,29 +786,6 @@ mod tests {
             );
 
             libc::munmap(mapping, 2 * page_size);
-        }
-    }
-
-    impl CrashServer {
-        fn receive(&self, message: CrashServerMessage) {
-            use minidumper::ServerHandler as _;
-
-            let message =
-                serde_json::to_vec(&message).expect("failed to serialize a crash server message");
-            self.on_message(0, message);
-        }
-    }
-
-    fn test_crash_server() -> CrashServer {
-        CrashServer {
-            initialization_params: Mutex::default(),
-            panic_info: Mutex::default(),
-            active_gpu: Mutex::default(),
-            tags: Mutex::default(),
-            abort_message_location: Mutex::default(),
-            shutdown: Arc::default(),
-            has_connection: Arc::default(),
-            logs_dir: PathBuf::new(),
         }
     }
 }

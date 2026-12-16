@@ -142,6 +142,9 @@ pub trait Fs: Send + Sync {
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()>;
     async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()>;
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()>;
+    /// Create a file and write through the same handle. Never follow or
+    /// replace an existing entry, including a dangling symlink.
+    async fn write_new(&self, path: &Path, content: &[u8]) -> Result<()>;
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
     async fn is_file(&self, path: &Path) -> bool;
     async fn is_dir(&self, path: &Path) -> bool;
@@ -325,6 +328,7 @@ pub struct RemoveOptions {
 #[derive(Copy, Clone, Debug)]
 pub struct Metadata {
     pub inode: u64,
+    pub has_single_link: bool,
     pub mtime: MTime,
     pub is_symlink: bool,
     pub is_dir: bool,
@@ -1062,6 +1066,18 @@ impl Fs for RealFs {
             .await
     }
 
+    async fn write_new(&self, path: &Path, content: &[u8]) -> Result<()> {
+        let mut file = smol::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .await
+            .with_context(|| format!("Failed to create file at {path:?}"))?;
+        file.write_all(content).await?;
+        file.flush().await?;
+        Ok(())
+    }
+
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         let path = path.to_owned();
         self.executor
@@ -1135,10 +1151,10 @@ impl Fs for RealFs {
         };
 
         #[cfg(unix)]
-        let inode = metadata.ino();
+        let (inode, link_count) = (metadata.ino(), metadata.nlink());
 
         #[cfg(windows)]
-        let inode = file_id(path).await?;
+        let (inode, link_count) = file_id_and_link_count(path).await?;
 
         #[cfg(windows)]
         let is_fifo = false;
@@ -1159,6 +1175,7 @@ impl Fs for RealFs {
 
         Ok(Some(Metadata {
             inode,
+            has_single_link: link_count == 1,
             mtime: MTime(metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
             len: metadata.len(),
             is_symlink,
@@ -3345,6 +3362,11 @@ impl Fs for FakeFs {
         Ok(())
     }
 
+    async fn write_new(&self, path: &Path, content: &[u8]) -> Result<()> {
+        self.create_file(path, CreateOptions::default()).await?;
+        self.write_file_internal(path, content.to_vec(), false)
+    }
+
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         let path = normalize_path(path);
         self.simulate_random_delay().await;
@@ -3392,6 +3414,7 @@ impl Fs for FakeFs {
                     inode, mtime, len, ..
                 } => Metadata {
                     inode: *inode,
+                    has_single_link: true,
                     mtime: *mtime,
                     len: *len,
                     is_dir: false,
@@ -3404,6 +3427,7 @@ impl Fs for FakeFs {
                     inode, mtime, len, ..
                 } => Metadata {
                     inode: *inode,
+                    has_single_link: true,
                     mtime: *mtime,
                     len: *len,
                     is_dir: true,
@@ -3698,7 +3722,7 @@ fn read_recursive<'a>(
 // can we get file id not open the file twice?
 // https://github.com/rust-lang/rust/issues/63010
 #[cfg(target_os = "windows")]
-async fn file_id(path: impl AsRef<Path>) -> Result<u64> {
+async fn file_id_and_link_count(path: impl AsRef<Path>) -> Result<(u64, u64)> {
     use std::os::windows::io::AsRawHandle;
 
     use smol::fs::windows::OpenOptionsExt;
@@ -3721,7 +3745,8 @@ async fn file_id(path: impl AsRef<Path>) -> Result<u64> {
     smol::unblock(move || {
         unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle() as _), &mut info)? };
 
-        Ok(((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64))
+        let inode = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Ok((inode, u64::from(info.nNumberOfLinks)))
     })
     .await
 }

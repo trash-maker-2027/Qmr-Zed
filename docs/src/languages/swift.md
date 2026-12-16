@@ -1,16 +1,15 @@
 ---
 title: Swift
-description: "Configure Swift language support in Zed, including language servers, formatting, and debugging."
+description: Configure Swift language support in QMR Zed.
 ---
 
 # Swift
 
-Swift language support in Zed is provided by the community-maintained [Swift extension](https://github.com/zed-extensions/swift).
+Swift language support in QMR Zed is provided by the community-maintained [Swift extension](https://github.com/zed-extensions/swift).
 Report issues to: [https://github.com/zed-extensions/swift/issues](https://github.com/zed-extensions/swift/issues)
 
 - Tree-sitter: [alex-pinkus/tree-sitter-swift](https://github.com/alex-pinkus/tree-sitter-swift)
 - Language Server: [swiftlang/sourcekit-lsp](https://github.com/swiftlang/sourcekit-lsp)
-- Debug Adapter: [`lldb-dap`](https://github.com/swiftlang/llvm-project/blob/next/lldb/tools/lldb-dap/README.md)
 
 ## Language Server Configuration
 

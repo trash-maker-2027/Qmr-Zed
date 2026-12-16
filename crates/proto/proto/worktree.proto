@@ -204,6 +204,8 @@ message UpdateUserSettings {
   // JSON of the desktop's effective `experimental.permissions`, including its active
   // profile. Older desktops omit it and the host derives the policy from `contents`.
   optional string effective_resource_permissions = 4;
+  // The host cannot infer the selected desktop profile from the raw settings.
+  optional string effective_extension_capabilities = 5;
 }
 
 message TrustWorktrees {

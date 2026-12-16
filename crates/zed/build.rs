@@ -3,41 +3,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    #[cfg(target_os = "linux")]
-    {
-        // Add rpaths for libraries that webrtc-sys dlopens at runtime.
-        // This is mostly required for hosts with non-standard SO installation
-        // locations such as NixOS.
-        let dlopened_libs = ["libva", "libva-drm", "egl"];
-
-        let mut rpath_dirs = std::collections::BTreeSet::new();
-        for lib in &dlopened_libs {
-            if let Some(libdir) = pkg_config::get_variable(lib, "libdir").ok() {
-                rpath_dirs.insert(libdir);
-            } else {
-                eprintln!("zed build.rs: {lib} not found in pkg-config's path");
-            }
-        }
-
-        for dir in &rpath_dirs {
-            println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
-        }
-    }
-
-    if cfg!(target_os = "macos") {
+    // Build scripts run on the host, but resources belong to the target application.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").expect("missing target OS");
+    if target_os == "macos" {
         println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET=10.15.7");
-
-        // Weakly link ReplayKit to ensure Zed can be used on macOS 10.15+.
-        println!("cargo:rustc-link-arg=-Wl,-weak_framework,ReplayKit");
-
-        // Seems to be required to enable Swift concurrency
-        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 
         // Register exported Objective-C selectors, protocols, etc
         println!("cargo:rustc-link-arg=-Wl,-ObjC");
-
-        // weak link to support Catalina
-        println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
     }
 
     // Populate git sha environment variable if git is available
@@ -83,8 +55,8 @@ fn main() {
         }
     }
 
-    if cfg!(windows) {
-        if cfg!(target_env = "msvc") {
+    if cfg!(windows) && target_os == "windows" {
+        if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
             // todo(windows): This is to avoid stack overflow. Remove it when solved.
             println!("cargo:rustc-link-arg=/stack:{}", 8 * 1024 * 1024);
             println!("cargo:rustc-link-arg=/DELAYLOAD:windowsperformancerecordercontrol");
@@ -107,51 +79,37 @@ fn main() {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    prepare_app_icon_x11();
+    if matches!(target_os.as_str(), "linux" | "freebsd") {
+        prepare_app_icon_x11();
+    }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn icon_path() -> std::path::PathBuf {
-    use std::str::FromStr;
+fn prepare_app_icon_x11() {
+    use image::{ImageReader, imageops};
 
-    let release_channel = option_env!("RELEASE_CHANNEL").unwrap_or("dev");
-    let channel = match release_channel {
+    println!("cargo:rerun-if-env-changed=ZED_RELEASE_CHANNEL");
+    println!("cargo:rerun-if-env-changed=RELEASE_CHANNEL");
+    println!("cargo:rerun-if-changed=RELEASE_CHANNEL");
+    let channel = std::env::var("ZED_RELEASE_CHANNEL")
+        .or_else(|_| std::env::var("RELEASE_CHANNEL"))
+        .or_else(|_| std::fs::read_to_string("RELEASE_CHANNEL"))
+        .unwrap_or_default();
+    let suffix = match channel.trim() {
         "stable" => "",
         "preview" => "-preview",
         "nightly" => "-nightly",
-        "dev" => "-dev",
         _ => "-dev",
     };
-
-    #[cfg(windows)]
-    let icon = format!("resources/windows/app-icon{}.ico", channel);
-    #[cfg(not(windows))]
-    let icon = format!("resources/app-icon{}.png", channel);
-
-    std::path::PathBuf::from_str(&icon).unwrap()
-}
-
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn prepare_app_icon_x11() {
-    use image::{ImageReader, imageops};
-    use std::env;
-    use std::path::Path;
-
-    let out_dir = env::var("OUT_DIR").unwrap();
-
-    let resized_image = ImageReader::open(icon_path())
-        .unwrap()
+    let icon = format!("resources/app-icon{suffix}.png");
+    println!("cargo:rerun-if-changed={icon}");
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    ImageReader::open(icon)
+        .expect("open QMR Zed icon")
         .decode()
-        .unwrap()
-        .resize(256, 256, imageops::FilterType::Lanczos3);
-
-    // name should match include_bytes! call in src/zed.rs
-    let icon_out_path = Path::new(&out_dir).join("app_icon.png");
-    resized_image.save(&icon_out_path).expect("saving app icon");
-
-    println!("cargo:rerun-if-env-changed=RELEASE_CHANNEL");
-    println!("cargo:rerun-if-changed={}", icon_path().to_string_lossy());
+        .expect("decode QMR Zed icon")
+        .resize(256, 256, imageops::FilterType::Lanczos3)
+        .save(out_dir.join("app_icon.png"))
+        .expect("save X11 window icon");
 }
 
 const CONPTY_URL: &str = "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg";

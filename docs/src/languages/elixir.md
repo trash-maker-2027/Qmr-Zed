@@ -1,6 +1,6 @@
 ---
 title: Elixir
-description: "Configure Elixir language support in Zed, including language servers, formatting, and debugging."
+description: Configure Elixir language support in QMR Zed.
 ---
 
 # Elixir
@@ -16,7 +16,6 @@ Elixir support is available through the [Elixir extension](https://github.com/ze
   - [elixir-tools/next-ls](https://github.com/elixir-tools/next-ls)
   - [lexical-lsp/lexical](https://github.com/lexical-lsp/lexical)
   - [remoteoss/dexter](https://github.com/remoteoss/dexter)
-- Debug Adapter: [ElixirLS](https://github.com/elixir-lsp/elixir-ls)
 
 Furthermore, the extension provides support for [EEx](https://hexdocs.pm/eex/EEx.html) (Embedded Elixir) templates and [HEEx](https://hexdocs.pm/phoenix/components.html#heex) templates, a mix of HTML and EEx used by Phoenix LiveView applications.
 
@@ -30,7 +29,7 @@ Alternatively, you can provide your own custom binaries by passing the path and 
 
 Some of the language servers can also accept initialization or workspace configuration options. See the sections below for an outline of what each server supports. The configuration can be passed in your settings file via `lsp.{language-server-id}.initialization_options` and `lsp.{language-server-id}.settings` respectively.
 
-Visit the [Configuring Zed](../configuring-zed.md#settings-files) guide for more information on how to edit your settings file.
+Visit the [Configuring QMR Zed](../configuring-zed.md#settings-files) guide for more information on how to edit your settings file.
 
 ### Using ElixirLS
 
@@ -170,7 +169,7 @@ Enable Next LS by adding the following to your settings file:
 
 Next LS can accept initialization options.
 
-Completions are an experimental feature within Next LS, and are enabled by default in Zed. Disable them by adding the following to your settings file:
+Completions are an experimental feature within Next LS, and are enabled by default in QMR Zed. Disable them by adding the following to your settings file:
 
 ```json [settings]
   "lsp": {

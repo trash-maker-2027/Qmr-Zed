@@ -241,9 +241,7 @@ pub async fn open_remote_project(
         let window = cx
             .open_window(options, move |window, cx| {
                 let project = project::Project::local(
-                    app_state_for_window.client.clone(),
                     app_state_for_window.managed_resources.clone(),
-                    app_state_for_window.user_store.clone(),
                     app_state_for_window.languages.clone(),
                     app_state_for_window.fs.clone(),
                     None,
@@ -733,9 +731,7 @@ mod tests {
         let other_project = cx.update(|cx| {
             Project::remote(
                 other_remote_client,
-                app_state.client.clone(),
                 app_state.managed_resources.clone(),
-                app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
                 false,

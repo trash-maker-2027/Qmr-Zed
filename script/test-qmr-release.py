@@ -160,7 +160,7 @@ class ReleaseValidationTests(unittest.TestCase):
         metadata.update(overrides)
         archive_path.with_name(archive_path.name + ".json").write_text(json.dumps(metadata))
 
-    def write_clients(self, missing=None, folder="zed.app"):
+    def write_clients(self, missing=None, folder="qmrzed.app"):
         for name in release.CLIENT_ASSETS:
             path = self.directory / name
             if name == missing:
@@ -171,10 +171,10 @@ class ReleaseValidationTests(unittest.TestCase):
             elif name.startswith("zed-linux-"):
                 buffer = io.BytesIO()
                 with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-                    payload = b"editor"
-                    info = tarfile.TarInfo(f"{folder}/libexec/zed-editor")
-                    info.size = len(payload)
-                    archive.addfile(info, io.BytesIO(payload))
+                    for binary in ("libexec/qmrzed-editor", "bin/qmrzed"):
+                        info = tarfile.TarInfo(f"{folder}/{binary}")
+                        info.size = len(binary)
+                        archive.addfile(info, io.BytesIO(binary.encode()))
                 path.write_bytes(buffer.getvalue())
             else:
                 path.write_bytes(gzip.compress(b"bwrap"))
@@ -239,8 +239,8 @@ class ReleaseValidationTests(unittest.TestCase):
         self.assertFalse((self.directory / "SHA256SUMS.txt").exists())
 
     def test_preview_and_stable_clients_are_not_interchangeable(self):
-        self.write_clients(folder="zed-preview.app")
-        with self.assertRaisesRegex(ValueError, "in zed.app"):
+        self.write_clients(folder="qmrzed-preview.app")
+        with self.assertRaisesRegex(ValueError, "in qmrzed.app"):
             self.validate()
         self.version += "-pre.1"
         with self.assertRaisesRegex(ValueError, "mismatched version"):
@@ -249,7 +249,7 @@ class ReleaseValidationTests(unittest.TestCase):
             self.write_server_metadata(target)
         self.assertEqual(len(self.validate()), 7)
         self.write_clients()
-        with self.assertRaisesRegex(ValueError, "in zed-preview.app"):
+        with self.assertRaisesRegex(ValueError, "in qmrzed-preview.app"):
             self.validate()
 
     def test_missing_server_prevents_release(self):
@@ -297,11 +297,11 @@ class ReleaseValidationTests(unittest.TestCase):
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
             payload = b"cli"
-            info = tarfile.TarInfo("zed.app/bin/zed")
+            info = tarfile.TarInfo("qmrzed.app/bin/qmrzed")
             info.size = len(payload)
             archive.addfile(info, io.BytesIO(payload))
         path.write_bytes(buffer.getvalue())
-        with self.assertRaisesRegex(ValueError, "missing libexec/zed-editor"):
+        with self.assertRaisesRegex(ValueError, "missing libexec/qmrzed-editor"):
             self.validate()
 
 

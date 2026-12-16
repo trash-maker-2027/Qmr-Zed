@@ -1,23 +1,22 @@
-name: zed
-title: Zed
+name: qmrzed
+title: QMR Zed
 base: core24
 version: "$RELEASE_VERSION"
-summary: The editor for what's next
+summary: QMR Zed code editor
 description: |
-  Zed is a modern open-source code editor, built from the ground up in Rust with
-  a GPU-accelerated renderer. We help you build software faster than ever before.
+  An independent fork of Zed with English and Simplified Chinese interfaces,
+  Git integration, and remote development over SSH.
 grade: stable
 confinement: classic
 compression: lzo
-website: https://zed.dev/
-source-code: https://github.com/zed-industries/zed
-issues: https://github.com/zed-industries/zed/issues
-contact: https://zed.dev/community-links#support-and-feedback
+website: https://github.com/trash-maker-2027/Qmr-Zed
+source-code: https://github.com/trash-maker-2027/Qmr-Zed
+issues: https://github.com/trash-maker-2027/Qmr-Zed/issues
 
 parts:
-  zed:
+  qmrzed:
     plugin: dump
-    source: "https://github.com/zed-industries/zed/releases/download/v$RELEASE_VERSION/zed-linux-x86_64.tar.gz"
+    source: "https://github.com/trash-maker-2027/Qmr-Zed/releases/download/v$RELEASE_VERSION/zed-linux-x86_64.tar.gz"
 
     organize:
       # These renames seem to not be necessary, but it's tidier.
@@ -26,10 +25,10 @@ parts:
 
     stage-packages:
       - libasound2t64
-      # snapcraft has a lint that this is unused, but without it Zed exits with
+      # snapcraft has a lint that this is unused, but without it QMR Zed exits with
       # "Missing Vulkan entry points: LibraryLoadFailure" in wgpu.
       - libvulkan1
-      # snapcraft has a lint that this is unused, but without it Zed exits with
+      # snapcraft has a lint that this is unused, but without it QMR Zed exits with
       # "NoWaylandLib" when run with Wayland.
       - libwayland-client0
       - libxcb1
@@ -42,7 +41,6 @@ parts:
     prime:
       # Omit unneeded files from the tarball
       - -lib
-      - -licenses.md
       - -share
 
       # Omit unneeded files from stage-packages
@@ -52,8 +50,8 @@ parts:
       - -usr/share/man
 
 apps:
-  zed:
-    command: usr/bin/zed
-    common-id: dev.zed.Zed
+  qmrzed:
+    command: usr/bin/qmrzed
+    common-id: io.github.Sanstoolow0513.QMRZed
     environment:
       ZED_BUNDLE_TYPE: snap

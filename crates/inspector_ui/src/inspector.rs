@@ -27,9 +27,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     cx.register_inspector_element(move |window, cx| {
         // Project used for editor buffers with LSP support
         let project = project::Project::local(
-            app_state.client.clone(),
             app_state.managed_resources.clone(),
-            app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
             None,
@@ -143,7 +141,7 @@ fn render_inspector_id(inspector_id: &InspectorElementId, cx: &App) -> Div {
                 .font_buffer(cx)
                 .text_xs()
                 .child(source_location_string)
-                .tooltip(Tooltip::localized_text("Click to open by running Zed CLI"))
+                .tooltip(Tooltip::localized_text("Open with the QMR Zed CLI"))
                 .on_click(move |_, _window, cx| {
                     cx.background_spawn(open_zed_source_location(source_location))
                         .detach_and_log_err(cx);
@@ -165,7 +163,7 @@ async fn open_zed_source_location(
     location: &'static std::panic::Location<'static>,
 ) -> anyhow::Result<()> {
     let mut path = util::dev_repo_root()
-        .context("locating the zed checkout to open sources from")?
+        .context("locating the QMR Zed checkout to open sources from")?
         .to_path_buf();
     path.push(Path::new(location.file()));
     let path_arg = format!(
@@ -175,15 +173,15 @@ async fn open_zed_source_location(
         location.column()
     );
 
-    let output = new_command("zed")
+    let output = new_command(util::get_zed_cli_path()?)
         .arg(&path_arg)
         .output()
         .await
-        .with_context(|| format!("running zed to open {path_arg} failed"))?;
+        .with_context(|| format!("running the QMR Zed CLI to open {path_arg} failed"))?;
 
     if !output.status.success() {
         Err(anyhow!(
-            "running zed to open {path_arg} failed with stderr: {}",
+            "running the QMR Zed CLI to open {path_arg} failed with stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         ))
     } else {

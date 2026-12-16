@@ -73,7 +73,9 @@ a > .hljs {
   display: flex;
   align-items: center;
   justify-content: center;
-  filter: var(--logo-brightness);
+  gap: 8px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .nav-chapters {
@@ -167,13 +169,6 @@ a > .hljs {
 .footer-separator {
   color: var(--border-light);
   font-size: 0.8em;
-}
-
-.footer-logo {
-  height: 16px;
-  border-radius: 0 !important;
-  border: none !important;
-  background: transparent !important;
 }
 
 .mobile-nav-chapters {

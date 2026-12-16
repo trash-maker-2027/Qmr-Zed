@@ -335,7 +335,13 @@ async fn get_cached_server_binary(
 mod tests {
     use serde_json::json;
 
-    use super::{json_schema_proxy_settings, unquote_filter_texts};
+    use super::{NodeVersionAdapter, json_schema_proxy_settings, unquote_filter_texts};
+    use language::{LanguageName, LspAdapter};
+
+    #[test]
+    fn package_version_server_is_not_started_by_the_default_json_server_list() {
+        assert!(NodeVersionAdapter.is_opt_in_for(&LanguageName::new_static("JSON")));
+    }
 
     #[test]
     fn test_unquote_filter_texts() {
@@ -553,6 +559,12 @@ impl LspInstaller for NodeVersionAdapter {
 
 #[async_trait(?Send)]
 impl LspAdapter for NodeVersionAdapter {
+    // Package version lookups use a separate upstream tool and are not needed
+    // for JSON editing. Only run it if selected by name in language_servers.
+    fn is_opt_in_for(&self, _language: &LanguageName) -> bool {
+        true
+    }
+
     fn name(&self) -> LanguageServerName {
         Self::SERVER_NAME
     }

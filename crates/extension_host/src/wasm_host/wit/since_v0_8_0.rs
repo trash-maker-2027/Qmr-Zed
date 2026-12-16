@@ -371,7 +371,11 @@ impl http_client::Host for WasmState {
         maybe!(async {
             let url = &request.url;
             let request = convert_request(&request)?;
-            let mut response = self.host.http_client.send(request).await?;
+            let mut response = self
+                .authorized_http_client(url)
+                .await?
+                .send(request)
+                .await?;
 
             if response.status().is_client_error() || response.status().is_server_error() {
                 bail!("failed to fetch '{url}': status code {}", response.status())
@@ -386,10 +390,9 @@ impl http_client::Host for WasmState {
         &mut self,
         request: http_client::HttpRequest,
     ) -> wasmtime::Result<Result<Resource<ExtensionHttpResponseStream>, String>> {
-        let request = convert_request(&request).into_wasmtime_result()?;
-        let response = self.host.http_client.send(request);
         maybe!(async {
-            let response = response.await?;
+            let client = self.authorized_http_client(&request.url).await?;
+            let response = client.send(convert_request(&request)?).await?;
             let stream = Arc::new(Mutex::new(response));
             let resource = self.table.push(stream)?;
             Ok(resource)
@@ -602,7 +605,112 @@ impl WasmState {
 #[async_trait]
 impl lsp::Host for WasmState {}
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+    use crate::{capability_granter::CapabilityGranter, wasm_host::WasmHost};
+    use gpui::{AppContext as _, Task, TestAppContext};
+    use managed_resources::{ManagedResourceStore, ResourcePermission};
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[gpui::test]
+    async fn extension_requests_need_separate_approvals(cx: &mut TestAppContext) {
+        let sends = Arc::new(AtomicUsize::new(0));
+        let client = ::http_client::FakeHttpClient::create({
+            let sends = sends.clone();
+            move |_| {
+                sends.fetch_add(1, Ordering::SeqCst);
+                async { Ok(::http_client::Response::new(AsyncBody::empty())) }
+            }
+        });
+        let allow = Rc::new(Cell::new(false));
+        let approvals = Rc::new(Cell::new(0));
+        let host = cx.update(|cx| {
+            let settings = ::settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            release_channel::init(Version::new(0, 0, 0), cx);
+            extension::init(cx);
+            gpui_tokio::init(cx);
+            let store = cx.new(|_| {
+                let allow = allow.clone();
+                let approvals = approvals.clone();
+                ManagedResourceStore::new(Default::default(), move |request, _| {
+                    assert!(!request.can_remember());
+                    let summary = request.summary().to_string();
+                    assert!(
+                        summary.contains("test-extension")
+                            && summary.contains("https://example.com")
+                    );
+                    assert!(!summary.contains("secret"));
+                    approvals.set(approvals.get() + 1);
+                    Task::ready(if allow.get() {
+                        ResourcePermission::Allowed
+                    } else {
+                        ResourcePermission::Denied
+                    })
+                })
+            });
+            WasmHost::new(
+                fs::FakeFs::new(cx.background_executor().clone()),
+                client,
+                store,
+                Arc::new(extension::ExtensionHostProxy::default()),
+                "/work".into(),
+                cx,
+            )
+        });
+        let manifest: Arc<extension::ExtensionManifest> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "id":"test-extension", "name":"Test", "version":"1.0.0", "schema_version":1
+            }))
+            .expect("manifest"),
+        );
+        let mut state = WasmState {
+            capability_granter: CapabilityGranter::new(Vec::new(), manifest.clone()),
+            manifest,
+            host,
+            table: wasmtime::component::ResourceTable::new(),
+            ctx: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            language_server_status_source: None,
+        };
+        let request = || http_client::HttpRequest {
+            url: "https://example.com/?secret".into(),
+            method: http_client::HttpMethod::Get,
+            headers: Vec::new(),
+            body: None,
+            redirect_policy: http_client::RedirectPolicy::NoFollow,
+        };
+        assert!(
+            http_client::Host::fetch(&mut state, request())
+                .await
+                .expect("fetch")
+                .is_err()
+        );
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        allow.set(true);
+        assert!(
+            http_client::Host::fetch(&mut state, request())
+                .await
+                .expect("fetch")
+                .is_ok()
+        );
+        allow.set(false);
+        assert!(
+            http_client::Host::fetch_stream(&mut state, request())
+                .await
+                .expect("stream")
+                .is_err()
+        );
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+        assert_eq!(approvals.get(), 3);
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
 mod npm_tests {
     use super::*;
     use crate::{capability_granter::CapabilityGranter, wasm_host::WasmHost};
@@ -612,16 +720,18 @@ mod npm_tests {
     };
     use node_runtime::Npm;
     use serde_json::json;
-    use std::{cell::Cell, os::unix::fs::PermissionsExt, rc::Rc};
+    use std::{
+        cell::Cell,
+        path::{Path, PathBuf},
+        rc::Rc,
+    };
 
-    #[gpui::test]
-    async fn node_operations_check_host_permissions(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        let directory = util::test::TempTree::new(json!({"test-extension": {
-            "node_modules": {"test-package": {"package.json": "{\"version\":\"1.0.7\"}"}}
-        }}));
-        let node = directory.path().join("node");
-        let npm = directory.path().join("npm");
+    #[cfg(unix)]
+    fn mock_node_tools(directory: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let node = directory.join("node");
+        let npm = directory.join("npm");
         for path in [&node, &npm] {
             std::fs::write(
                 path,
@@ -641,6 +751,65 @@ echo v22.0.0
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
                 .expect("make executable");
         }
+        (node, npm)
+    }
+
+    #[cfg(windows)]
+    fn mock_node_tools(directory: &Path) -> (PathBuf, PathBuf) {
+        let node = directory.join("node.cmd");
+        let npm = directory.join("npm.cmd");
+        std::fs::write(
+            &node,
+            "@echo off\r\n>>\"%~dpn0.calls\" echo called\r\necho v22.0.0\r\n",
+        )
+        .expect("node fixture");
+        std::fs::write(
+            &npm,
+            r#"@echo off
+setlocal EnableDelayedExpansion
+>>"%~dpn0.calls" echo called
+:next
+if "%~1"=="" exit /b 0
+set "arg=%~1"
+>>"%~dpn0.args" echo(!arg!
+if "%~1"=="info" echo {"dist-tags":{"latest":"2.3.4"},"versions":["2.3.4"]}
+if "%~1"=="config" echo {}
+shift /1
+goto next
+"#,
+        )
+        .expect("npm fixture");
+        (node, npm)
+    }
+
+    #[gpui::test]
+    async fn node_operations_check_host_permissions(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        // Acquiring Node resets its cache. Isolate the global data directory from
+        // both the user's installation and tests sharing this process.
+        if std::env::var_os("QMR_EXTENSION_NPM_TEST_CHILD").is_none() {
+            let output =
+                util::command::new_command(std::env::current_exe().expect("test executable"))
+                    .args(["node_operations_check_host_permissions", "--nocapture"])
+                    .env("QMR_EXTENSION_NPM_TEST_CHILD", "1")
+                    .env("ITERATIONS", "1")
+                    .output()
+                    .await
+                    .expect("isolated test process");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let directory = util::test::TempTree::new(json!({"test-extension": {
+            "node_modules": {"test-package": {"package.json": "{\"version\":\"1.0.7\"}"}}
+        }}));
+        paths::set_custom_data_dir(&directory.path().join("data").to_string_lossy());
+        let (node, npm) = mock_node_tools(directory.path());
         let allow = Rc::new(Cell::new(false));
         let approvals = Rc::new(Cell::new(0));
         let host = cx.update(|cx| {
@@ -653,9 +822,18 @@ echo v22.0.0
                 let allow = allow.clone();
                 let approvals = approvals.clone();
                 ManagedResourceStore::new(Default::default(), move |request, _| {
-                    let ResourcePermissionRequest::ExecuteCommand { bill, .. } = request else {
+                    assert!(!request.can_remember());
+                    let ResourcePermissionRequest::ExecuteCommand { bill, command, .. } = request
+                    else {
                         panic!("configured Node must not require management");
                     };
+                    if approvals.get() < 2 {
+                        assert!(matches!(
+                            command,
+                            managed_resources::ResourceCommand::NodeVersion { .. }
+                        ));
+                        assert!(command.description().to_string().contains("--version"));
+                    }
                     assert_eq!(
                         bill.root,
                         ExecutionBillRoot::Extension {
@@ -739,6 +917,28 @@ echo v22.0.0
                 .await;
         assert!(rejected.is_err());
         assert_eq!(approvals.get(), 0);
+        assert!(
+            nodejs::Host::npm_package_installed_version(&mut state, "test-package".into())
+                .await
+                .expect("host response")
+                .is_err()
+        );
+        assert!(
+            !directory.path().join("node.calls").exists(),
+            "denied version check ran"
+        );
+        assert_eq!(approvals.get(), 1);
+        allow.set(true);
+        assert_eq!(
+            nodejs::Host::npm_package_installed_version(&mut state, "test-package".into())
+                .await
+                .expect("host response")
+                .expect("metadata lookup"),
+            Some("1.0.7".into())
+        );
+        assert!(directory.path().join("node.calls").is_file());
+        assert_eq!(approvals.get(), 2);
+        allow.set(false);
         state.capability_granter = CapabilityGranter::new(
             vec![
                 serde_json::from_value(json!({
@@ -753,14 +953,14 @@ echo v22.0.0
                 .await
                 .expect("host response");
         assert!(rejected.is_err());
-        assert_eq!(approvals.get(), 1);
+        assert_eq!(approvals.get(), 3);
         assert!(!directory.path().join("npm.args").exists());
         allow.set(true);
         nodejs::Host::npm_install_package(&mut state, "test-package".into(), "1.2.3".into())
             .await
             .expect("host response")
             .expect("installation");
-        assert_eq!(approvals.get(), 2);
+        assert_eq!(approvals.get(), 4);
         let arguments =
             std::fs::read_to_string(directory.path().join("npm.args")).expect("npm ran");
         assert!(
@@ -791,14 +991,14 @@ echo v22.0.0
             std::fs::read_to_string(directory.path().join("npm.calls")).expect("npm calls"),
             calls
         );
-        assert_eq!(approvals.get(), 4);
+        assert_eq!(approvals.get(), 6);
         allow.set(true);
         assert_eq!(
             nodejs::Host::node_binary_path(&mut state)
                 .await
                 .expect("host response")
                 .expect("node path"),
-            directory.path().join("node").to_string_lossy()
+            node.to_string_lossy()
         );
         assert_eq!(
             nodejs::Host::npm_package_latest_version(&mut state, "test-package".into())
@@ -807,7 +1007,7 @@ echo v22.0.0
                 .expect("registry lookup"),
             "2.3.4"
         );
-        assert_eq!(approvals.get(), 6);
+        assert_eq!(approvals.get(), 8);
         allow.set(false);
         assert_eq!(
             nodejs::Host::npm_package_installed_version(&mut state, "test-package".into())
@@ -823,7 +1023,7 @@ echo v22.0.0
                 .expect("runtime lookup"),
             None
         );
-        assert_eq!(approvals.get(), 6, "metadata needs no command approval");
+        assert_eq!(approvals.get(), 8, "metadata needs no command approval");
         std::fs::write(
             state
                 .work_dir()
@@ -845,7 +1045,7 @@ echo v22.0.0
                 .is_err(),
             "cached runtime must not bypass new settings"
         );
-        assert_eq!(approvals.get(), 6);
+        assert_eq!(approvals.get(), 8);
     }
 }
 
@@ -879,7 +1079,8 @@ impl github::Host for WasmState {
                 &repo,
                 options.require_assets,
                 options.pre_release,
-                self.host.http_client.clone(),
+                self.authorized_http_client("https://api.github.com")
+                    .await?,
             )
             .await?;
             Ok(release.into())
@@ -897,7 +1098,8 @@ impl github::Host for WasmState {
             let release = ::github_releases::get_release_by_tag_name(
                 &repo,
                 &tag,
-                self.host.http_client.clone(),
+                self.authorized_http_client("https://api.github.com")
+                    .await?,
             )
             .await?;
             Ok(release.into())
@@ -945,7 +1147,8 @@ impl process::Host for WasmState {
         maybe!(async {
             self.capability_granter
                 .grant_exec(&command.command, &command.args)?;
-
+            self.authorize_program(&command.command, &command.args)
+                .await?;
             let output = util::command::new_command(command.command.as_str())
                 .args(&command.args)
                 .envs(command.env)
@@ -1083,8 +1286,8 @@ impl ExtensionImports for WasmState {
                 .await?;
 
             let mut response = self
-                .host
-                .http_client
+                .authorized_http_client(&url)
+                .await?
                 .get(&url, Default::default(), true)
                 .await
                 .context("downloading release")?;

@@ -1,11 +1,11 @@
 ---
-title: Themes - Zed
-description: Browse, install, and create themes for Zed. Includes built-in themes and community theme extensions.
+title: Themes - QMR Zed
+description: Browse, install, and create themes for QMR Zed. Includes built-in themes and community theme extensions.
 ---
 
 # Themes
 
-Zed comes with a number of built-in themes, with more themes available as extensions.
+QMR Zed comes with a number of built-in themes, with more themes available as extensions.
 
 QMR Zed defaults to **Claude Light** and **Claude Dark**, switching with your
 system appearance. Both use warm neutral surfaces and terracotta accents across
@@ -20,23 +20,22 @@ Navigating through the theme list by moving up and down will change the theme in
 
 ## Installing New Themes
 
-You can find hundreds of different theme options in Zed's extensions store, which you can access via the command palette with {#action zed::Extensions} or the [Zed website](https://zed.dev/extensions?filter=themes).
+To install more themes, open {#action zed::Extensions}, select **Zed Marketplace**, and filter by theme. See [installing extensions](./extensions/installing-extensions.md).
 
-Many popular themes have been ported to Zed, and if you're struggling to choose one, visit [zed-themes.com](https://zed-themes.com), a third-party gallery with visible previews for many of them.
+Preview community themes for the upstream Zed editor at [zed-themes.com](https://zed-themes.com), a third-party gallery.
 
 ## Build Your Theme
 
-You can use [Zed's Theme Builder](https://zed.dev/theme-builder) to design your own custom theme based on an existing one.
+You can use the upstream [Zed Theme Builder](https://zed.dev/theme-builder) to design a custom theme based on an existing one.
 
-This tool lets you fine-tune and preview how every surface in the Zed app will look.
-You can then export the JSON for [local use](./themes.md#local-themes) or for [publishing in Zed's extension store](./extensions/themes.md).
+Export the JSON for [local use](./themes.md#local-themes) or include it in a [theme extension](./extensions/themes.md).
 
 ## Configuring a Theme
 
 Your selected theme is stored in your settings file.
 You can open your settings file from the command palette with {#action zed::OpenSettingsFile} (bound to {#kb zed::OpenSettingsFile}).
 
-By default, Zed maintains two themes: one for light mode and one for dark mode.
+By default, QMR Zed maintains two themes: one for light mode and one for dark mode.
 You can set the mode to `"dark"` or `"light"` to ignore the current system mode.
 
 ```json [settings]
@@ -115,11 +114,11 @@ For example, add the following to your `settings.json` if you wish to override t
 To see a comprehensive list of captures (like `comment` and `comment.doc`) see [Language Extensions: Syntax highlighting](./extensions/languages.md#syntax-highlighting).
 
 To see a list of available theme attributes look at the JSON file for your theme.
-For example, [assets/themes/one/one.json](https://github.com/zed-industries/zed/blob/main/assets/themes/one/one.json) for the default One Dark and One Light themes.
+For example, see [the bundled Claude themes](https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/assets/themes/claude/claude.json).
 
 ## Local Themes {#local-themes}
 
-Store new themes locally by placing them in the `~/.config/zed/themes` directory (macOS and Linux) or `%USERPROFILE%\AppData\Roaming\Zed\themes\` (Windows).
+Put theme files in the `themes` folder under [your QMR Zed settings directory](./installation.md#data-directories).
 
 For example, to create a new theme called `my-cool-theme`, create a file called `my-cool-theme.json` in that directory.
-It will be available in the theme selector the next time Zed loads.
+It will be available in the theme selector the next time QMR Zed loads.

@@ -6,6 +6,6 @@
       mkZed = import ../toolchain.nix { inherit inputs; };
     in
     {
-      zed-editor = mkZed final;
+      qmrzed-editor = mkZed final;
     };
 }

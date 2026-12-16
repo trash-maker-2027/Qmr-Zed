@@ -1,15 +1,14 @@
 ---
 title: Go
-description: "Configure Go language support in Zed, including language servers, formatting, and debugging."
+description: Configure Go language support in QMR Zed.
 ---
 
 # Go
 
-Go support is available natively in Zed.
+Go support is available natively in QMR Zed.
 
 - Tree-sitter: [tree-sitter/tree-sitter-go](https://github.com/tree-sitter/tree-sitter-go)
 - Language Server: [golang/tools/tree/master/gopls](https://github.com/golang/tools/tree/master/gopls)
-- Debug Adapter: [delve](https://github.com/go-delve/delve)
 
 ## Setup
 
@@ -44,7 +43,7 @@ If `gopls` is not found you will likely need to add `export PATH="$PATH:$HOME/go
 
 ## Inlay Hints
 
-Zed sets the following initialization options for inlay hints:
+QMR Zed sets the following initialization options for inlay hints:
 
 ```json
 "hints": {
@@ -58,7 +57,7 @@ Zed sets the following initialization options for inlay hints:
 }
 ```
 
-to make the language server send back inlay hints when Zed has them enabled in the settings.
+to make the language server send back inlay hints when QMR Zed has them enabled in the settings.
 
 Use
 
@@ -80,7 +79,7 @@ See [gopls inlayHints documentation](https://github.com/golang/tools/blob/master
 
 ## Code Lens
 
-Zed enables the `test` code lens for `gopls` by default. This shows "run test" and "run benchmark" links above `Test` and `Benchmark` functions in `*_test.go` files. To use them, enable the `code_lens` setting:
+QMR Zed enables the `test` code lens for `gopls` by default. This shows "run test" and "run benchmark" links above `Test` and `Benchmark` functions in `*_test.go` files. To use them, enable the `code_lens` setting:
 
 ```json [settings]
 {

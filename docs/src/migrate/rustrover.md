@@ -1,41 +1,21 @@
 ---
-title: How to Migrate from RustRover to Zed
-description: "Guide for migrating from RustRover to Zed, including settings and keybindings."
+title: How to Migrate from RustRover to QMR Zed
+description: "Guide for migrating from RustRover to QMR Zed, including settings and keybindings."
 ---
 
-# How to Migrate from RustRover to Zed
+# How to Migrate from RustRover to QMR Zed
 
 This guide covers keybindings, settings, and the differences you'll encounter as a Rust developer switching from RustRover.
 
-## Install Zed
+## Install QMR Zed
 
-Zed is available on macOS, Windows, and Linux.
-
-For macOS, you can download it from zed.dev/download, or install via Homebrew:
-
-```sh
-brew install --cask zed
-```
-
-For Windows, download the installer from zed.dev/download, or install via winget:
-
-```sh
-winget install Zed.Zed
-```
-
-For most Linux users, the easiest way to install Zed is through our installation script:
-
-```sh
-curl -f https://zed.dev/install.sh | sh
-```
-
-After installation, you can launch Zed from your Applications folder (macOS), Start menu (Windows), or directly from the terminal using:
-`zed .`
-This opens the current directory in Zed.
+Follow the [installation guide](../installation.md), then run `qmrzed .` to
+open a directory from your terminal. You can use QMR Zed without a Zed
+account. Your existing editor and its settings are not replaced.
 
 ## Set Up the JetBrains Keymap
 
-If you're coming from RustRover, the fastest way to feel at home is to use the JetBrains keymap. During onboarding, you can select it as your base keymap. If you missed that step, you can change it anytime:
+If you're coming from RustRover, the fastest way to feel at home is to use the JetBrains keymap. Choose it in the Settings Editor:
 
 1. Open Settings with `Cmd+,` (macOS) or `Ctrl+,` (Linux/Windows)
 2. Search for `Base Keymap`
@@ -51,7 +31,7 @@ You can configure most settings in the Settings Editor ({#kb zed::OpenSettings})
 
 Settings RustRover users typically configure first:
 
-| Zed Setting             | What it does                                                                    |
+| QMR Zed Setting         | What it does                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------- |
 | `format_on_save`        | Auto-format when saving. Set to `"on"` to enable (uses rustfmt by default).     |
 | `soft_wrap`             | Wrap long lines. Options: `"none"`, `"editor_width"`, `"preferred_line_length"` |
@@ -59,20 +39,20 @@ Settings RustRover users typically configure first:
 | `inlay_hints`           | Show type hints, parameter names, and chaining hints inline.                    |
 | `relative_line_numbers` | Useful if you're coming from IdeaVim.                                           |
 
-Zed also supports per-project settings. Create a `.zed/settings.json` file in your project root to override global settings for that project.
+QMR Zed also supports per-project settings. Create a `.zed/settings.json` file in your project root to override global settings for that project.
 
 > **Tip:** If you're joining an existing project, check `format_on_save` before making your first commit. Otherwise you might accidentally reformat an entire file when you only meant to change one line.
 
 ## Open or Create a Project
 
-After setup, press `Cmd+Shift+O` (with JetBrains keymap) to open a folder. This becomes your workspace in Zed.
+After setup, press `Cmd+Shift+O` (with JetBrains keymap) to open a folder. This becomes your workspace in QMR Zed.
 
 To start a new project, use Cargo from the terminal:
 
 ```sh
 cargo new my_project
 cd my_project
-zed .
+qmrzed .
 ```
 
 Or for a library:
@@ -81,8 +61,8 @@ Or for a library:
 cargo new --lib my_library
 ```
 
-You can also launch Zed from the terminal inside any existing Cargo project with:
-`zed .`
+You can also launch QMR Zed from the terminal inside any existing Cargo project with:
+`qmrzed .`
 
 Once inside a project:
 
@@ -94,7 +74,7 @@ Open buffers appear as tabs across the top. The Project Panel shows your file tr
 
 ## Differences in Keybindings
 
-If you chose the JetBrains keymap during onboarding, most of your shortcuts should already feel familiar. Here's a quick reference for how Zed compares to RustRover.
+If you chose the JetBrains keymap during onboarding, most of your shortcuts should already feel familiar. Here's a quick reference for how QMR Zed compares to RustRover.
 
 ### Common Shared Keybindings
 
@@ -121,22 +101,20 @@ If you chose the JetBrains keymap during onboarding, most of your shortcuts shou
 | Go Back / Forward             | `Cmd + [` / `Cmd + ]`      |
 | Toggle Breakpoint             | `Ctrl + F8`                |
 
-### Different Keybindings (RustRover → Zed)
+### Different Keybindings (RustRover → QMR Zed)
 
-| Action                 | RustRover   | Zed (JetBrains keymap)   |
-| ---------------------- | ----------- | ------------------------ |
-| File Structure         | `Cmd + F12` | `Cmd + F12` (outline)    |
-| Navigate to Next Error | `F2`        | `F2`                     |
-| Run                    | `Ctrl + R`  | `Ctrl + Alt + R` (tasks) |
-| Debug                  | `Ctrl + D`  | `Alt + Shift + F9`       |
-| Stop                   | `Cmd + F2`  | `Ctrl + F2`              |
-| Expand Macro           | `Alt+Enter` | `Cmd + Shift + M`        |
+| Action                 | RustRover   | QMR Zed (JetBrains keymap) |
+| ---------------------- | ----------- | -------------------------- |
+| File Structure         | `Cmd + F12` | `Cmd + F12` (outline)      |
+| Navigate to Next Error | `F2`        | `F2`                       |
+| Stop                   | `Cmd + F2`  | `Ctrl + F2`                |
+| Expand Macro           | `Alt+Enter` | `Cmd + Shift + M`          |
 
-### Unique to Zed
+### Unique to QMR Zed
 
 | Action            | Shortcut                   | Notes                          |
 | ----------------- | -------------------------- | ------------------------------ |
-| Toggle Right Dock | `Cmd + R`                  | Agent panel, notifications     |
+| Toggle Right Dock | `Cmd + R`                  | Project and Git panels         |
 | Split Panes       | `Cmd + K`, then arrow keys | Create splits in any direction |
 
 ### How to Customize Keybindings
@@ -146,25 +124,25 @@ If you chose the JetBrains keymap during onboarding, most of your shortcuts shou
 
 This opens a list of all available bindings. You can override individual shortcuts or remove conflicts.
 
-Zed also supports key sequences (multi-key shortcuts).
+QMR Zed also supports key sequences (multi-key shortcuts).
 
 ## Differences in User Interfaces
 
 ### Different Analysis Engines
 
-RustRover uses its own proprietary code analysis engine for Rust intelligence. Zed uses rust-analyzer via the Language Server Protocol (LSP).
+RustRover uses its own proprietary code analysis engine for Rust intelligence. QMR Zed uses rust-analyzer via the Language Server Protocol (LSP).
 
 What this means for you:
 
-- **Completions, go-to-definition, find usages, type inference** — All available in Zed via rust-analyzer
-- **Macro expansion** — Available in both (use `Cmd+Shift+M` in Zed)
+- **Completions, go-to-definition, find usages, type inference** — All available in QMR Zed via rust-analyzer
+- **Macro expansion** — Available in both (use `Cmd+Shift+M` in QMR Zed)
 - **Inlay hints** — Both support type hints, parameter hints, and chaining hints
 
 Where you might notice differences:
 
 - Some refactorings available in RustRover may not have rust-analyzer equivalents
-- RustRover-specific inspections (beyond Clippy) won't exist in Zed
-- rust-analyzer is configured via JSON in Zed, not through a GUI
+- RustRover-specific inspections (beyond Clippy) won't exist in QMR Zed
+- rust-analyzer is configured via JSON in QMR Zed, not through a GUI
 
 **How to adapt:**
 
@@ -174,13 +152,13 @@ Where you might notice differences:
 
 ### Project Configuration
 
-Both editors store per-project configuration in a hidden folder. RustRover uses `.idea` (with XML files), Zed uses `.zed` (with JSON files).
+Both editors store per-project configuration in a hidden folder. RustRover uses `.idea` (with XML files), QMR Zed uses `.zed` (with JSON files).
 
 Run builds and tests from the workspace terminal using the project’s normal commands.
 
-**No Cargo tool window.** RustRover provides a visual tree of your workspace members, targets, features, and dependencies. Zed doesn't have this. You work with `Cargo.toml` and the Cargo CLI directly.
+**No Cargo tool window.** RustRover provides a visual tree of your workspace members, targets, features, and dependencies. QMR Zed doesn't have this. You work with `Cargo.toml` and the Cargo CLI directly.
 
-**Toolchain management is external.** RustRover lets you select and switch toolchains in its settings UI. In Zed, you manage toolchains through `rustup`.
+**Toolchain management is external.** RustRover lets you select and switch toolchains in its settings UI. In QMR Zed, you manage toolchains through `rustup`.
 
 **Configuration is opt-in.** RustRover auto-generates `.idea` when you open a project. Create `.zed/settings.json` as needed for project-specific editor settings.
 
@@ -192,108 +170,55 @@ Open the workspace terminal with {#kb:jetbrains workspace_terminal::Toggle} and 
 
 RustRover's Cargo tool window provides visual access to your project's targets, dependencies, and common Cargo commands. You can run builds, tests, and benchmarks with a click.
 
-Zed doesn't have a Cargo GUI. You work with Cargo through:
+QMR Zed doesn't have a Cargo GUI. You work with Cargo through:
 
 - **Terminal** — Run any Cargo command directly
-- **Tasks** — Define shortcuts for common commands
 - **Gutter icons** — Run tests and binaries with clickable icons
 
 **How to adapt:**
 
 - Get comfortable with Cargo CLI commands: `cargo build`, `cargo run`, `cargo test`, `cargo clippy`, `cargo doc`
-- Use tasks for commands you run frequently
 - For dependency management, edit `Cargo.toml` directly (rust-analyzer provides completions for crate names and versions)
 
 ### Tool Windows vs. Docks
 
-RustRover organizes auxiliary views into numbered tool windows (Project = 1, Cargo = Alt+1, Terminal = Alt+F12, etc.). Zed uses a similar concept called "docks":
+RustRover organizes auxiliary views into numbered tool windows (Project = 1, Cargo = Alt+1, Terminal = Alt+F12, etc.). QMR Zed uses a similar concept called "docks":
 
-| RustRover Tool Window | Zed Equivalent | Shortcut (JetBrains keymap) |
-| --------------------- | -------------- | --------------------------- |
-| Project (1)           | Project Panel  | `Cmd + 1`                   |
-| Git (9 or Cmd+0)      | Git Panel      | `Cmd + 0`                   |
-| Terminal (Alt+F12)    | Terminal Panel | `Alt + F12`                 |
-| Structure (7)         | Outline Panel  | `Cmd + 7`                   |
-| Problems (6)          | Diagnostics    | `Cmd + 6`                   |
-| Debug (5)             | Debug Panel    | `Cmd + 5`                   |
+| RustRover Tool Window | QMR Zed Equivalent | Shortcut (JetBrains keymap) |
+| --------------------- | ------------------ | --------------------------- |
+| Project (1)           | Project Panel      | `Cmd + 1`                   |
+| Git (9 or Cmd+0)      | Git Panel          | `Cmd + 0`                   |
+| Terminal (Alt+F12)    | Workspace terminal | `Alt + F12`                 |
+| Structure (7)         | Outline Panel      | `Cmd + 7`                   |
+| Problems (6)          | Diagnostics        | `Cmd + 6`                   |
 
-Zed has three dock positions: left, bottom, and right. Panels can be moved between docks by dragging or through settings.
+QMR Zed has three dock positions: left, bottom, and right. Panels can be moved between docks by dragging or through settings.
 
-Note that there's no dedicated Cargo tool window in Zed. Use the terminal or define tasks for your common Cargo commands.
+Run Cargo commands in the workspace terminal.
 
 ## Running tests
 
 Run the project’s test command in a [workspace terminal](../workspace-terminals.md).
 
-### Extensions vs. Plugins
+### Extensions
 
-RustRover has a full JetBrains plugin catalog.
+Open {#action zed::Extensions} to view installed extensions. To search for
+a language or theme online, choose **Zed Marketplace**. Installation and
+updates are [manual](../extensions/installing-extensions.md).
+Run project commands and tests in a [workspace terminal](../workspace-terminals.md).
 
-Zed's extension catalog is smaller and more focused:
+### What's Not in QMR Zed
 
-- Language support and syntax highlighting
-- Themes
-- Context servers
-
-Several features that might require plugins in other editors are built into Zed:
-
-- Real-time collaboration with voice chat
-- AI coding assistance
-- Built-in terminal
-- Task runner
-- rust-analyzer integration
-- rustfmt formatting
-
-### What's Not in Zed
-
-Here's what RustRover offers that Zed doesn't have:
+Here's what RustRover offers that QMR Zed doesn't have:
 
 - **Profiler integration** — Use `cargo flamegraph`, `perf`, or external profiling tools
 - **Database tools** — Use DataGrip, DBeaver, or TablePlus
 - **HTTP Client** — Use tools like `curl`, `httpie`, or Postman
 - **Coverage visualization** — Use `cargo tarpaulin` or `cargo llvm-cov` externally
 
-## A Note on Licensing and Telemetry
-
-On licensing and telemetry:
-
-- **Zed is open source** (primarily GPL-licensed, with Apache-licensed components)
-- **Telemetry is optional** and can be disabled during onboarding or in settings
-
-## Collaboration in Zed vs. RustRover
-
-RustRover offers Code With Me as a separate feature for collaboration. Zed has collaboration built into the core experience.
-
-- Open the Collab Panel in the left dock
-- Create a channel and [invite your collaborators](https://zed.dev/docs/collaboration#inviting-a-collaborator) to join
-- [Share your screen or your codebase](https://zed.dev/docs/collaboration#share-a-project) directly
-
-Once connected, you'll see each other's cursors, selections, and edits in real time. Voice chat is included. There's no need for separate tools or third-party logins.
-
-## Using AI in Zed
-
-Zed has built-in AI features. If you've used JetBrains AI Assistant, here's how to get set up.
-
-### Configuring GitHub Copilot
-
-1. Open Settings with `Cmd+,` (macOS) or `Ctrl+,` (Linux/Windows)
-2. Navigate to **AI → Edit Predictions**
-3. Click **Configure** next to "Configure Providers"
-4. Under **GitHub Copilot**, click **Sign in to GitHub**
-
-Once signed in, just start typing. Zed will offer suggestions inline for you to accept.
-
-### Additional AI Options
-
-To use other AI models in Zed, you have several options:
-
-- Use Zed's hosted models, with higher rate limits. Requires [authentication](https://zed.dev/docs/authentication) and access through [Zed Pro](https://zed.dev/docs/account/zed-hosted-models.html).
-- Bring your own [API keys](https://zed.dev/docs/ai/use-api-access.html), no authentication needed
-- Use [External Agents like Claude Agent](https://zed.dev/docs/ai/external-agents.html)
-
 ## Advanced Config and Productivity Tweaks
 
-Zed exposes advanced settings for power users who want to fine-tune their environment.
+QMR Zed exposes advanced settings for power users who want to fine-tune their environment.
 
 Here are a few useful tweaks for Rust developers:
 
@@ -378,10 +303,8 @@ If you work with multiple Cargo projects that aren't in a workspace, you can tel
 
 ## Next Steps
 
-Now that you're set up, here are some resources to help you get the most out of Zed:
+Now that you're set up, here are some resources to help you get the most out of QMR Zed:
 
 - [All Settings](../reference/all-settings.md) — Customize settings, themes, and editor behavior
 - [Key Bindings](../key-bindings.md) — Learn how to customize and extend your keymap
-- [AI Features](../ai/overview.md) — Explore Zed's AI capabilities beyond code completion
-- [Collaboration](../collaboration/overview.md) — Share your projects and code together in real time
-- [Rust in Zed](../languages/rust.md) — Rust-specific setup and configuration
+- [Rust in QMR Zed](../languages/rust.md) — Rust-specific setup and configuration

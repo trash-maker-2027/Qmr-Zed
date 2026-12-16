@@ -4,12 +4,10 @@
 //! They are attached to a certain [`Anchor`], and display certain contents (usually, strings)
 //! between real text around that anchor.
 //!
-//! Inlay examples in Zed:
+//! Inlays in QMR Zed include:
 //! * inlay hints, received from LSP
-//! * inline values, shown in the debugger
-//! * inline predictions, showing the Zeta/Copilot/etc. predictions
+//! * inline results from a REPL session
 //! * document color values, if configured to be displayed as inlays
-//! * ... anything else, potentially.
 //!
 //! Editor uses [`crate::DisplayMap`] and [`crate::display_map::InlayMap`] to manage what's rendered inside the editor, using
 //! [`InlaySplice`] to update this state.
@@ -88,22 +86,6 @@ impl Inlay {
             id: InlayId::Color(id),
             position,
             content: InlayContent::Color(color.into()),
-        }
-    }
-
-    pub fn edit_prediction<T: Into<Rope>>(id: usize, position: Anchor, text: T) -> Self {
-        Self {
-            id: InlayId::EditPrediction(id),
-            position,
-            content: InlayContent::Text(text.into()),
-        }
-    }
-
-    pub fn debugger<T: Into<Rope>>(id: usize, position: Anchor, text: T) -> Self {
-        Self {
-            id: InlayId::DebuggerValue(id),
-            position,
-            content: InlayContent::Text(text.into()),
         }
     }
 

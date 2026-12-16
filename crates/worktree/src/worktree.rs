@@ -45,10 +45,7 @@ use postage::{
     prelude::{Sink as _, Stream as _},
     watch,
 };
-use rpc::{
-    AnyProtoClient,
-    proto::{self, split_worktree_update},
-};
+use rpc::{AnyProtoClient, proto};
 pub use settings::WorktreeId;
 use settings::{Settings, SettingsLocation, SettingsStore};
 use smallvec::{SmallVec, smallvec};
@@ -90,7 +87,7 @@ pub const FS_WATCH_LATENCY: Duration = Duration::from_millis(100);
 pub const ROOT_PATH_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// A set of local or remote files that are being opened as part of a project.
-/// Responsible for tracking related FS (for local)/collab (for remote) events and corresponding updates.
+/// Responsible for tracking filesystem and remote worktree events and corresponding updates.
 /// Stores git repositories data and the diagnostics for the file(s).
 ///
 /// Has an absolute path, and may be set to be visible in Zed UI or not.
@@ -151,7 +148,6 @@ pub struct LocalWorktree {
     visible: bool,
     next_entry_id: Arc<AtomicUsize>,
     settings: WorktreeSettings,
-    share_private_files: bool,
     scanning_enabled: bool,
     force_defer_watch: bool,
 }
@@ -173,7 +169,6 @@ pub struct RemoteWorktree {
     client: AnyProtoClient,
     file_scan_inclusions: PathMatcher,
     updates_tx: Option<UnboundedSender<proto::UpdateWorktree>>,
-    update_observer: Option<mpsc::UnboundedSender<proto::UpdateWorktree>>,
     snapshot_subscriptions: VecDeque<(usize, oneshot::Sender<()>)>,
     replica_id: ReplicaId,
     visible: bool,
@@ -282,6 +277,7 @@ struct BackgroundScannerState {
     watched_dir_abs_paths_by_entry_id: HashMap<ProjectEntryId, Arc<Path>>,
     path_prefixes_to_scan: HashSet<Arc<RelPath>>,
     paths_to_scan: HashSet<Arc<RelPath>>,
+    early_single_link_files: HashSet<ProjectEntryId>,
     removed_entries: RemovedEntries,
     changed_paths: Vec<Arc<RelPath>>,
     prev_snapshot: Snapshot,
@@ -580,7 +576,6 @@ impl Worktree {
             })
             .detach();
 
-            let share_private_files = false;
             if let Some(metadata) = metadata {
                 let mut entry = Entry::new(
                     RelPath::empty_arc(),
@@ -598,7 +593,7 @@ impl Worktree {
                         && let Some(file_name) = file_name.to_str()
                         && let Ok(path) = RelPath::from_unix_str(file_name)
                     {
-                        entry.is_private = !share_private_files && settings.is_path_private(path);
+                        entry.is_private = settings.is_path_private(path);
                         entry.is_hidden = settings.is_path_hidden(path);
                     }
                 }
@@ -609,7 +604,6 @@ impl Worktree {
             let (scan_requests_tx, scan_requests_rx) = async_channel::unbounded();
             let (path_prefixes_to_scan_tx, path_prefixes_to_scan_rx) = async_channel::unbounded();
             let mut worktree = LocalWorktree {
-                share_private_files,
                 next_entry_id,
                 snapshot,
                 is_scanning: watch::channel_with(true),
@@ -675,7 +669,6 @@ impl Worktree {
                 file_scan_inclusions: settings.parent_dir_scan_inclusions.clone(),
                 background_snapshot: background_snapshot.clone(),
                 updates_tx: Some(background_updates_tx),
-                update_observer: None,
                 snapshot_subscriptions: Default::default(),
                 visible: worktree.visible,
                 disconnected: false,
@@ -746,9 +739,6 @@ impl Worktree {
                                             PathChange::AddedOrUpdated,
                                         ));
                                     }
-                                }
-                                if let Some(tx) = &this.update_observer {
-                                    tx.unbounded_send(update).ok();
                                 }
                             }
                         };
@@ -893,28 +883,6 @@ impl Worktree {
         Some(File::for_entry(entry.clone(), cx.entity()))
     }
 
-    pub fn observe_updates<F, Fut>(&mut self, project_id: u64, cx: &Context<Worktree>, callback: F)
-    where
-        F: 'static + Send + Fn(proto::UpdateWorktree) -> Fut,
-        Fut: 'static + Send + Future<Output = bool>,
-    {
-        match self {
-            Worktree::Local(this) => this.observe_updates(project_id, cx, callback),
-            Worktree::Remote(this) => this.observe_updates(project_id, cx, callback),
-        }
-    }
-
-    pub fn stop_observing_updates(&mut self) {
-        match self {
-            Worktree::Local(this) => {
-                this.update_observer.take();
-            }
-            Worktree::Remote(this) => {
-                this.update_observer.take();
-            }
-        }
-    }
-
     pub fn wait_for_snapshot(
         &mut self,
         scan_id: usize,
@@ -922,14 +890,6 @@ impl Worktree {
         match self {
             Worktree::Local(this) => this.wait_for_snapshot(scan_id).boxed(),
             Worktree::Remote(this) => this.wait_for_snapshot(scan_id).boxed(),
-        }
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn has_update_observer(&self) -> bool {
-        match self {
-            Worktree::Local(this) => this.update_observer.is_some(),
-            Worktree::Remote(this) => this.update_observer.is_some(),
         }
     }
 
@@ -1326,7 +1286,7 @@ impl LocalWorktree {
     }
 
     pub fn is_path_private(&self, path: &RelPath) -> bool {
-        !self.share_private_files && self.settings.is_path_private(path)
+        self.settings.is_path_private(path)
     }
 
     pub fn fs_is_case_sensitive(&self) -> bool {
@@ -1363,7 +1323,6 @@ impl LocalWorktree {
         cx: &Context<Worktree>,
     ) {
         let snapshot = self.snapshot();
-        let share_private_files = self.share_private_files;
         let next_entry_id = self.next_entry_id.clone();
         let fs = self.fs.clone();
         let scanning_enabled = self.scanning_enabled;
@@ -1403,11 +1362,11 @@ impl LocalWorktree {
                         scanning_enabled,
                         path_prefixes_to_scan: Default::default(),
                         paths_to_scan: Default::default(),
+                        early_single_link_files: Default::default(),
                         removed_entries: RemovedEntries::default(),
                         changed_paths: Default::default(),
                     }),
                     phase: BackgroundScannerPhase::InitialScan,
-                    share_private_files,
                     settings,
                     watcher,
                     track_git_repositories,
@@ -2240,11 +2199,6 @@ impl LocalWorktree {
         });
     }
 
-    pub fn share_private_files(&mut self, cx: &Context<Worktree>) {
-        self.share_private_files = true;
-        self.restart_background_scanners(cx);
-    }
-
     pub fn update_abs_path_and_refresh(
         &mut self,
         new_path: Arc<SanitizedPath>,
@@ -2302,43 +2256,6 @@ impl RemoteWorktree {
                 .unbounded_send(update)
                 .expect("consumer runs to completion");
         }
-    }
-
-    fn observe_updates<F, Fut>(&mut self, project_id: u64, cx: &Context<Worktree>, callback: F)
-    where
-        F: 'static + Send + Fn(proto::UpdateWorktree) -> Fut,
-        Fut: 'static + Send + Future<Output = bool>,
-    {
-        let (tx, mut rx) = mpsc::unbounded();
-        let initial_update = self
-            .snapshot
-            .build_initial_update(project_id, self.id().to_proto());
-        self.update_observer = Some(tx);
-        cx.spawn(async move |this, cx| {
-            let mut update = initial_update;
-            'outer: loop {
-                // SSH projects use a special project ID of 0, and we need to
-                // remap it to the correct one here.
-                update.project_id = project_id;
-
-                for chunk in split_worktree_update(update) {
-                    if !callback(chunk).await {
-                        break 'outer;
-                    }
-                }
-
-                if let Some(next_update) = rx.next().await {
-                    update = next_update;
-                } else {
-                    break;
-                }
-            }
-            this.update(cx, |this, _| {
-                let this = this.as_remote_mut().unwrap();
-                this.update_observer.take();
-            })
-        })
-        .detach();
     }
 
     fn observed_snapshot(&self, scan_id: usize) -> bool {
@@ -4387,7 +4304,6 @@ struct BackgroundScanner {
     phase: BackgroundScannerPhase,
     watcher: Arc<dyn Watcher>,
     settings: WorktreeSettings,
-    share_private_files: bool,
     track_git_repositories: bool,
     /// Whether this is a single-file worktree (root is a file, not a directory).
     /// Used to determine if we should give up after repeated canonicalization failures.
@@ -4529,6 +4445,7 @@ impl BackgroundScanner {
         self.scan_dirs(true, scan_job_rx).await;
         {
             let mut state = self.state.lock().await;
+            state.early_single_link_files = HashSet::default();
             state.snapshot.completed_scan_id = state.snapshot.scan_id;
             if state.scanning_enabled {
                 let deferred_scan_dir_count = state.snapshot.deferred_scan_dir_count();
@@ -5666,10 +5583,12 @@ impl BackgroundScanner {
         }
 
         let mut state = self.state.lock().await;
-        // Ids are only reused from removed entries and from children loaded
-        // earlier. The initial scan has neither, so it skips the lookups.
-        let may_reuse_entry_ids = !state.removed_entries.is_empty()
-            || state.snapshot.child_entries(&job.path).next().is_some();
+        let has_loaded_children = state.snapshot.child_entries(&job.path).next().is_some();
+        if has_loaded_children && !state.early_single_link_files.is_empty() && !job.is_external {
+            self.reconcile_early_renames(&mut state, &job.path, &new_entries)
+                .await;
+        }
+        let may_reuse_entry_ids = !state.removed_entries.is_empty() || has_loaded_children;
         // Identify any subdirectories that should not be scanned.
         let mut job_ix = 0;
         for entry in &mut new_entries {
@@ -5705,6 +5624,51 @@ impl BackgroundScanner {
         }
 
         Ok(())
+    }
+
+    // A foreground open can load a file before read_dir finishes. If it was
+    // renamed meanwhile, publishing both paths would give the destination a
+    // second ID, and the queued watcher events would keep that ID instead.
+    async fn reconcile_early_renames(
+        &self,
+        state: &mut BackgroundScannerState,
+        parent: &RelPath,
+        entries: &[Entry],
+    ) {
+        let mut by_inode = HashMap::<u64, SmallVec<[&Entry; 2]>>::default();
+        for old in state.snapshot.child_entries(parent) {
+            if state.early_single_link_files.contains(&old.id) {
+                by_inode.entry(old.inode).or_default().push(old);
+            }
+        }
+        for entry in entries {
+            if let Some(matches) = by_inode.get_mut(&entry.inode) {
+                matches.push(entry);
+            }
+        }
+        let mut sources = Vec::new();
+        for matches in by_inode.into_values() {
+            // A symlink or a second hard link is not a rename.
+            let [old, new] = matches.as_slice() else {
+                continue;
+            };
+            if new.is_file()
+                && !new.is_fifo
+                && new.canonical_path.is_none()
+                && old.mtime.is_some()
+                && old.mtime == new.mtime
+                && old.path != new.path
+                && state.snapshot.entry_for_path(&new.path).is_none()
+            {
+                sources.push(old.path.clone());
+            }
+        }
+        for path in sources {
+            let source = state.snapshot.absolutize(&path);
+            if matches!(self.fs.metadata(&source).await, Ok(None)) {
+                state.remove_path_from_snapshot_and_unwatch(&path, self.watcher.as_ref(), true);
+            }
+        }
     }
 
     /// All list arguments should be sorted before calling this function
@@ -5782,6 +5746,19 @@ impl BackgroundScanner {
                         .await;
                     let is_external = !canonical_path.starts_with(&root_canonical_path);
                     let entry_id = state.entry_id_for(self.next_entry_id.as_ref(), path, &metadata);
+                    // After unlinking one of two names, the survivor has a
+                    // single link. Only the original stat can rule out aliases.
+                    if state.snapshot.completed_scan_id == 0 {
+                        if metadata.has_single_link
+                            && !metadata.is_dir
+                            && !metadata.is_symlink
+                            && !metadata.is_fifo
+                        {
+                            state.early_single_link_files.insert(entry_id);
+                        } else {
+                            state.early_single_link_files.remove(&entry_id);
+                        }
+                    }
                     let mut fs_entry = Entry::new(
                         path.clone(),
                         &metadata,
@@ -6317,7 +6294,7 @@ impl BackgroundScanner {
     }
 
     fn is_path_private(&self, path: &RelPath) -> bool {
-        !self.share_private_files && self.settings.is_path_private(path)
+        self.settings.is_path_private(path)
     }
 
     fn should_scan_directory(
@@ -7537,6 +7514,137 @@ mod tests {
         }
     }
 
+    fn scanner_for_test(
+        tree: &gpui::Entity<Worktree>,
+        phase: BackgroundScannerPhase,
+        cx: &mut TestAppContext,
+    ) -> (BackgroundScanner, mpsc::UnboundedReceiver<super::ScanState>) {
+        let (status_updates_tx, status_updates_rx) = mpsc::unbounded();
+        let scanner = tree.update(cx, |tree, cx| {
+            let tree = tree.as_local_mut().unwrap();
+            tree._background_scanner_tasks.clear();
+            BackgroundScanner {
+                state: async_lock::Mutex::new(BackgroundScannerState {
+                    snapshot: tree.snapshot.clone(),
+                    prev_snapshot: tree.snapshot.snapshot.clone(),
+                    symlink_paths_by_target: HashMap::default(),
+                    scanned_dirs: HashSet::default(),
+                    watched_dir_abs_paths_by_entry_id: HashMap::default(),
+                    path_prefixes_to_scan: HashSet::default(),
+                    paths_to_scan: HashSet::default(),
+                    early_single_link_files: HashSet::default(),
+                    removed_entries: RemovedEntries::default(),
+                    changed_paths: Vec::new(),
+                    scanning_enabled: true,
+                }),
+                fs: tree.fs.clone(),
+                fs_case_sensitive: tree.fs_case_sensitive,
+                status_updates_tx,
+                executor: cx.background_executor().clone(),
+                scan_requests_rx: async_channel::unbounded().1,
+                path_prefixes_to_scan_rx: async_channel::unbounded().1,
+                next_entry_id: tree.next_entry_id.clone(),
+                phase,
+                watcher: Arc::new(NullWatcher),
+                settings: tree.settings.clone(),
+                track_git_repositories: true,
+                is_single_file: false,
+                defer_watch: false,
+            }
+        });
+        (scanner, status_updates_rx)
+    }
+
+    #[gpui::test]
+    async fn initial_scan_distinguishes_renames_from_hard_link_deletions(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        for multiple_links in [false, true] {
+            let dir = util::test::TempTree::new(json!({".env": "value"}));
+            let source = dir.path().join(".env");
+            let alias = dir.path().join("public.env");
+            if multiple_links {
+                std::fs::hard_link(&source, &alias).unwrap();
+            }
+            let tree = Worktree::local(
+                dir.path(),
+                true,
+                fs::RealFs::new(None, cx.executor()),
+                Arc::default(),
+                true,
+                WorktreeId::from_proto(0),
+                &mut cx.to_async(),
+            )
+            .await
+            .unwrap();
+            let (scanner, _updates) =
+                scanner_for_test(&tree, BackgroundScannerPhase::InitialScan, cx);
+            scanner
+                .process_scan_request(
+                    ScanRequest {
+                        relative_paths: vec![rel_path(".env").into_arc()],
+                        done: SmallVec::new(),
+                    },
+                    true,
+                )
+                .await;
+            let opened = {
+                let state = scanner.state.lock().await;
+                assert_eq!(state.snapshot.completed_scan_id, 0);
+                assert!(
+                    state
+                        .snapshot
+                        .entry_for_path(rel_path("public.env"))
+                        .is_none()
+                );
+                state
+                    .snapshot
+                    .entry_for_path(rel_path(".env"))
+                    .unwrap()
+                    .clone()
+            };
+            assert!(opened.is_private);
+            if multiple_links {
+                std::fs::remove_file(source).unwrap();
+            } else {
+                std::fs::rename(&source, &alias).unwrap();
+            }
+            scanner
+                .scan_dir(&super::ScanJob {
+                    abs_path: Arc::from(dir.path()),
+                    path: rel_path("").into_arc(),
+                    ignore_stack: IgnoreStack::none(),
+                    scan_queue: async_channel::unbounded().0,
+                    ancestor_inodes: Default::default(),
+                    is_external: false,
+                })
+                .await
+                .unwrap();
+            let state = scanner.state.lock().await;
+            let remaining = state
+                .snapshot
+                .entry_for_path(rel_path("public.env"))
+                .unwrap();
+            assert_eq!(remaining.inode, opened.inode);
+            assert_eq!(remaining.mtime, opened.mtime);
+            assert!(!remaining.is_private);
+            if multiple_links {
+                assert_ne!(
+                    remaining.id, opened.id,
+                    "deleting a hard link is not a rename"
+                );
+            } else {
+                assert_eq!(
+                    remaining.id, opened.id,
+                    "a rename should preserve the open file"
+                );
+            }
+        }
+    }
+
     #[gpui::test]
     async fn test_ignore_update_preserves_refreshed_entries(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -7572,39 +7680,7 @@ mod tests {
             .unwrap();
             tree.read_with(cx, |tree, _| tree.as_local().unwrap().scan_complete())
                 .await;
-            let (status_updates_tx, _status_updates_rx) = mpsc::unbounded();
-            let scanner = tree.update(cx, |tree, cx| {
-                let tree = tree.as_local_mut().unwrap();
-                tree._background_scanner_tasks.clear();
-                BackgroundScanner {
-                    state: async_lock::Mutex::new(BackgroundScannerState {
-                        snapshot: tree.snapshot.clone(),
-                        prev_snapshot: tree.snapshot.snapshot.clone(),
-                        symlink_paths_by_target: HashMap::default(),
-                        scanned_dirs: HashSet::default(),
-                        watched_dir_abs_paths_by_entry_id: HashMap::default(),
-                        path_prefixes_to_scan: HashSet::default(),
-                        paths_to_scan: HashSet::default(),
-                        removed_entries: RemovedEntries::default(),
-                        changed_paths: Vec::new(),
-                        scanning_enabled: true,
-                    }),
-                    fs: fs.clone(),
-                    fs_case_sensitive: tree.fs_case_sensitive,
-                    status_updates_tx,
-                    executor: cx.background_executor().clone(),
-                    scan_requests_rx: async_channel::unbounded().1,
-                    path_prefixes_to_scan_rx: async_channel::unbounded().1,
-                    next_entry_id: tree.next_entry_id.clone(),
-                    phase: BackgroundScannerPhase::Events,
-                    watcher: Arc::new(NullWatcher),
-                    settings: tree.settings.clone(),
-                    share_private_files: tree.share_private_files,
-                    track_git_repositories: true,
-                    is_single_file: false,
-                    defer_watch: false,
-                }
-            });
+            let (scanner, _updates) = scanner_for_test(&tree, BackgroundScannerPhase::Events, cx);
             fs.insert_file(
                 path!("/root/.gitignore"),
                 if initially_ignored {

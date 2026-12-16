@@ -2,20 +2,40 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use extension::{ExtensionCapability, ExtensionManifest};
+use parking_lot::RwLock;
 use url::Url;
 
+#[derive(Clone)]
+pub struct GrantedCapabilities(Arc<RwLock<Vec<ExtensionCapability>>>);
+
+impl From<Vec<ExtensionCapability>> for GrantedCapabilities {
+    fn from(capabilities: Vec<ExtensionCapability>) -> Self {
+        Self(Arc::new(RwLock::new(capabilities)))
+    }
+}
+
+impl GrantedCapabilities {
+    pub fn update(&self, capabilities: &[ExtensionCapability]) {
+        capabilities.clone_into(&mut self.0.write());
+    }
+
+    fn allows(&self, check: impl Fn(&ExtensionCapability) -> bool) -> bool {
+        self.0.read().iter().any(check)
+    }
+}
+
 pub struct CapabilityGranter {
-    granted_capabilities: Vec<ExtensionCapability>,
+    granted_capabilities: GrantedCapabilities,
     manifest: Arc<ExtensionManifest>,
 }
 
 impl CapabilityGranter {
     pub fn new(
-        granted_capabilities: Vec<ExtensionCapability>,
+        granted_capabilities: impl Into<GrantedCapabilities>,
         manifest: Arc<ExtensionManifest>,
     ) -> Self {
         Self {
-            granted_capabilities,
+            granted_capabilities: granted_capabilities.into(),
             manifest,
         }
     }
@@ -29,8 +49,7 @@ impl CapabilityGranter {
 
         let is_allowed = self
             .granted_capabilities
-            .iter()
-            .any(|capability| match capability {
+            .allows(|capability| match capability {
                 ExtensionCapability::ProcessExec(capability) => {
                     capability.allows(desired_command, desired_args)
                 }
@@ -49,8 +68,7 @@ impl CapabilityGranter {
     pub fn grant_download_file(&self, desired_url: &Url) -> Result<()> {
         let is_allowed = self
             .granted_capabilities
-            .iter()
-            .any(|capability| match capability {
+            .allows(|capability| match capability {
                 ExtensionCapability::DownloadFile(capability) => capability.allows(desired_url),
                 _ => false,
             });
@@ -67,8 +85,7 @@ impl CapabilityGranter {
     pub fn grant_npm_install_package(&self, package_name: &str) -> Result<()> {
         let is_allowed = self
             .granted_capabilities
-            .iter()
-            .any(|capability| match capability {
+            .allows(|capability| match capability {
                 ExtensionCapability::NpmInstallPackage(capability) => {
                     capability.allows(package_name)
                 }

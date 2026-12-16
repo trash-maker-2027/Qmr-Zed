@@ -1155,9 +1155,9 @@ impl Editor {
 
             if let Some(url) = url {
                 cx.update(|window, cx| {
-                    if parse_zed_link(&url, cx).is_some() {
+                    if release_channel::app_link_path(&url).is_some() {
                         window.dispatch_action(
-                            Box::new(zed_actions::OpenZedUrl { url: url.into() }),
+                            Box::new(zed_actions::OpenQmrZedUrl { url: url.into() }),
                             cx,
                         );
                     } else {
@@ -1823,9 +1823,9 @@ impl Editor {
                 match first_url_or_file {
                     Some(Either::Left(url)) => {
                         cx.update(|window, cx| {
-                            if parse_zed_link(&url, cx).is_some() {
+                            if release_channel::app_link_path(&url).is_some() {
                                 window.dispatch_action(
-                                    Box::new(zed_actions::OpenZedUrl { url: url.into() }),
+                                    Box::new(zed_actions::OpenQmrZedUrl { url: url.into() }),
                                     cx,
                                 );
                             } else {
@@ -2176,7 +2176,6 @@ impl Editor {
             return None;
         }
 
-        let capability = workspace.project().read(cx).capability();
         let mut ranges = <Vec<Range<Anchor>>>::new();
 
         // a key to find existing multibuffer editors with the same set of locations
@@ -2184,7 +2183,7 @@ impl Editor {
         let mut key = (title.clone(), vec![]);
         let excerpt_buffer = cx.new(|cx| {
             let key = &mut key.1;
-            let mut multibuffer = MultiBuffer::new(capability);
+            let mut multibuffer = MultiBuffer::new(language::Capability::ReadWrite);
             let mut sorted_locations = locations.into_iter().collect::<Vec<_>>();
             sorted_locations.sort_by_key(|(buffer, _)| buffer.read(cx).remote_id());
             for (buffer, mut ranges_for_buffer) in sorted_locations {

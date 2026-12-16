@@ -1,23 +1,25 @@
 ---
-title: Debugging Crashes
-description: "Guide to debugging crashes for Zed development."
+title: Debugging QMR Zed crashes
+description: Collect local diagnostics and inspect a crash without uploading reports.
 ---
 
-# Debugging Crashes
+# Debugging crashes
 
-When Zed panics or crashes, it sends a message to a sidecar process that inspects the editor's memory and creates a [minidump](https://chromium.googlesource.com/breakpad/breakpad/+/master/docs/getting_started_with_breakpad.md#the-minidump-file-format) in `~/Library/Logs/Zed` or `$XDG_DATA_HOME/zed/logs`. You can use this minidump to generate backtraces for all thread stacks.
+Start with {#action zed::OpenLog} or the [log directory](../installation.md#data-directories).
+QMR Zed doesn't upload logs, crash reports or minidumps. For a reproducible
+issue, run the editor under a debugger with symbols from the same build.
 
-If telemetry is enabled, Zed uploads these reports when you restart the app. Reports are sent to a [Slack channel](https://zed-industries.slack.com/archives/C0977J9MA1Y) and to [Sentry](https://zed-dev.sentry.io/issues) (both are Zed-staff-only).
+## Local minidumps
 
-These crash reports include useful data, but they are hard to read without spans or symbol information. You can still analyze them locally by downloading source and an unstripped binary (or separate symbols file) for your Zed release, then running:
+Set `ZED_GENERATE_MINIDUMPS=1` in the environment before starting the
+editor to enable the local crash handler. On supported platforms it writes
+a compressed `.dmp` in the logs directory when a crash is captured.
+Decompress a copy locally, substituting the path to the captured file:
 
 ```sh
-zstd -d ~/.local/share/zed/<uuid>.dmp -o minidump.dmp
-minidump-stackwalk minidump.dmp
+zstd -d path/to/session.dmp -o minidump.dmp
 ```
 
-Alongside the minidump in your logs directory, you should also see a `<uuid>.json` file with metadata such as the panic message, span, and system specs.
-
-## Using a Debugger
-
-If you can reproduce the crash consistently, use a debugger to inspect program state at the crash point.
+A dump may contain private file contents and credentials from process memory.
+Keep it local. When filing a [QMR Zed issue](https://github.com/trash-maker-2027/Qmr-Zed/issues/new/choose),
+describe the reproduction steps and include only the diagnostics you have reviewed.

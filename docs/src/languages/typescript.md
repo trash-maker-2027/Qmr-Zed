@@ -1,16 +1,15 @@
 ---
 title: TypeScript
-description: "Configure TypeScript language support in Zed, including language servers, formatting, and debugging."
+description: Configure TypeScript language support in QMR Zed.
 ---
 
 # TypeScript
 
-TypeScript and TSX support are available natively in Zed.
+TypeScript and TSX support are available natively in QMR Zed.
 
 - Tree-sitter: [tree-sitter/tree-sitter-typescript](https://github.com/tree-sitter/tree-sitter-typescript)
 - Language Server: [yioneko/vtsls](https://github.com/yioneko/vtsls)
 - Alternate Language Server: [typescript-language-server/typescript-language-server](https://github.com/typescript-language-server/typescript-language-server)
-- Debug Adapter: [vscode-js-debug](https://github.com/microsoft/vscode-js-debug)
 
 <!--
 TBD: Document the difference between Language servers
@@ -18,7 +17,7 @@ TBD: Document the difference between Language servers
 
 ## Language servers
 
-By default Zed uses [vtsls](https://github.com/yioneko/vtsls) for TypeScript, TSX, and JavaScript files.
+By default QMR Zed uses [vtsls](https://github.com/yioneko/vtsls) for TypeScript, TSX, and JavaScript files.
 Configure language servers in Settings ({#kb zed::OpenSettings}) under Languages > TypeScript/TSX/JavaScript, or add to your settings file:
 
 ```json [settings]
@@ -99,9 +98,9 @@ To get all the features (autocomplete, linting, etc.) from the [Tailwind CSS lan
 
 ## Inlay Hints
 
-Zed sets the following initialization options to make the language server send back inlay hints (that is, when Zed has inlay hints enabled in the settings).
+QMR Zed sets the following initialization options to make the language server send back inlay hints (that is, when QMR Zed has inlay hints enabled in the settings).
 
-You can override these settings in your Zed `settings.json` when using `typescript-language-server`:
+You can override these settings in your QMR Zed `settings.json` when using `typescript-language-server`:
 
 ```json [settings]
 {
@@ -191,7 +190,7 @@ When using `vtsls`:
 
 ## Code Lens
 
-Zed enables references and implementations code lenses for `vtsls` by default. These show reference counts and implementation counts above functions, classes, and interfaces. To use them, enable the `code_lens` setting:
+QMR Zed enables references and implementations code lenses for `vtsls` by default. These show reference counts and implementation counts above functions, classes, and interfaces. To use them, enable the `code_lens` setting:
 
 ```json [settings]
 {
@@ -236,5 +235,5 @@ You can override the default code lens settings in your `settings.json`:
 
 ## See also
 
-- [Zed Yarn documentation](./yarn.md) for a walkthrough of configuring your project to use Yarn.
-- [Zed Deno documentation](./deno.md)
+- [QMR Zed Yarn documentation](./yarn.md) for a walkthrough of configuring your project to use Yarn.
+- [QMR Zed Deno documentation](./deno.md)

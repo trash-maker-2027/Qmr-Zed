@@ -400,8 +400,7 @@ impl ProjectSearch {
         workspace: WeakEntity<Workspace>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let capability = project.read(cx).capability();
-        let excerpts = cx.new(|_| MultiBuffer::new(capability));
+        let excerpts = cx.new(|_| MultiBuffer::new(language::Capability::ReadWrite));
         let excerpts_subscription = Self::subscribe_to_excerpts(&excerpts, cx);
         let workspace_subscription = Self::subscribe_to_workspace(&workspace, cx);
 
@@ -1158,10 +1157,6 @@ impl Item for ProjectSearchView {
         last_query
             .filter(|query| !query.is_empty())
             .unwrap_or_else(|| "Project Search".into())
-    }
-
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        Some("Project Search Opened")
     }
 
     fn for_each_project_item(

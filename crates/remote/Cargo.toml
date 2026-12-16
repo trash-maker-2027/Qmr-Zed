@@ -39,7 +39,6 @@ serde_json.workspace = true
 settings.workspace = true
 settings_content.workspace = true
 smol.workspace = true
-telemetry.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 util.workspace = true
