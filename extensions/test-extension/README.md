@@ -1,5 +1,6 @@
 # Test Extension
 
-This is a test extension that we use in the tests for the `extension` crate.
+The [extension host](../../crates/extension_host) uses this fixture for
+integration tests and compilation benchmarks.
 
 Originally based off the Gleam extension.

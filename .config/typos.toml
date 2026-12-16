@@ -23,11 +23,6 @@ extend-exclude = [
     # There are some names in the test data that are incorrectly flagged as typos.
     "crates/git/test_data/blame_incremental_complex",
     "crates/git/test_data/golden/blame_incremental_complex.json",
-    # glsl isn't recognized by this tool.
-    "extensions/glsl/languages/glsl/",
-    # Protols is the name of the language server.
-    "extensions/proto/extension.toml",
-    "extensions/proto/src/language_servers/protols.rs",
     # Some typos in the base mdBook CSS.
     "docs/theme/css/",
     # File type extensions are not typos

@@ -11,7 +11,6 @@ BWRAP=${1:?usage: bwrap_smoke_test.sh /path/to/bwrap}
 # Resolve real binaries (works on NixOS, where /bin is mostly empty).
 CAT=$(command -v cat)
 TOUCH=$(command -v touch)
-SH=$(command -v sh)
 PY=$(command -v python3)
 
 # Bind enough of the host (read-only) for dynamically-linked helpers to run.

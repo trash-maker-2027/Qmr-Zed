@@ -5,7 +5,7 @@ description: Configure Proto language support in QMR Zed.
 
 # Proto
 
-Proto/proto3 (Protocol Buffers) support is available through the [Proto extension](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/extensions/proto).
+For Protocol Buffers (Proto and proto3) support, [install the Proto extension](../extensions/installing-extensions.md) from **Zed Marketplace**.
 
 - Tree-sitter: [coder3101/tree-sitter-proto](https://github.com/coder3101/tree-sitter-proto)
 - Language Servers: [protobuf-language-server](https://github.com/lasorda/protobuf-language-server)

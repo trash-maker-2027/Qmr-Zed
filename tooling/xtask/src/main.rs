@@ -18,10 +18,6 @@ enum CliCommand {
     Licenses(tasks::licenses::LicensesArgs),
     /// Checks that packages conform to a set of standards.
     PackageConformity(tasks::package_conformity::PackageConformityArgs),
-    /// Runs the Linux Bubblewrap sandboxing NixOS VM tests.
-    SandboxTests(tasks::sandbox_tests::SandboxTestsArgs),
-    /// Runs the Windows WSL Bubblewrap sandbox behavior tests.
-    WslSandboxTests(tasks::wsl_sandbox_tests::WslSandboxTestsArgs),
     CheckWorkflows(tasks::workflow_checks::WorkflowValidationArgs),
 }
 
@@ -34,8 +30,6 @@ fn main() -> Result<()> {
         CliCommand::PackageConformity(args) => {
             tasks::package_conformity::run_package_conformity(args)
         }
-        CliCommand::SandboxTests(args) => tasks::sandbox_tests::run_sandbox_tests(args),
-        CliCommand::WslSandboxTests(args) => tasks::wsl_sandbox_tests::run_wsl_sandbox_tests(args),
         CliCommand::CheckWorkflows(args) => tasks::workflow_checks::validate(args),
     }
 }

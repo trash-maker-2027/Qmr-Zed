@@ -58,7 +58,6 @@ members = [
     "crates/grammars",
     "crates/html_to_markdown",
     "crates/http_client_tls",
-    "crates/http_proxy",
     "crates/icons",
     "crates/image_viewer",
     "crates/input_latency_ui",
@@ -123,14 +122,12 @@ members = [
     "crates/settings_macros",
     "crates/settings_profile_selector",
     "crates/settings_ui",
-    "crates/shell_command_parser",
     "crates/sidebar",
     "crates/snippet",
     "crates/snippet_provider",
     "crates/snippets_ui",
     "crates/sqlez",
     "crates/sqlez_macros",
-    "crates/streaming_diff",
     "crates/svg_preview",
     "crates/syntax_theme",
     "crates/system_specs",
@@ -173,9 +170,6 @@ members = [
     # Extensions
     #
 
-    "extensions/glsl",
-    "extensions/html",
-    "extensions/proto",
     "extensions/test-extension",
 
     #
@@ -395,7 +389,6 @@ async_zip = { version = "0.0.18", features = ["deflate", "deflate64"] }
 base64 = "0.22"
 betlang = "0.1.1"
 bitflags = "2.6.0"
-brush-parser = "0.3"
 bytes = "1.0"
 cargo_metadata = "0.23"
 cargo_toml = "0.21"
@@ -434,9 +427,7 @@ heapless = "0.9.2"
 heck = "0.5"
 html5ever = "0.39"
 http = "1.1"
-httparse = "1.10"
 human_bytes = "0.4.1"
-idna = "1.0"
 ignore = "0.4.22"
 # image's default features minus "avif", which only adds an encoder (rav1e);
 # decoding AVIF would additionally need the non-default "avif-native" feature.
@@ -529,7 +520,6 @@ proptest-derive = "0.8.0"
 prost = "0.14"
 prost-build = { version = "0.14", default-features = false }
 protox = "0.9"
-proxyvars = "0.2"
 pulldown-cmark = { version = "0.13.0", default-features = false }
 quick-xml = "0.41"
 quote = "1.0.9"

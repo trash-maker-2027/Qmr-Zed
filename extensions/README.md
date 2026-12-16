@@ -1,12 +1,12 @@
-# Extension sources in QMR Zed
+# Extension testing in QMR Zed
 
-These directories contain source examples inherited from
-[upstream Zed](https://github.com/zed-industries/zed/tree/main/extensions) and
-fixtures for testing the [Zed extension API](../crates/extension_api).
-Keep the original authors and licenses when modifying an extension.
+The [test extension](test-extension) exercises the
+[Zed extension API](../crates/extension_api) in tests and benchmarks.
+QMR Zed doesn't install it on startup.
 
-Built-in languages are in [crates/languages/src](../crates/languages/src).
-An extension's presence here does not install it on startup.
+See [upstream Zed](https://github.com/zed-industries/zed/tree/main/extensions)
+for extension source examples. Built-in languages are in
+[crates/languages/src](../crates/languages/src).
 
 - [Install and update extensions manually](../docs/src/extensions/installing-extensions.md)
 - [Build and load a development extension](../docs/src/extensions/developing-extensions.md)

@@ -1,3 +1,29 @@
+(() => {
+  const oldPage = /\/extensions\/developing-extensions(?:\.html)?\/?$/;
+  if (!oldPage.test(window.location.pathname)) return;
+
+  const publishingAnchors = new Set([
+    "#extension-publishing-prerequisites",
+    "#extension-license-requirements",
+    "#forking-and-cloning-the-repo",
+    "#publishing-your-extension",
+    "#updating-an-extension",
+  ]);
+  const redirectPublishingLink = () => {
+    if (!publishingAnchors.has(window.location.hash)) return;
+    const destination = new URL(window.location.href);
+    destination.pathname = destination.pathname.replace(
+      oldPage,
+      "/extensions.html",
+    );
+    destination.hash = "publishing-to-the-upstream-registry";
+    window.location.replace(destination.href);
+  };
+
+  redirectPublishingLink();
+  window.addEventListener("hashchange", redirectPublishingLink);
+})();
+
 function detectOS() {
   var userAgent = navigator.userAgent;
 
@@ -203,7 +229,9 @@ const copyPageActions = () => {
     document.querySelector("#content main .content-wrap") ||
     document.querySelector("#content > main");
 
-  const markdown = JSON.parse(document.getElementById("page-markdown").textContent);
+  const markdown = JSON.parse(
+    document.getElementById("page-markdown").textContent,
+  );
   if (markdown === null) {
     headerCopyMarkdownButton?.remove();
     return;
