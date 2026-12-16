@@ -1262,7 +1262,7 @@ Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}\shell\open\command"; ValueTyp
 
 [Code]
 var
-  InPlaceUpgrade: Boolean;
+  PreviousTasks: String;
 
 function WizardNotSilent(): Boolean;
 begin
@@ -1466,7 +1466,7 @@ end;
 
 procedure RemoveOwnedDesktopIcon();
 var
-  Path, Target, Arguments, Description: String;
+  Path, Target, Arguments, Description, WorkingDir, Hotkey, Icon: String;
   Shell, Shortcut: Variant;
 begin
   Path := ExpandConstant('{autodesktop}\{#AppName}.lnk');
@@ -1478,7 +1478,14 @@ begin
     Target := Shortcut.TargetPath;
     Arguments := Shortcut.Arguments;
     Description := Shortcut.Description;
+    WorkingDir := Shortcut.WorkingDirectory;
+    Hotkey := Shortcut.Hotkey;
+    Icon := Shortcut.IconLocation;
     if (CompareText(Target, ExpandConstant('{app}\{#AppExeName}.exe')) = 0) and
+       (CompareText(WorkingDir, ExpandConstant('{app}')) = 0) and
+       ((Icon = '') or (Icon = ',0') or
+        (CompareText(Icon, ExpandConstant('{app}\{#AppExeName}.exe,0')) = 0)) and
+       (Hotkey = '') and (Shortcut.WindowStyle = 1) and
        (Arguments = '') and (Description = '') then
       if not DeleteFile(Path) then
         Log('Could not remove the old QMR Zed desktop shortcut.');
@@ -1487,12 +1494,31 @@ begin
   end;
 end;
 
+procedure ReadPreviousTasks();
+var
+  Key, InstalledPath, Tasks: String;
+begin
+  // The same shortcut name and target can also belong to a user-created link.
+  // Read the previous selection before Setup replaces the uninstall record.
+  PreviousTasks := '';
+  Key := ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppId}_is1');
+  if RegQueryStringValue(HKCU, Key, 'Inno Setup: App Path', InstalledPath) and
+     (CompareText(InstalledPath, ExpandConstant('{app}')) = 0) and
+     RegQueryStringValue(HKCU, Key, 'Inno Setup: Selected Tasks', Tasks) then
+    PreviousTasks := ',' + Lowercase(Tasks) + ',';
+end;
+
+function TaskWasRemoved(TaskName: String): Boolean;
+begin
+  Result := (Pos(',' + TaskName + ',', PreviousTasks) > 0) and not WizardIsTaskSelected(TaskName);
+end;
+
 procedure RemoveDeselectedTasks();
 begin
   // The new uninstall log cannot remove components skipped by this upgrade.
-  if not WizardIsTaskSelected('desktopicon') then
+  if TaskWasRemoved('desktopicon') then
     RemoveOwnedDesktopIcon();
-  if not WizardIsTaskSelected('associatewithfiles') then begin
+  if TaskWasRemoved('associatewithfiles') then begin
 #include "remove-associations.iss"
   end;
 end;
@@ -1500,15 +1526,14 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
-    InPlaceUpgrade := FileExists(ExpandConstant('{app}\{#AppExeName}.exe'));
+    ReadPreviousTasks();
     if IsWindows11OrLater() then
       RemoveAppxPackage();
   end;
   if CurStep = ssPostInstall then
   begin
     RemoveOwnedProtocol('zed');
-    if InPlaceUpgrade then
-      RemoveDeselectedTasks();
+    RemoveDeselectedTasks();
     RemoveDeselectedContextMenus();
     if IsWindows11OrLater() then
       AddAppxPackage();

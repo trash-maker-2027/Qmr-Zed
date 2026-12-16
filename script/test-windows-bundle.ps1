@@ -112,12 +112,29 @@ function Test-UpgradeTaskCleanup([string]$Installer, $Definitions, [string]$Dire
         Assert-Equal @($generated -match $pattern).Count 1 "Remove only a known association: $extension"
     }
     Assert-Equal $Installer.Contains('#include "remove-associations.iss"') $true 'Compile matching file type cleanup'
-    Assert-Equal ($Installer -match "if not WizardIsTaskSelected\('associatewithfiles'\) then") $true 'Keep selected associations'
-    Assert-Equal ($Installer -match "if not WizardIsTaskSelected\('desktopicon'\) then") $true 'Keep the selected desktop icon'
+    Assert-Equal ($Installer -match 'ssInstall then begin\s+ReadPreviousTasks\(\);') $true 'Read the prior selection before replacing installer metadata'
+    Assert-Equal $Installer.Contains("Uninstall\{#AppId}_is1") $true 'Read only this channel'
+    Assert-Equal $Installer.Contains("'Inno Setup: App Path'") $true 'Check the previous installation directory'
+    Assert-Equal $Installer.Contains("CompareText(InstalledPath, ExpandConstant('{app}')) = 0") $true 'Keep tasks from other installations'
+    Assert-Equal $Installer.Contains("'Inno Setup: Selected Tasks'") $true 'Check the previous task selection'
+    foreach ($task in 'desktopicon', 'associatewithfiles') {
+        Assert-Equal $Installer.Contains("if TaskWasRemoved('$task') then") $true "Only remove a previously installed $task"
+    }
+    Assert-Equal ($Installer -match "Pos\(',' \+ TaskName \+ ',', PreviousTasks\) > 0\)\s+and not WizardIsTaskSelected\(TaskName\)") $true 'Check both task selections'
     Assert-Equal $Installer.Contains("CompareText(AppId, '{#AppUserId}') <> 0") $true 'Check the channel of the file class'
     Assert-Equal $Installer.Contains("DeleteMatchingValue(OpenWith, ProgId, '')") $true 'Remove only our Open With entry'
     Assert-Equal $Installer.Contains("CompareText(Target, ExpandConstant('{app}\{#AppExeName}.exe')) = 0") $true 'Check the shortcut target'
     Assert-Equal $Installer.Contains("(Arguments = '')") $true 'Preserve shortcuts with custom arguments'
+    Assert-Equal $Installer.Contains("(Hotkey = '')") $true 'Preserve shortcuts with hotkeys'
+    Assert-Equal $Installer.Contains("CompareText(WorkingDir, ExpandConstant('{app}')) = 0") $true 'Preserve a custom working directory'
+    Assert-Equal $Installer.Contains('Icon := Shortcut.IconLocation;') $true 'Check for customized shortcut icons'
+    Assert-Equal $Installer.Contains('(Shortcut.WindowStyle = 1)') $true 'Keep a custom window style'
+    $taskList = [regex]::Match($Installer, "PreviousTasks := '([^']+)' \+ Lowercase\(Tasks\) \+ '([^']+)';")
+    Assert-Equal $taskList.Success $true 'Check full task names, not substrings'
+    foreach ($prior in @('', 'associatewithfiles', 'mydesktopicon', 'desktopicon', 'DESKTOPICON,associatewithfiles')) {
+        $names = $taskList.Groups[1].Value + $prior.ToLowerInvariant() + $taskList.Groups[2].Value
+        Assert-Equal $names.Contains(',desktopicon,') ('desktopicon' -in ($prior -split ',')) "Previous selection: $prior"
+    }
     $guard = [regex]::Matches($Installer, "if not DeleteMatchingValue\(Key \+ '\\shell\\open\\command', '', ExpandConstant\('([^']+)'\)\) then\s+Exit;")
     Assert-Equal $guard.Count 2 'Protocols and file classes both require matching open commands'
     $app = "C:\Program Files\$($Definitions.AppName)"
