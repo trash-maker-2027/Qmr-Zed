@@ -73,22 +73,8 @@ download_linux() {
     [ -n "$expected" ] && [ "$actual" = "$expected" ] || fail "Checksum mismatch for $asset"
 }
 
-install_linux() {
-    [ -n "$archive" ] || download_linux
-    folder="$command_name.app"
-    desktop="share/applications/$app_id.desktop"
-    mkdir "$temp/unpack"
-    tar -xzf "$archive" -C "$temp/unpack" "$folder"
-    bundle="$temp/unpack/$folder"
-    [ ! -L "$bundle" ] && [ -x "$bundle/bin/qmrzed" ] && [ -x "$bundle/libexec/qmrzed-editor" ] &&
-        [ -f "$bundle/$desktop" ] || fail "Not a QMR Zed $channel bundle."
-    if [ -L "$app" ] || [ -e "$app" ]; then
-        [ ! -L "$app" ] && [ -f "$cli" ] && [ -f "$app/$desktop" ] ||
-            fail "Not replacing an unrelated installation: $app"
-    fi
-
+render_linux_launcher() {
     # GUI launchers may not inherit ~/.local/bin in PATH. Use the absolute CLI path.
-    mkdir -p "$local_dir/share/applications"
     QMR_APP_DIR="$app" awk '
         BEGIN {
             app = ENVIRON["QMR_APP_DIR"]
@@ -100,7 +86,41 @@ install_linux() {
         /^Exec=qmrzed / { print "Exec=\"" exec "\"" substr($0, 12); next }
         /^Icon=/ { print "Icon=" app "/share/icons/hicolor/512x512/apps/qmrzed.png"; next }
         { print }
-    ' "$bundle/$desktop" > "$temp/launcher.desktop"
+    ' "$1"
+}
+
+check_linux_installation() {
+    if [ -L "$app" ] || [ -e "$app" ]; then
+        [ ! -L "$app" ] && [ -f "$cli" ] && [ -f "$app/libexec/qmrzed-editor" ] &&
+            [ -f "$app/$desktop" ] && [ ! -L "$app/$desktop" ] ||
+            fail "Not replacing an unrelated installation: $app"
+    fi
+    if [ -L "$launcher" ] || [ -e "$launcher" ]; then
+        if [ -L "$launcher" ] || [ ! -f "$launcher" ] || [ ! -f "$app/$desktop" ] ||
+            ! render_linux_launcher "$app/$desktop" > "$temp/previous.desktop" ||
+            ! cmp -s "$temp/previous.desktop" "$launcher"; then
+            fail "Not replacing an unrelated or customized launcher: $launcher"
+        fi
+    fi
+}
+
+install_linux() {
+    folder="$command_name.app"
+    desktop="share/applications/$app_id.desktop"
+    launcher="$local_dir/$desktop"
+    check_linux_installation
+    [ -n "$archive" ] || download_linux
+    mkdir "$temp/unpack"
+    tar -xzf "$archive" -C "$temp/unpack" "$folder"
+    bundle="$temp/unpack/$folder"
+    [ ! -L "$bundle" ] && [ -x "$bundle/bin/qmrzed" ] && [ -x "$bundle/libexec/qmrzed-editor" ] &&
+        [ -f "$bundle/$desktop" ] && [ ! -L "$bundle/$desktop" ] || fail "Not a QMR Zed $channel bundle."
+    mkdir -p "$local_dir/share/applications"
+    render_linux_launcher "$bundle/$desktop" > "$temp/launcher.desktop"
+    # Keep a copy for checking ownership on uninstall, including custom edits
+    # that leave TryExec unchanged.
+    cp "$temp/launcher.desktop" "$bundle/$desktop"
+    check_linux_installation
     if [ -d "$app" ]; then
         mv "$app" "$temp/old"
     fi
@@ -108,7 +128,11 @@ install_linux() {
         if [ -d "$temp/old" ]; then mv "$temp/old" "$app"; fi
         fail "Could not install $app"
     fi
-    mv -f "$temp/launcher.desktop" "$local_dir/$desktop"
+    if ! mv -fT "$temp/launcher.desktop" "$launcher"; then
+        mv "$app" "$bundle"
+        if [ -d "$temp/old" ]; then mv "$temp/old" "$app"; fi
+        fail "Could not install $launcher"
+    fi
 }
 
 install_macos() {

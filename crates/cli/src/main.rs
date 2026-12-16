@@ -149,12 +149,12 @@ struct Args {
     /// Generate shell completions for QMR Zed
     #[arg(long, value_names = ["SHELL"])]
     completions: Option<Shell>,
-    /// Uninstall QMR Zed from user system
+    /// Uninstall this QMR Zed bundle from its default installation directory
     #[cfg(all(
         any(target_os = "linux", target_os = "macos"),
         not(feature = "no-bundled-uninstall")
     ))]
-    #[arg(long)]
+    #[arg(long, conflicts_with = "editor")]
     uninstall: bool,
 
     /// Used for SSH/Git password authentication, to remove the need for netcat as a dependency,
@@ -535,6 +535,7 @@ fn run() -> Result<()> {
 
         let status = std::process::Command::new("sh")
             .arg(&script_path)
+            .arg(std::env::current_exe()?.canonicalize()?)
             .env("QMR_ZED_CHANNEL", &*release_channel::RELEASE_CHANNEL_NAME)
             .status()
             .context("Failed to execute uninstall script")?;

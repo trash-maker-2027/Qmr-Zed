@@ -37,6 +37,10 @@ For a preview, set `QMR_ZED_CHANNEL=preview` as well. Without a local archive,
 compares its SHA-256 checksum with `SHA256SUMS.txt`. For a tagged preview,
 set both `QMR_ZED_CHANNEL=preview` and `QMR_ZED_VERSION` to the desired version.
 
+The installer stops if a different application or a customized desktop entry
+already uses the same launcher path. Keep a copy of your changes before moving
+that entry out of the way.
+
 Add `~/.local/bin` to your PATH. Run `qmrzed` for stable or `qmrzed-preview`
 for preview. See [Linux](./linux.md) for troubleshooting.
 

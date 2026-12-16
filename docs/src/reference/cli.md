@@ -186,7 +186,9 @@ eval "$(qmrzed --completions zsh)"
 
 ### `--uninstall`
 
-[Uninstall the selected application bundle](../uninstall.md) while keeping user data (bundled Linux and macOS installations only):
+[Uninstall the bundle that contains this CLI](../uninstall.md) while keeping user data.
+This works only for Linux and macOS bundles installed in the default location.
+Don't combine it with `--editor`.
 
 ```sh
 qmrzed --uninstall

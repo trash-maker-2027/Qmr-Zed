@@ -22,10 +22,11 @@ qmrzed --uninstall
 ```
 
 Use `qmrzed-preview --uninstall` for preview. The script removes the matching
-application bundle, its CLI link, and its desktop entry. It leaves your settings,
-extensions, projects, and other channels alone. If you extracted a portable
-archive instead, remove only the bundle you extracted. Use your package manager
-to remove a package-managed installation.
+application bundle, its CLI link, and the unmodified desktop entry. It leaves
+customized entries, settings, extensions, projects, and other channels alone.
+A portable CLI can't uninstall the default installation. If you extracted
+a portable archive, remove only the bundle you extracted. Use your package
+manager to remove a package-managed installation.
 
 ## macOS
 
