@@ -23,7 +23,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: '2'
   CARGO_INCREMENTAL: '0'
-  ZED_UPDATE_EXPLANATION: QMR Zed is an independent fork. Download updates from https://github.com/trash-maker-2027/Qmr-Zed/releases.
 
 jobs:
   prepare:
@@ -164,10 +163,10 @@ jobs:
       - name: Build Windows installer and remote server
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./script/bundle-windows.ps1 -Architecture $env:ARCHITECTURE -SkipSentry
+        run: ./script/bundle-windows.ps1 -Architecture $env:ARCHITECTURE
       - name: Build Linux archive and remote server
         if: runner.os == 'Linux'
-        run: ./script/bundle-linux --skip-sentry
+        run: ./script/bundle-linux
       - name: Collect release assets
         shell: bash
         run: |

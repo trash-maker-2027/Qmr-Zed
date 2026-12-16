@@ -10,12 +10,13 @@ fi
 mkdir -p snap/gui
 
 export DO_STARTUP_NOTIFY="true"
-export APP_NAME="Zed"
-export APP_CLI="zed"
-export APP_ICON="\${SNAP}/meta/gui/zed.png"
+export APP_NAME="QMR Zed"
+export APP_CLI="qmrzed"
+export APP_SCHEME="qmrzed"
+export APP_ICON="\${SNAP}/meta/gui/qmrzed.png"
 export APP_ARGS="%U"
-envsubst < "crates/zed/resources/zed.desktop.in" > "snap/gui/zed.desktop"
-cp "crates/zed/resources/app-icon.png" "snap/gui/zed.png"
+envsubst < "crates/zed/resources/zed.desktop.in" > "snap/gui/qmrzed.desktop"
+cp "crates/zed/resources/app-icon.png" "snap/gui/qmrzed.png"
 
 RELEASE_VERSION="$1" envsubst < crates/zed/resources/snap/snapcraft.yaml.in > snap/snapcraft.yaml
 

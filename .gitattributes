@@ -3,3 +3,8 @@
 
 # Ensure the WSL script always has LF line endings, even on Windows
 crates/zed/resources/windows/zed.sh text eol=lf
+crates/install_cli/src/install_link.sh text eol=lf
+script/install.sh text eol=lf
+script/uninstall.sh text eol=lf
+script/test-linux-install text eol=lf
+script/test-macos-cli text eol=lf

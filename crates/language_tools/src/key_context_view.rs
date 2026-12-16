@@ -146,10 +146,6 @@ impl Item for KeyContextView {
         i18n::text("Keyboard Context", cx)
     }
 
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        None
-    }
-
     fn can_split(&self) -> bool {
         true
     }
@@ -198,7 +194,7 @@ impl Render for KeyContextView {
                 }),
             )
             .child(Label::localized("Keyboard Context").size(LabelSize::Large))
-            .child(Label::localized("This view lets you determine the current context stack for creating custom key bindings in Zed. When a keyboard shortcut is triggered, it also shows all the possible contexts it could have triggered in, and which one matched."))
+            .child(Label::localized("This view lets you determine the current context stack for creating custom key bindings in QMR Zed. When a keyboard shortcut is triggered, it also shows all the possible contexts it could have triggered in, and which one matched."))
             .child(
                 h_flex()
                     .mt_4()
@@ -206,7 +202,7 @@ impl Render for KeyContextView {
                     .child(
                         Button::localized("open_documentation", "Open Documentation")
                             .style(ButtonStyle::Filled)
-                            .on_click(|_, _, cx| cx.open_url("https://zed.dev/docs/key-bindings")),
+                            .on_click(|_, _, cx| cx.open_url(&release_channel::docs_url("key-bindings.md"))),
                     )
                     .child(
                         Button::localized("view_default_keymap", "View Default Keymap")

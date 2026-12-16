@@ -16,8 +16,6 @@ use util::ResultExt;
 
 use super::QuickActionBar;
 
-const ZED_REPL_DOCUMENTATION: &str = "https://zed.dev/docs/repl";
-
 struct ReplMenuState {
     tooltip: SharedString,
     icon: IconName,
@@ -39,18 +37,7 @@ impl QuickActionBar {
 
         let editor = self.active_editor()?;
 
-        let is_valid_project = editor
-            .read(cx)
-            .workspace()
-            .map(|workspace| {
-                let project = workspace.read(cx).project().read(cx);
-                !project.is_via_collab()
-            })
-            .unwrap_or(false);
-
-        if !is_valid_project {
-            return None;
-        }
+        editor.read(cx).workspace()?;
 
         let has_nonempty_selection = {
             editor.update(cx, |this, cx| {
@@ -395,7 +382,11 @@ impl QuickActionBar {
     }
 
     pub fn render_repl_setup(&self, language: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tooltip: SharedString = SharedString::from(format!("Setup Zed REPL for {}", language));
+        let tooltip = i18n::format(
+            "Set up the QMR Zed REPL for {language}",
+            &[("language", language)],
+            cx,
+        );
         Some(
             h_flex()
                 .gap(DynamicSpacing::Base06.rems(cx))
@@ -409,7 +400,7 @@ impl QuickActionBar {
                         .icon_color(Color::Muted)
                         .tooltip(Tooltip::text(tooltip))
                         .on_click(|_, _window, cx| {
-                            cx.open_url(&format!("{}#installation", ZED_REPL_DOCUMENTATION))
+                            cx.open_url(&release_channel::docs_url("repl.md#installation"))
                         }),
                 )
                 .into_any_element(),

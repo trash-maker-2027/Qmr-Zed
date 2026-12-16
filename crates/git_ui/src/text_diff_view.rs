@@ -77,7 +77,7 @@ impl TextDiffView {
         });
 
         let Some((source_buffer, expanded_selection_range)) = selection_data else {
-            log::warn!("There should always be at least one selection in Zed. This is a bug.");
+            log::warn!("The editor should always have at least one selection.");
             return None;
         };
 
@@ -335,10 +335,6 @@ impl Item for TextDiffView {
 
     fn to_item_events(event: &EditorEvent, f: &mut dyn FnMut(ItemEvent)) {
         Editor::to_item_events(event, f)
-    }
-
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        Some("Selection Diff View Opened")
     }
 
     fn deactivated(&mut self, window: &mut Window, cx: &mut Context<Self>) {

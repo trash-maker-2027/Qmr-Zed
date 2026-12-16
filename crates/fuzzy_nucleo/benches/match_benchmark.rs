@@ -5,14 +5,14 @@ use std::sync::atomic::AtomicBool;
 
 const DIRS: &[&str] = &[
     "src",
-    "crates/gpui/src",
+    "crates/ui/src",
     "crates/editor/src",
     "crates/fuzzy_nucleo/src",
     "crates/workspace/src",
     "crates/project/src",
     "crates/language/src",
     "crates/terminal/src",
-    "crates/assistant/src",
+    "crates/language_tools/src",
     "crates/theme/src",
     "tests/integration",
     "tests/unit",
@@ -25,7 +25,7 @@ const DIRS: &[&str] = &[
     "crates/settings/src",
     "crates/diagnostics/src",
     "crates/search/src",
-    "crates/collab/src",
+    "crates/remote/src",
     "crates/db/src",
     "crates/lsp/src",
 ];

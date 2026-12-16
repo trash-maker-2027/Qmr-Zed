@@ -15,8 +15,9 @@ pub use settings::BinarySettings;
 pub use settings::DirenvSettings;
 pub use settings::LspSettings;
 use settings::{
-    EditorconfigEvent, InvalidSettingsError, LocalSettingsKind, LocalSettingsPath, RegisterSetting,
-    ResourcePermissionsContent, SemanticTokenRules, Settings, SettingsStore,
+    EditorconfigEvent, ExtensionCapabilityContent, InvalidSettingsError, LocalSettingsKind,
+    LocalSettingsPath, RegisterSetting, ResourcePermissionsContent, SemanticTokenRules, Settings,
+    SettingsStore,
 };
 use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use util::{ResultExt, rel_path::RelPath};
@@ -73,7 +74,7 @@ pub struct SessionSettings {
     pub restore_unsaved_buffers: bool,
     /// Whether or not to skip worktree trust checks.
     /// When trusted, project settings are synchronized automatically,
-    /// language and MCP servers are downloaded and started automatically.
+    /// and built-in language servers may be downloaded and started.
     ///
     /// Default: false
     pub trust_all_worktrees: bool,
@@ -83,9 +84,9 @@ pub struct SessionSettings {
 pub struct NodeBinarySettings {
     /// The path to the Node binary.
     pub path: Option<String>,
-    /// The path to the npm binary Zed should use (defaults to `.path/../npm`).
+    /// The path to the npm binary QMR Zed should use (defaults to `.path/../npm`).
     pub npm_path: Option<String>,
-    /// If enabled, Zed will download its own copy of Node.
+    /// If enabled, QMR Zed will download its own copy of Node.
     pub ignore_system_version: bool,
 }
 
@@ -161,20 +162,6 @@ impl Default for LspNotificationSettings {
             dismiss_timeout_ms: Some(5000),
         }
     }
-}
-
-/// Pre-registered OAuth client credentials for MCP servers that don't support
-/// Dynamic Client Registration.
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema, Debug)]
-pub struct OAuthClientSettings {
-    /// The OAuth client ID obtained from out-of-band registration with the
-    /// authorization server.
-    pub client_id: String,
-    /// The OAuth client secret, if this is a confidential client. For security,
-    /// prefer providing this interactively; we will prompt and store it in
-    /// the system keychain.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_secret: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -447,7 +434,7 @@ pub struct DiagnosticsSettings {
     /// Whether or not to include warning diagnostics.
     pub include_warnings: bool,
 
-    /// Settings for using LSP pull diagnostics mechanism in Zed.
+    /// Settings for using LSP pull diagnostics mechanism in QMR Zed.
     pub lsp_pull_diagnostics: LspPullDiagnosticsSettings,
 
     /// Settings for showing inline diagnostics.
@@ -612,7 +599,7 @@ impl Settings for ProjectSettings {
 
 pub enum SettingsObserverMode {
     Local(Arc<dyn Fs>),
-    Remote { via_collab: bool },
+    Remote,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -685,7 +672,6 @@ impl SettingsObserver {
                                                 LocalSettingsKind::Settings,
                                                 settings_contents,
                                             )],
-                                            false,
                                             cx,
                                         );
                                     }
@@ -719,7 +705,6 @@ impl SettingsObserver {
                                 LocalSettingsKind::Editorconfig,
                                 content.clone(),
                             )],
-                            false,
                             cx,
                         );
                     }
@@ -742,7 +727,6 @@ impl SettingsObserver {
     pub fn new_remote(
         worktree_store: Entity<WorktreeStore>,
         upstream_client: Option<AnyProtoClient>,
-        via_collab: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut user_settings_watcher = None;
@@ -752,14 +736,17 @@ impl SettingsObserver {
             let mut previous_settings = None;
             let mut previous_unavailable = None;
             let mut previous_permissions = None;
+            let mut previous_capabilities = None;
             let mut sync = move |store: &SettingsStore| {
                 let settings = store.raw_user_settings();
                 let unavailable = store.resource_policy_unavailable();
                 // Switching profiles changes the effective policy without touching the user file.
                 let permissions = Self::effective_resource_permissions(store);
+                let capabilities = Self::effective_extension_capabilities(store);
                 if previous_settings.as_ref() == settings
                     && previous_unavailable == Some(unavailable)
                     && previous_permissions.as_ref() == Some(&permissions)
+                    && previous_capabilities.as_deref() == Some(capabilities)
                 {
                     return;
                 }
@@ -770,6 +757,7 @@ impl SettingsObserver {
                     previous_settings = settings.cloned();
                     previous_unavailable = Some(unavailable);
                     previous_permissions = Some(permissions);
+                    previous_capabilities = Some(capabilities.to_vec());
                 }
             };
             sync(settings);
@@ -780,7 +768,7 @@ impl SettingsObserver {
 
         Self {
             worktree_store,
-            mode: SettingsObserverMode::Remote { via_collab },
+            mode: SettingsObserverMode::Remote,
             downstream_client: None,
             project_id: REMOTE_SERVER_PROJECT_ID,
             _trusted_worktrees_watcher: None,
@@ -805,7 +793,19 @@ impl SettingsObserver {
             contents,
             resource_policy_unavailable: store.resource_policy_unavailable(),
             effective_resource_permissions: Some(effective_resource_permissions),
+            effective_extension_capabilities: Some(serde_json::to_string(
+                Self::effective_extension_capabilities(store),
+            )?),
         })
+    }
+
+    fn effective_extension_capabilities(store: &SettingsStore) -> &[ExtensionCapabilityContent] {
+        store
+            .merged_settings()
+            .extension
+            .granted_extension_capabilities
+            .as_deref()
+            .unwrap_or_default()
     }
 
     fn effective_resource_permissions(store: &SettingsStore) -> ResourcePermissionsContent {
@@ -817,12 +817,12 @@ impl SettingsObserver {
             .unwrap_or_default()
     }
 
-    pub fn shared(
+    pub fn attach_remote_client(
         &mut self,
-        project_id: u64,
         downstream_client: AnyProtoClient,
         cx: &mut Context<Self>,
     ) {
+        let project_id = REMOTE_SERVER_PROJECT_ID;
         self.project_id = project_id;
         self.downstream_client = Some(downstream_client.clone());
 
@@ -865,10 +865,6 @@ impl SettingsObserver {
         }
     }
 
-    pub fn unshared(&mut self, _: &mut Context<Self>) {
-        self.downstream_client = None;
-    }
-
     async fn handle_update_worktree_settings(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::UpdateWorktreeSettings>,
@@ -892,10 +888,6 @@ impl SettingsObserver {
         )?;
 
         this.update(&mut cx, |this, cx| {
-            let is_via_collab = match &this.mode {
-                SettingsObserverMode::Local(..) => false,
-                SettingsObserverMode::Remote { via_collab } => *via_collab,
-            };
             let worktree_id = WorktreeId::from_proto(envelope.payload.worktree_id);
             let Some(worktree) = this
                 .worktree_store
@@ -905,12 +897,7 @@ impl SettingsObserver {
                 return;
             };
 
-            this.update_settings(
-                worktree,
-                [(path, kind, envelope.payload.content)],
-                is_via_collab,
-                cx,
-            );
+            this.update_settings(worktree, [(path, kind, envelope.payload.content)], cx);
         });
         Ok(())
     }
@@ -931,6 +918,13 @@ impl SettingsObserver {
             },
             None => (None, true),
         };
+        let extension_capabilities = payload.effective_extension_capabilities.map(|json| {
+            serde_json::from_str::<Vec<ExtensionCapabilityContent>>(&json).unwrap_or_else(|error| {
+                // An invalid snapshot cannot grant more access than a valid one.
+                log::error!("invalid desktop extension capabilities: {error}");
+                Vec::new()
+            })
+        });
         cx.update_global(|settings_store: &mut SettingsStore, cx| {
             // An unreadable desktop policy suspends managed operations instead of
             // falling back to the synced user file.
@@ -938,7 +932,7 @@ impl SettingsObserver {
                 payload.resource_policy_unavailable || !permissions_valid,
                 cx,
             );
-            settings_store.set_client_resource_permissions(permissions, cx);
+            settings_store.set_client_permissions(permissions, extension_capabilities, cx);
             settings_store
                 .set_user_settings(&payload.contents, cx)
                 .result()
@@ -1058,7 +1052,6 @@ impl SettingsObserver {
                                 content.and_then(|c| c.log_err()),
                             )
                         }),
-                        false,
                         cx,
                     )
                 })
@@ -1073,16 +1066,11 @@ impl SettingsObserver {
         settings_contents: impl IntoIterator<
             Item = (LocalSettingsPath, LocalSettingsKind, Option<String>),
         >,
-        is_via_collab: bool,
         cx: &mut Context<Self>,
     ) {
         let worktree_id = worktree.read(cx).id();
         let remote_worktree_id = worktree.read(cx).id();
-        let can_trust_worktree = if is_via_collab {
-            OnceCell::from(true)
-        } else {
-            OnceCell::new()
-        };
+        let can_trust_worktree = OnceCell::new();
         for (directory_path, kind, file_content) in settings_contents {
             if kind != LocalSettingsKind::Editorconfig
                 && !*can_trust_worktree.get_or_init(|| {

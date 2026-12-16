@@ -3,7 +3,6 @@
 :root {
   --color-scheme: light;
 
-  --logo-brightness: brightness(1);
 
   --sidebar-width: 280px;
   --sidebar-resize-indicator-width: 0px;
@@ -11,16 +10,14 @@
   --page-padding: 15px;
   --content-max-width: 690px;
   --menu-bar-height: 64px;
-  --font: "iA Writer Quattro S", sans-serif;
-  --title-font:
-    "IBM Plex Serif", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font: "IBM Plex Sans", system-ui, sans-serif;
+  --title-font: var(--font);
   --mono-font:
     "Lilex", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     Liberation Mono, Courier New, monospace;
   --code-font-size: 0.875em
     /* please adjust the ace font size accordingly in editor.js */;
 
-  --noise-opacity: 0.024;
   --bg: hsla(50, 25%, 96%);
   --fg: hsl(220, 13%, 34%);
   --title-color: hsl(220, 92%, 42%);
@@ -116,9 +113,7 @@
 .dark {
   --color-scheme: dark;
 
-  --logo-brightness: brightness(2);
 
-  --noise-opacity: 0.012;
   --bg: hsl(220, 13%, 7.5%);
   --fg: hsl(220, 14%, 70%);
   --title-color: hsl(220, 92%, 80%);

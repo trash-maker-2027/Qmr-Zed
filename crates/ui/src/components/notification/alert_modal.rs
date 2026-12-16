@@ -188,7 +188,7 @@ impl Component for AlertModal {
                         AlertModal::new("simple-modal")
                             .title("Do you want to leave the current call?")
                             .child(
-                                i18n::Message::new("The current window will be closed, and connections to any shared projects will be terminated.")
+                                i18n::Message::new("The current window will close.")
                             )
                             .primary_action("Leave Call")
                             .dismiss_label("Cancel")
@@ -216,7 +216,7 @@ impl Component for AlertModal {
                             )
                             .child(
                                 "Untrusted workspaces are opened in Restricted Mode to protect your system.
-Review .zed/settings.json for any extensions or commands configured by this project.",
+Review .zed/settings.json for any tools or commands configured by this project.",
                             )
                             .child(
                                 v_flex()
@@ -224,7 +224,6 @@ Review .zed/settings.json for any extensions or commands configured by this proj
                                     .child(Label::localized("Restricted mode prevents:").color(Color::Muted))
                                     .child(ListBulletItem::new("Project settings from being applied"))
                                     .child(ListBulletItem::new("Language servers from running"))
-                                    .child(ListBulletItem::new("MCP integrations from installing"))
                             )
                             .footer(
                                 h_flex()

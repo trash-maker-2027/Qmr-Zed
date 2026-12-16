@@ -9,8 +9,9 @@ use futures::{AsyncReadExt, FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{App, Task};
 use http_client::{Host, HttpClient, Url};
 use managed_resources::{
-    AuthorizeResourceCommand, ManagedResource, ManagedResourceCommand, NpmResourceId, NpmVersion,
-    ResourceAcquisition, ResourceCommand, ResourceId, ShellEnvironmentLoaded,
+    AuthorizeResourceCommand, ExecutionBillRoot, ManagedResource, ManagedResourceCommand,
+    NpmResourceId, NpmVersion, ResourceAcquisition, ResourceCommand, ResourceId,
+    ShellEnvironmentLoaded,
 };
 pub use managed_resources::{
     InstallNpmPackages, LatestNpmPackageVersion, NodeBinaryPath, RunNpmSubcommand,
@@ -43,7 +44,7 @@ pub struct NodeBinaryOptions {
     pub use_paths: Option<(PathBuf, PathBuf)>,
 }
 
-/// Use this when you need to launch npm as a long-lived process (for example, an agent server),
+/// Use this when you need to launch npm as a long-lived process (for example, a language server),
 /// so the invocation and environment stay consistent with the Node runtime's proxy and CA setup.
 #[derive(Clone, Debug)]
 struct NpmCommand {
@@ -60,6 +61,7 @@ pub struct Npm {
 }
 
 pub struct NpmContext {
+    authorize_system_probe: bool,
     pub http: Arc<dyn HttpClient>,
     pub options: NodeBinaryOptions,
 }
@@ -69,7 +71,8 @@ impl ManagedResource for Npm {
     type Context = NpmContext;
     type CommandKind = NpmCommandKind;
 
-    fn context(cx: &mut App) -> Task<Result<std::rc::Rc<NpmContext>>> {
+    fn context(root: &ExecutionBillRoot, cx: &mut App) -> Task<Result<std::rc::Rc<NpmContext>>> {
+        let authorize_system_probe = matches!(root, ExecutionBillRoot::Extension { .. });
         let settings = cx
             .global::<settings::SettingsStore>()
             .merged_settings()
@@ -95,7 +98,11 @@ impl ManagedResource for Npm {
             if options.allow_path_lookup && options.use_paths.is_none() {
                 shell_env_loaded.await;
             }
-            Ok(std::rc::Rc::new(NpmContext { http, options }))
+            Ok(std::rc::Rc::new(NpmContext {
+                http,
+                options,
+                authorize_system_probe,
+            }))
         })
     }
 
@@ -120,27 +127,21 @@ impl ManagedResource for Npm {
             None,
             watch::channel(Some(context.options.clone())).1,
         );
-        let instance: Option<Box<dyn NodeRuntimeTrait>> =
-            if let Some((node, npm)) = &context.options.use_paths {
-                Some(Box::new(
-                    SystemNodeRuntime::new(node.clone(), npm.clone()).await?,
-                ))
-            } else if context.options.allow_path_lookup
-                && let Ok(instance) = SystemNodeRuntime::detect().await
-            {
-                Some(Box::new(instance))
-            } else if context.options.allow_binary_download {
-                let instance = ManagedNodeRuntime {
-                    installation_path: ManagedNodeRuntime::installation_path()?,
-                };
-                if instance.is_valid(&authorize_command).await? {
-                    Some(Box::new(instance))
-                } else {
-                    None
-                }
-            } else {
-                bail!("no usable Node.js installation and binary downloads are disabled");
+        let system = SystemNodeRuntime::for_resource(context, &authorize_command).await?;
+        let instance: Option<Box<dyn NodeRuntimeTrait>> = if let Some(runtime) = system {
+            Some(Box::new(runtime))
+        } else if context.options.allow_binary_download {
+            let instance = ManagedNodeRuntime {
+                installation_path: ManagedNodeRuntime::installation_path()?,
             };
+            if instance.is_valid(&authorize_command).await? {
+                Some(Box::new(instance))
+            } else {
+                None
+            }
+        } else {
+            bail!("no usable Node.js installation and binary downloads are disabled");
+        };
 
         if let Some(instance) = instance {
             {
@@ -780,7 +781,7 @@ impl ManagedNodeRuntime {
                         Ok(true)
                     } else {
                         log::warn!(
-                            "Zed managed Node.js binary at {} failed check with output: {:?}",
+                            "QMR Zed managed Node.js binary at {} failed check with output: {:?}",
                             node_binary.display(),
                             output
                         );
@@ -789,7 +790,7 @@ impl ManagedNodeRuntime {
                 }
                 Err(err) => {
                     log::warn!(
-                        "Zed managed Node.js binary at {} failed check. Error: {}",
+                        "QMR Zed managed Node.js binary at {} failed check. Error: {}",
                         node_binary.display(),
                         err
                     );
@@ -1070,17 +1071,28 @@ impl SystemNode {
         configured_path: Option<PathBuf>,
         search_path: Option<OsString>,
     ) -> std::result::Result<Self, NodeDiscoveryError> {
-        let path = smol::unblock({
-            let search_path = search_path.clone();
-            move || {
-                find_node_path(
-                    configured_path.as_deref(),
-                    search_path.as_deref(),
-                    Path::new("."),
-                )
-            }
+        let path = Self::resolve(configured_path, search_path.clone()).await?;
+        Self::probe(path, search_path).await
+    }
+
+    async fn resolve(
+        configured_path: Option<PathBuf>,
+        search_path: Option<OsString>,
+    ) -> std::result::Result<PathBuf, NodeDiscoveryError> {
+        smol::unblock(move || {
+            find_node_path(
+                configured_path.as_deref(),
+                search_path.as_deref(),
+                Path::new("."),
+            )
         })
-        .await?;
+        .await
+    }
+
+    async fn probe(
+        path: PathBuf,
+        search_path: Option<OsString>,
+    ) -> std::result::Result<Self, NodeDiscoveryError> {
         let mut command = util::command::new_command(&path);
         command.arg("--version").kill_on_drop(true);
         if let Some(search_path) = search_path {
@@ -1162,8 +1174,45 @@ struct SystemNodeRuntime {
 }
 
 impl SystemNodeRuntime {
+    async fn for_resource(
+        context: &NpmContext,
+        authorize: &AuthorizeResourceCommand,
+    ) -> Result<Option<Self>> {
+        let (node, npm) = if let Some(paths) = &context.options.use_paths {
+            paths.clone()
+        } else if context.options.allow_path_lookup
+            && let Ok(paths) = Self::detect_paths()
+        {
+            paths
+        } else {
+            return Ok(None);
+        };
+
+        let search_path = env::var_os("PATH");
+        let node = match SystemNode::resolve(Some(node), search_path.clone()).await {
+            Ok(path) => {
+                // A version manager may download Node even for a version check.
+                // Refusing that check must not trigger a fallback installation.
+                if context.authorize_system_probe {
+                    authorize(ResourceCommand::NodeVersion { node: path.clone() }).await?;
+                }
+                SystemNode::probe(path, search_path).await
+            }
+            Err(error) => Err(error),
+        };
+        match node {
+            Ok(node) => Ok(Some(Self::from_node(node, npm).await)),
+            Err(error) if context.options.use_paths.is_some() => Err(error.into()),
+            Err(_) => Ok(None),
+        }
+    }
+
     async fn new(node: PathBuf, npm: PathBuf) -> Result<Self> {
         let node = SystemNode::discover(Some(node), env::var_os("PATH")).await?;
+        Ok(Self::from_node(node, npm).await)
+    }
+
+    async fn from_node(node: SystemNode, npm: PathBuf) -> Self {
         log::debug!(
             "using Node.js {} at {}",
             node.version(),
@@ -1175,16 +1224,21 @@ impl SystemNodeRuntime {
         _ = fs::remove_dir_all(scratch_dir.join("cache")).await;
         fs::create_dir(scratch_dir.join("cache")).await.ok();
 
-        Ok(Self {
+        Self {
             node,
             npm,
             scratch_dir,
-        })
+        }
+    }
+
+    fn detect_paths() -> std::result::Result<(PathBuf, PathBuf), DetectError> {
+        let node = which::which("node").map_err(DetectError::NotInPath)?;
+        let npm = which::which("npm").map_err(DetectError::NotInPath)?;
+        Ok((node, npm))
     }
 
     async fn detect() -> std::result::Result<Self, DetectError> {
-        let node = which::which("node").map_err(DetectError::NotInPath)?;
-        let npm = which::which("npm").map_err(DetectError::NotInPath)?;
+        let (node, npm) = Self::detect_paths()?;
         Self::new(node, npm).await.map_err(DetectError::Other)
     }
 }
@@ -1554,8 +1608,11 @@ mod tests {
                 });
             });
         });
-        let mut first = cx.update(Npm::context);
-        let mut second = cx.update(Npm::context);
+        let root = managed_resources::ExecutionBillRoot::LanguageServer {
+            name: "test".into(),
+        };
+        let mut first = cx.update(|cx| Npm::context(&root, cx));
+        let mut second = cx.update(|cx| Npm::context(&root, cx));
         cx.run_until_parked();
         assert!((&mut first).now_or_never().is_none());
         assert!((&mut second).now_or_never().is_none());
@@ -1571,11 +1628,12 @@ mod tests {
             })
         });
         let configured = cx
-            .update(Npm::context)
+            .update(|cx| Npm::context(&root, cx))
             .await
             .expect("explicit path bypasses shell loading");
         let node = PathBuf::from(shellexpand::tilde("~/configured/node").as_ref());
         let npm = PathBuf::from(shellexpand::tilde("~/configured/npm").as_ref());
+        assert!(!configured.authorize_system_probe);
         assert_eq!(configured.options.use_paths, Some((node, npm)));
 
         cx.update(|cx| {
@@ -1589,7 +1647,7 @@ mod tests {
             })
         });
         let managed = cx
-            .update(Npm::context)
+            .update(|cx| Npm::context(&root, cx))
             .await
             .expect("managed Node bypasses shell loading");
         assert!(!managed.options.allow_path_lookup);
@@ -1666,10 +1724,10 @@ mod tests {
         .expect("package metadata");
 
         let bill = ResourceExecutionBill {
-            root: ExecutionBillRoot::AgentServer {
-                name: "test-agent".into(),
+            root: ExecutionBillRoot::LanguageServer {
+                name: "test-server".into(),
             },
-            reasoning: vec!["Install the agent".into()],
+            reasoning: vec!["Install the language server".into()],
             source: None,
         };
         let allow = Rc::new(Cell::new(false));

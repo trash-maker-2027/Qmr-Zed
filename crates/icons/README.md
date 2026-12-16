@@ -1,8 +1,8 @@
-# Zed Icons
+# QMR Zed icons
 
 ## Guidelines
 
-Icons are a big part of Zed, and they're how we convey hundreds of actions without relying on labeled buttons.
+Icons identify common actions without relying on labeled buttons.
 When introducing a new icon, it's important to ensure consistency with the existing set, which follows these guidelines:
 
 1. The SVG view box should be 16x16.
@@ -15,15 +15,15 @@ When introducing a new icon, it's important to ensure consistency with the exist
 ## Sourcing
 
 Most icons are created by sourcing them from [Lucide](https://lucide.dev/).
-Then, they're modified, adjusted, cleaned up, and simplified depending on their use and overall fit with Zed.
+Then, they're modified, adjusted, cleaned up, and simplified depending on their use and overall fit with the editor.
 
 Sometimes, we may use other sources like [Phosphor](https://phosphoricons.com/), but we also design many icons completely from scratch.
 
 ## Contributing
 
-To introduce a new icon, add the `.svg` file to the `assets/icon` directory and then add its corresponding item to the `icons.rs` file within the `crates` directory.
+To introduce a new icon, add the `.svg` file to the [assets/icons](../../assets/icons) directory and then add its corresponding item to [icons.rs](src/icons.rs).
 
 - SVG files in the assets folder follow a snake_case name format.
 - Icons in the `icons.rs` file follow the PascalCase name format.
 
-Make sure to tag a member of Zed's design team (@zed-industries/design) so we can review and adjust any newly introduced icon.
+For changes in this fork, follow the [QMR Zed contribution guide](../../CONTRIBUTING.md).

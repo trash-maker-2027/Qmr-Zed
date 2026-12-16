@@ -1,13 +1,13 @@
 ---
-title: Building Zed for Linux
-description: "Guide to building zed for linux for Zed development."
+title: Building QMR Zed for Linux
+description: "Guide to building zed for linux for QMR Zed development."
 ---
 
-# Building Zed for Linux
+# Building QMR Zed for Linux
 
 ## Repository
 
-Clone the [Zed repository](https://github.com/zed-industries/zed).
+Clone the [QMR Zed repository](https://github.com/trash-maker-2027/Qmr-Zed) and use the `dev` branch. GPUI is a pinned dependency from [QMR GPUI](https://github.com/trash-maker-2027/Qmr-GPUI); it isn't a directory in this workspace.
 
 ## Dependencies
 
@@ -23,24 +23,24 @@ Clone the [Zed repository](https://github.com/zed-industries/zed).
 
 ## Building from source
 
-Once the dependencies are installed, you can build Zed using [Cargo](https://doc.rust-lang.org/cargo/).
+Once the dependencies are installed, you can build QMR Zed using [Cargo](https://doc.rust-lang.org/cargo/).
 
 For a debug build of the editor:
 
 ```sh
-cargo run
+cargo run --locked -p zed --bin qmrzed
 ```
 
 And to run the tests:
 
 ```sh
-cargo test --workspace
+cargo test --locked --workspace
 ```
 
 In release mode, the primary user interface is the `cli` crate. You can run it in development with:
 
 ```sh
-cargo run -p cli
+cargo run --locked -p cli --bin cli -- --version
 ```
 
 ## Installing a development build
@@ -51,42 +51,26 @@ You can install a local build on your machine with:
 ./script/install-linux
 ```
 
-This builds `zed` and the `cli` in release mode, installs the binary at `~/.local/bin/zed`, and installs `.desktop` files to `~/.local/share`.
+This builds a release bundle from the checkout, installs it under `~/.local`, and creates a channel-specific shortcut in `~/.local/bin`. For a dev build, run `qmrzed-dev`.
 
 ## Wayland & X11
 
-Zed supports both X11 and Wayland. By default, we pick whichever we can find at runtime. If you're on Wayland and want to run in X11 mode, use the environment variable `WAYLAND_DISPLAY=''`.
+QMR Zed supports both X11 and Wayland. By default, we pick whichever we can find at runtime. If you're on Wayland and want to run in X11 mode, use the environment variable `WAYLAND_DISPLAY=''`.
 
-## Notes for packaging Zed
+## Packaging QMR Zed
 
-This section is for distribution maintainers packaging Zed.
+[`script/bundle-linux`](https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/script/bundle-linux) builds the CLI, editor, desktop entry, icon, licenses and remote server. Set `ZED_RELEASE_CHANNEL` to choose the channel. Use the version in `crates/zed/Cargo.toml`. Keep the fork's release asset names and bundle layout:
 
-### Technical requirements
+- The stable bundle is `qmrzed.app`. Other channels add a suffix, for example `qmrzed-preview.app`.
+- Keep `bin/qmrzed` and `libexec/qmrzed-editor` in the same bundle. The CLI uses a relative path to find the editor.
+- Use the matching desktop ID, command and URL scheme for each channel. Don't overwrite the upstream editor's `zed` shortcut or register the upstream protocol.
+- If you package the application independently, build the CLI with the `no-bundled-uninstall` feature so your package manager handles uninstallation.
 
-Zed has two main binaries:
-
-- You will need to build `crates/cli` and make its binary available in `$PATH` with the name `zed`.
-- You will need to build `crates/zed` and put it at `$PATH/to/cli/../../libexec/zed-editor`. For example, if you are going to put the cli at `~/.local/bin/zed` put zed at `~/.local/libexec/zed-editor`. As some linux distributions (notably Arch) discourage the use of `libexec`, you can also put this binary at `$PATH/to/cli/../../lib/zed/zed-editor` (e.g. `~/.local/lib/zed/zed-editor`) instead.
-- If you are going to provide a `.desktop` file you can find a template in `crates/zed/resources/zed.desktop.in`, and use `envsubst` to populate it with the values required. This file should also be renamed to `$APP_ID.desktop` so that the file [follows the FreeDesktop standards](https://github.com/zed-industries/zed/issues/12707#issuecomment-2168742761). You should also make this desktop file executable (`chmod 755`).
-- You will need to ensure that the necessary libraries are installed. You can get the current list by [inspecting the built binary](https://github.com/zed-industries/zed/blob/935cf542aebf55122ce6ed1c91d0fe8711970c82/script/bundle-linux#L65-L67) on your system.
-- For an example of a complete build script, see [script/bundle-linux](https://github.com/zed-industries/zed/blob/935cf542aebf55122ce6ed1c91d0fe8711970c82/script/bundle-linux).
-- You can disable Zed's auto updates and provide instructions for users who try to update Zed manually by building (or running) Zed with the environment variable `ZED_UPDATE_EXPLANATION`. For example: `ZED_UPDATE_EXPLANATION="Please use flatpak to update zed."`.
-- Make sure to update the contents of the `crates/zed/RELEASE_CHANNEL` file to 'nightly', 'preview', or 'stable', with no newline. This will cause Zed to use the credentials manager to remember a user's login.
-
-### Other things to note
-
-Zed moves quickly, and distribution maintainers often have different constraints and priorities. The points below describe current trade-offs:
-
-- Zed is a fast-moving project. We typically publish 2-3 builds per week to address reported issues and ship larger changes.
-- There are a couple of other `zed` binaries that may be present on Linux systems ([1](https://openzfs.github.io/openzfs-docs/man/v2.2/8/zed.8.html), [2](https://zed.brimdata.io/docs/commands/zed)). If you want to rename our CLI binary because of these issues, we suggest `zedit`, `zeditor`, or `zed-cli`.
-- Zed automatically installs versions of common developer tools, similar to rustup/rbenv/pyenv. This behavior is discussed [here](https://github.com/zed-industries/zed/issues/12589).
-- Users can install extensions locally and from [zed-industries/extensions](https://github.com/zed-industries/extensions). Extensions may install additional tools such as language servers. Planned safety improvements are tracked [here](https://github.com/zed-industries/zed/issues/12358).
-- Zed connects to several online services by default (AI, telemetry, collaboration). AI and our telemetry can be disabled by your users with their zed settings or by patching our [default settings file](https://github.com/zed-industries/zed/blob/main/assets/settings/default.json).
-- Because of the points above, Zed currently does not work well with sandboxes. See [this discussion](https://github.com/zed-industries/zed/pull/12006#issuecomment-2130421220).
+The editor can start external processes for terminals, language servers and other tools. See [Privacy and network access](../privacy.md) when designing a sandbox or default network policy.
 
 ## Flatpak
 
-> Zed's current Flatpak integration exits the sandbox on startup. Workflows that rely on Flatpak's sandboxing may not work as expected.
+> QMR Zed's current Flatpak integration exits the sandbox on startup. Workflows that rely on Flatpak's sandboxing may not work as expected.
 
 To build & install the Flatpak package locally follow the steps below:
 
@@ -104,71 +88,24 @@ $ sudo apt install heaptrack heaptrack-gui
 $ cargo install cargo-heaptrack
 ```
 
-Then, to build and run Zed with the profiler attached:
+Then, to build and run QMR Zed with the profiler attached:
 
 ```sh
-$ cargo heaptrack -b zed
+cargo heaptrack -b qmrzed
 ```
 
 When this zed instance is exited, terminal output will include a command to run `heaptrack_interpret` to convert the `*.raw.zst` profile to a `*.zst` file which can be passed to `heaptrack_gui` for viewing.
 
 ## Perf recording
 
-How to get a flamegraph with resolved symbols from a running Zed instance.
-Use this when Zed is using a lot of CPU. It is not useful for hangs.
+Find the PID of `qmrzed-editor` (or `qmrzed` in a development checkout). Record a short CPU profile while reproducing the performance issue:
 
-### During the incident
-
-- Find the PID (process ID) using:
-  `ps -eo size,pid,comm | grep zed | sort | head -n 1 | cut -d ' ' -f 2`
-  Or find the PID of `zed-editor` with the highest RAM usage in something
-  like htop/btop/top.
-
-- Install perf:
-  On Ubuntu (derivatives) run `sudo apt install linux-tools`.
-
-- Perf record:
-  Run `sudo perf record -g --call-graph dwarf -p <pid you just found>`, wait a few seconds to gather data, then press Ctrl+C. You should now have a `perf.data` file.
-  The `--call-graph dwarf` option records callers of every sampled function and unwinds through the `.eh_frame` data kept in stripped release binaries; plain `-g` does not work without frame pointers.
-
-- Make the output file user owned:
-  run `sudo chown $USER:$USER perf.data`
-
-- Get build info:
-  Run zed again and type {#action zed::About} in the command pallet to get the exact commit.
-
-The `perf.data` file can be sent to Zed together with the exact commit.
-
-### Later
-
-This can be done by Zed staff.
-
-Released Linux binaries are stripped, but the unstripped binary for every release is archived in Sentry (uploaded by `script/bundle-linux`).
-Download it from the Sentry project's Debug Files page (search by the release version or the binary's build id), then continue with the `perf buildid-cache` step below.
-Stripping preserves the build id, so the downloaded binary matches the user's `perf.data`.
-
-Alternatively, rebuild the binary with symbols:
-
-- Check out the commit found previously and modify `Cargo.toml`.
-  Apply the following diff, then make a release build.
-
-```diff
-[profile.release]
--debug = "limited"
-+debug = "full"
+```sh
+perf record -g --call-graph dwarf -p <pid>
+perf report
 ```
 
-- Add the symbols to the perf database:
-  `perf buildid-cache -v -a <path to release zed binary>`
-
-- Resolve the symbols from the db:
-  `perf inject -i perf.data -o perf_with_symbols.data`
-
-- Install flamegraph:
-  `cargo install cargo-flamegraph`
-
-- Render the flamegraph:
-  `flamegraph --perfdata perf_with_symbols.data`
+Stop recording with Ctrl+C. Use the matching unstripped local binary for symbols. Profiles can include sensitive paths and code. Review the data before sharing it and include the exact build revision in any report.
 
 ## Troubleshooting
 

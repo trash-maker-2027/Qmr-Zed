@@ -2,11 +2,28 @@
 > Remove this line to confirm you've reviewed this PR before submitting.
 # QMR Zed
 
-This qmr-zed fork focuses on software development without built-in AI. Projects
-and terminal sessions use the independent [workspace sidebar](docs/src/workspace-terminals.md).
+[![QMR Zed release](https://github.com/trash-maker-2027/Qmr-Zed/actions/workflows/qmr_release.yml/badge.svg)](https://github.com/trash-maker-2027/Qmr-Zed/actions/workflows/qmr_release.yml)
+
+QMR Zed is an independent fork of [Zed](https://github.com/zed-industries/zed),
+originally developed by Zed Industries. This fork focuses on software
+development without built-in AI. Projects and terminal sessions use the
+independent [workspace sidebar](docs/src/workspace-terminals.md).
 The project row shows its active Git branch. Run builds and tests in a workspace
 terminal, or execute notebook cells with Jupyter. The editor includes language
-servers, Git, collaboration and remote development.
+servers, Git and remote development (SSH, WSL and development containers).
+It does not connect to Zed accounts or collaboration services. The Extensions
+page starts with installed extensions. Choose **Zed Marketplace** to search
+the upstream registry, then install or update individual extensions manually.
+Use **Sync to Remote** to copy language extensions to a remote project.
+See [Privacy and network access](docs/src/privacy.md) for the scope of
+one-time approvals and [installation](docs/src/installation.md) for paths and commands.
+
+本项目不提供 Zed 账号登录、频道、语音通话、屏幕共享或在线协作。
+扩展页默认仅搜索本机已安装的扩展。选择 **Zed 扩展市场** 后才会向上游查询。
+安装、更新扩展需要手动操作，旧设置和开发容器配置不会触发自动安装。
+连接远程项目时不会自动同步扩展。需要时，在扩展页选择 **同步到远程项目**。
+扩展通过编辑器联网、下载文件、使用托管的 npm 功能或启动外部程序时，需要逐次确认。
+外部程序启动后可自行联网。编辑器不向 Zed 发送遥测或崩溃报告。
 
 项目行显示当前 Git 分支。窗口顶栏右侧固定显示文件树、Git 面板和工作区终端按钮，
 大纲、搜索和项目诊断位于“更多”。构建和测试可在所属项目的终端中运行。
@@ -31,7 +48,7 @@ original [font license](assets/fonts/maple-mono-nf-cn/LICENSE.txt) is included.
 
 | 仓库 | 维护内容 |
 | --- | --- |
-| Qmr-Zed | 编辑器、终端协议、协作、字体文件、GitHub 发布包下载与应用打包 |
+| Qmr-Zed | 编辑器、终端协议、远程开发、字体文件、GitHub 发布包下载与应用打包 |
 | Qmr-GPUI | 窗口生命周期、平台输入、文字和图形渲染、公共 HTTP 接口与调度器 |
 
 两边都从各自的 `origin/dev` 开分支，PR 目标均为所在仓库的 `dev`。跨仓库修改先在
@@ -63,8 +80,9 @@ a JSON metadata file for each remote server, and `SHA256SUMS.txt`.
 The Windows editor is installed as `QMRZed.exe`, with the `qmrzed` command in
 its `bin` directory. The installed application uses its own install location, file
 associations, and `%APPDATA%\QMRZed` / `%LOCALAPPDATA%\QMRZed` data directories,
-separate from official Zed. Automatic updates to official Zed builds are
-disabled. Download updates from this fork's
+separate from official Zed. The Linux installer uses `~/.local/qmrzed.app` and
+`~/.local/bin/qmrzed` for stable builds. QMR Zed doesn't check for or install
+application updates automatically. Download updates from this fork's
 [releases](https://github.com/trash-maker-2027/Qmr-Zed/releases).
 
 Windows SmartScreen may display a warning for the unsigned installer. The
@@ -84,7 +102,7 @@ pwsh -File script/bundle-windows.ps1 -Architecture x86_64
 
 ```bash
 export ZED_RELEASE_CHANNEL=stable
-./script/bundle-linux --skip-sentry
+./script/bundle-linux
 ```
 
 Windows needs PowerShell 7, the MSVC Rust toolchain, Visual Studio C++ and
@@ -119,7 +137,7 @@ reports an error when the matching fork Release is missing.
 | [`test`](https://github.com/trash-maker-2027/Qmr-Zed/tree/test) 测试版 | `dev` | `vYYYY.M.D-pre.N` | `preview` | GitHub Pre-release，不替换 Latest，不改动 `main` |
 | [`stable`](https://github.com/trash-maker-2027/Qmr-Zed/tree/stable) 稳定版 | `main` | `vYYYY.M.D` | `stable` | GitHub 正式版，设为 Latest，发布后同步回 `dev` |
 
-测试版在 Windows 上显示为 **QMR Zed Preview**，Linux 压缩包解压为 `zed-preview.app`。两种版本默认共用用户配置；如需隔离，启动测试版时加上 `--user-data-dir <独立目录>`。
+测试版在 Windows 上显示为 **QMR Zed Preview**，Linux 压缩包解压为 `qmrzed-preview.app`。两种版本默认共用用户配置；如需隔离，启动测试版时加上 `--user-data-dir <独立目录>`。
 
 发布工作流使用预编译的 `cargo-about` 生成许可证清单。升级时，更新
 [`script/licenses/cargo-about-version`](script/licenses/cargo-about-version) 和
@@ -147,36 +165,21 @@ python script/qmr-release.py check-tag --tag "$tag" && git push origin "refs/tag
 4. **发布。** 工作流验证客户端、远程服务器和校验文件后发布 Release，再将对应的渠道标签更新到这次发布的提交。`stable` 和 `test` 不触发构建，不要手动移动它们。下载请使用[版本发布页](https://github.com/trash-maker-2027/Qmr-Zed/releases)。Windows 安装包显示完整版本号，文件版本用第四段数字记录测试序号。
 5. **重试与同步。** 构建中断时，在原工作流重跑失败任务；若源码要改，用新版本号。发布后只有渠道标签更新失败时，单独重跑 `update-channel`。正式版发布后，`sync-dev` 优先快进，期间有新开发时保留双方提交。遇到冲突，从最新 `dev` 开同步分支，合入已发布标签并解决冲突，再通过 PR 合回 `dev`。若推送时 `dev` 刚有更新，可重跑同步任务。
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![QMR Zed release](https://github.com/trash-maker-2027/Qmr-Zed/actions/workflows/qmr_release.yml/badge.svg)](https://github.com/trash-maker-2027/Qmr-Zed/actions/workflows/qmr_release.yml)
+### Help and contributions
 
-QMR Zed is based on Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+- [Download QMR Zed and read release notes](https://github.com/trash-maker-2027/Qmr-Zed/releases)
+- [Report a problem or request a feature](https://github.com/trash-maker-2027/Qmr-Zed/issues/new/choose)
+- [Contribute to QMR Zed](CONTRIBUTING.md)
 
----
-
-### Upstream Zed installation
-
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
-
-Other platforms are not yet available:
-
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
-
-### Developing Zed
-
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
-
-### Contributing
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
-
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+The [upstream Zed documentation](https://zed.dev/docs) is a reference for
+shared editor features. Use this repository's instructions for installation,
+updates, configuration paths and supported features. Zed's hosted plans,
+built-in AI and support channels do not describe QMR Zed.
 
 ### Licensing
 
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
+QMR Zed retains the upstream [GPL-3.0-or-later](LICENSE-GPL) and
+[Apache-2.0](LICENSE-APACHE) licenses. See the individual packages for their licenses.
 
 License information for third party dependencies must be correctly provided for CI to pass.
 
@@ -185,11 +188,3 @@ We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automati
 - Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
 - Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
 - Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
-
-## Sponsorship
-
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
-
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.

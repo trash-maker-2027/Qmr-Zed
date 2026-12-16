@@ -1,11 +1,11 @@
 ---
 title: Developing Extensions
-description: "Create Zed extensions: languages, themes, debuggers, and more."
+description: "Develop compatible Zed extensions for languages, themes, icons, and snippets."
 ---
 
 # Developing Extensions {#developing-extensions}
 
-Zed extensions are Git repositories containing an `extension.toml` manifest. They can provide languages, themes, debuggers, snippets, and MCP servers.
+QMR Zed supports extensions built for the upstream Zed extension API. Each extension has an `extension.toml` manifest at the root of its source tree.
 
 ## Extension Features {#extension-features}
 
@@ -15,25 +15,24 @@ Extensions can provide:
 - [Themes](./themes.md)
 - [Icon Themes](./icon-themes.md)
 - [Snippets](./snippets.md)
-- [MCP Servers](./mcp-extensions.md)
 
-Zed automatically assigns your extension to categories on the Extensions page based on the features it provides. An extension that provides multiple features may appear in more than one category.
+The Extensions page assigns categories based on the features an extension provides. An extension can appear in more than one category.
 
-Note that published extensions must meet our [extension publishing prerequisites](./publishing/prerequisites.md), which include requirements on the features an extension provides.
+See [publishing to the upstream registry](../extensions.md#publishing-to-the-upstream-registry) if you want to distribute an extension.
 
 ## Developing an Extension Locally
 
-Before starting to develop an extension for Zed, be sure to [install Rust via rustup](https://www.rust-lang.org/tools/install).
+Before starting to develop an extension for QMR Zed, be sure to [install Rust via rustup](https://www.rust-lang.org/tools/install).
 
-> Zed uses the `wasm32-wasip2` Rust target to compile extensions. If Rust is installed via rustup, Zed will install the target automatically. If Rust is installed another way (e.g., via Homebrew or Nix), you must make the `wasm32-wasip2` target available yourself — for example, by adding it to the `targets` of a Nix rust-overlay or fenix toolchain.
+> QMR Zed uses the `wasm32-wasip2` Rust target to compile extensions. If Rust is installed via rustup, QMR Zed will install the target automatically. If Rust is installed another way (e.g., via Homebrew or Nix), you must make the `wasm32-wasip2` target available yourself — for example, by adding it to the `targets` of a Nix rust-overlay or fenix toolchain.
 
-Extensions that provide grammars additionally require the [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) to compile Tree-sitter parsers. Zed downloads it automatically, but you can point Zed at an existing installation by setting the `WASI_SDK_PATH` environment variable to its root directory (the one containing `bin/clang`).
+Extensions that provide grammars additionally require the [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) to compile Tree-sitter parsers. When you build an extension, QMR Zed can download it. To use an existing installation, set the `WASI_SDK_PATH` environment variable to its root directory (the one containing `bin/clang`).
 
-When developing an extension, you can use it in Zed without needing to publish it by installing it as a _dev extension_.
+Install a local development extension to test it in QMR Zed before publishing.
 
 From the extensions page, click the `Install Dev Extension` button (or the {#action zed::InstallDevExtension} action) and select the directory containing your extension.
 
-If you need to troubleshoot, check Zed.log ({#action zed::OpenLog}) for additional output. For debug output, close and relaunch Zed from the command line with `zed --foreground`, which shows more verbose INFO-level logs.
+For troubleshooting, run {#action zed::OpenLog} or close the application and run `qmrzed --foreground` in a terminal.
 
 If you already have the published version of the extension installed, the published version will be uninstalled prior to the installation of the dev extension. After successful installation, the `Extensions` page will indicate that the upstream extension is "Overridden by dev extension".
 
@@ -73,7 +72,7 @@ my-extension/
 
 ## Rust and WebAssembly
 
-> Please note that most extensions will work properly without any Rust code present. In particular, only language server, context server and debugger extensions require the presence of custom Rust in order to function properly.
+> Themes, snippets, and grammar definitions can be supplied without Rust. Language server integrations use the upstream Zed Rust extension API.
 
 Procedural parts of extensions are written in Rust and compiled to WebAssembly. To develop an extension that includes custom code, include a `Cargo.toml` like this:
 
@@ -87,10 +86,12 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-zed_extension_api = "0.1.0"
+zed_extension_api = "=0.7.0"
 ```
 
-Use the latest version of the [`zed_extension_api`](https://crates.io/crates/zed_extension_api) available on crates.io. Make sure it's still [compatible with Zed versions](https://github.com/zed-industries/zed/blob/main/crates/extension_api#compatible-zed-versions) you want to support.
+Use a version of [`zed_extension_api`](https://crates.io/crates/zed_extension_api) supported by the QMR Zed channel you target.
+The [extension host](https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/crates/extension_host/src/wasm_host/wit.rs) accepts WebAssembly API versions from `0.0.1` through `0.7.0` on Stable and Preview, and through `0.8.0` on Nightly and Dev.
+Upstream Zed release numbers don't map to QMR Zed releases. Test the extension on each target channel.
 
 In the `src/lib.rs` file in your Rust crate you will need to define a struct for your extension and implement the `Extension` trait, as well as use the `register_extension!` macro to register your extension:
 
@@ -112,4 +113,4 @@ zed::register_extension!(MyExtension);
 
 ### Debugging your Rust extension
 
-`stdout`/`stderr` is forwarded directly to the Zed process. In order to see `println!`/`dbg!` output from your extension, you can start Zed in your terminal with a `--foreground` flag.
+The editor forwards `stdout` and `stderr` from the extension. To see `println!` or `dbg!` output, close QMR Zed and run `qmrzed --foreground` in your terminal.

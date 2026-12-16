@@ -1,42 +1,41 @@
 ---
-title: Remote Development in Zed - SSH Workflows
-description: Use remote development in Zed to edit code over SSH with local UI performance, remote terminals, language servers, and tasks.
+title: Remote Development in QMR Zed
+description: Connect QMR Zed to a project over SSH or WSL and manage tools on the remote host.
 ---
 
 # Remote Development
 
-Remote Development lets you edit code on a remote server while running Zed locally. The UI stays responsive because it runs on your machine, while language servers, tasks, and terminals run on the server.
+Remote development keeps the interface local while running language servers and terminals on the machine that holds your project files.
 
 Run project commands in a [workspace terminal](./workspace-terminals.md) connected to the remote host.
 
 ## Overview
 
-Remote development requires two computers, your local machine that runs the Zed UI and the remote server which runs a Zed headless server. The two communicate over SSH, so you will need to be able to SSH from your local machine into the remote server to use this feature.
+For an SSH project, QMR Zed runs the system SSH client and communicates with a matching headless server on the remote host. The editor handles input, syntax highlighting, recent projects, and unsaved changes locally. No Zed account or collaboration relay is involved.
 
-![Architectural overview of Zed Remote Development](https://zed.dev/img/remote-development/diagram.png)
-
-On your local machine, Zed runs its UI, talks to language models, uses Tree-sitter to parse and syntax-highlight code, and stores unsaved changes and recent projects. The source code, language servers, tasks, and the terminal all run on the remote server. [AI features](./ai/overview.md) work in remote sessions, including the Agent Panel and Inline Assistant.
-
-> **Note:** The original version of remote development sent traffic via Zed's servers. As of Zed v0.157 you can no longer use that mode.
+On Windows you can also [open a WSL project](#wsl-support) without configuring SSH.
 
 ## Setup
 
-1. Download and install the latest [Zed](https://zed.dev/releases). You need at least Zed v0.159.
+1. [Install QMR Zed](./installation.md). Check that you can log in to your host with `ssh` from a terminal.
 1. Use {#kb projects::OpenRemote} to open the "Remote Projects" dialog.
 1. Click "Connect New Server" and enter the command you use to SSH into the server. See [Supported SSH options](#supported-ssh-options) for options you can pass.
-1. Your local machine will attempt to connect to the remote server using the `ssh` binary on your path. Assuming the connection is successful, Zed will download the server on the remote host and start it.
-1. Once the Zed server is running, you will be prompted to choose a path to open on the remote server.
-   > **Note:** Zed does not currently handle opening very large directories (for example, `/` or `~` that may have >100,000 files) very well. We are working on improving this, but suggest in the meantime opening only specific projects, or subfolders of very large mono-repos.
+1. QMR Zed connects with your local `ssh` executable and starts the [remote server](#initializing-the-remote-server).
+1. Select a project directory on the remote host. For large repositories, opening a subdirectory reduces the number of files to index.
 
-For simple cases where you don't need any SSH arguments, you can run `zed ssh://[<user>@]<host>[:<port>]/<path>` to open a remote folder/file directly. The CLI also accepts the scp style `zed ssh://[<user>@]<host>:~/project` or `zed ssh://[<user>@]<host>:/absolute/path`. If you'd like to hotlink into an SSH project, use a link of the format: `zed://ssh/[<user>@]<host>[:<port>]/<path>`.
+You can also open a remote file or directory from the terminal:
+
+```sh
+qmrzed ssh://me@example.com:2222/home/me/project
+qmrzed ssh://me@example.com:~/project
+qmrzed ssh://me@example.com:/absolute/path
+```
+
+For a link to a remote project, use `qmrzed://ssh/me@example.com/home/me/project`.
 
 ## Supported platforms
 
-The remote machine must be able to run Zed's server. The following platforms should work, though note that we have not exhaustively tested every Linux distribution:
-
-- macOS Catalina or later (Intel or Apple Silicon)
-- Linux (x86_64 or arm64, we do not yet support 32-bit platforms)
-- Windows (x86_64 or arm64)
+[QMR Zed releases](https://github.com/trash-maker-2027/Qmr-Zed/releases) include remote servers for x86_64 Linux and Windows. Other targets require a compatible server built from the same source revision. Upstream Zed binaries are not interchangeable with QMR Zed servers.
 
 ## Configuration
 
@@ -47,20 +46,20 @@ The list of remote servers is stored in your settings file {#kb zed::OpenSetting
   "ssh_connections": [
     {
       "host": "192.168.1.10",
-      "projects": [{ "paths": ["~/code/zed/zed"] }]
+      "projects": [{ "paths": ["~/code/example"] }]
     }
   ]
 }
 ```
 
-Zed shells out to the `ssh` on your path, and so it will inherit any configuration you have in `~/.ssh/config` for the given host. That said, if you need to override anything you can configure the following additional options on each connection:
+QMR Zed uses the SSH configuration in `~/.ssh/config`. To override options for a specific connection:
 
 ```json [settings]
 {
   "ssh_connections": [
     {
       "host": "192.168.1.10",
-      "projects": [{ "paths": ["~/code/zed/zed"] }],
+      "projects": [{ "paths": ["~/code/example"] }],
       // any argument to pass to the ssh master process
       "args": ["-i", "~/.ssh/work_id_file"],
       "port": 22, // defaults to 22
@@ -71,32 +70,32 @@ Zed shells out to the `ssh` on your path, and so it will inherit any configurati
 }
 ```
 
-There are two additional Zed-specific options per connection, `upload_binary_over_ssh` and `nickname`:
+Two other options are available for each connection: `upload_binary_over_ssh` and `nickname`:
 
 ```json [settings]
 {
   "ssh_connections": [
     {
       "host": "192.168.1.10",
-      "projects": [{ "paths": ["~/code/zed/zed"] }],
-      // by default Zed will download the server binary from the internet on the remote.
+      "projects": [{ "paths": ["~/code/example"] }],
+      // The server is normally downloaded on the remote host.
       // When this is true, it'll be downloaded to your laptop and uploaded over SSH.
       // This is useful when your remote server has restricted internet access.
       "upload_binary_over_ssh": true,
-      // Shown in the Zed UI to help distinguish multiple hosts.
+      // Shown in the Remote Projects dialog to distinguish hosts.
       "nickname": "lil-linux"
     }
   ]
 }
 ```
 
-If you use the command line to open a connection to a host by doing `zed ssh://192.168.1.10/~/.vimrc`, then extra options are read from your settings file by finding the first connection that matches the host/username/port of the URL on the command line.
+For commands such as `qmrzed ssh://192.168.1.10/~/.vimrc`, the first entry matching the host, username, and port supplies additional options.
 
-Additionally it's worth noting that while you can pass a password on the command line `zed ssh://user:password@host/~`, we do not support writing a password to your settings file. If you're connecting repeatedly to the same host, you should configure key-based authentication.
+Use a key or the interactive password prompt. Avoid putting passwords in a URL or a settings file.
 
 ## Remote Development on Windows (SSH)
 
-Zed on Windows supports SSH remoting and will prompt for credentials when needed.
+QMR Zed on Windows supports SSH remoting and will prompt for credentials when needed.
 
 If you encounter authentication issues, confirm that your SSH key agent is running (e.g., ssh-agent or your Git client's agent) and that ssh.exe is on PATH.
 
@@ -106,7 +105,7 @@ When prompted for credentials, use the graphical askpass dialog. If it doesn't a
 
 ## WSL Support
 
-Zed supports opening folders inside of WSL natively on Windows.
+On Windows, QMR Zed can open folders inside WSL.
 
 ### Opening a local folder in WSL
 
@@ -171,29 +170,19 @@ These ports also default to the `localhost` interface on the remote host. If you
 }
 ```
 
-## Zed settings
+## Settings and extensions {#zed-settings}
 
-When opening a remote project there are three relevant settings locations:
+- Configure UI preferences such as fonts in your [local settings](./installation.md#data-directories).
+- Put paths to language servers and remote proxy settings in the settings file on the server.
+- Put shared project settings such as indentation and formatting in `.zed/settings.json` or `.editorconfig`. Both sides can read project settings; their user settings files remain separate.
 
-- The local Zed settings (in `~/.zed/settings.json` on macOS or `~/.config/zed/settings.json` on Linux) on your local machine.
-- The server Zed settings (in the same place) on the remote server.
-- The project settings (in `.zed/settings.json` or `.editorconfig` of your project)
-
-Both the local Zed and the server Zed read the project settings, but they are not aware of the other's main settings file.
-
-Which settings file you should use depends on the kind of setting you want to make:
-
-- Project settings should be used for things that affect the project: indentation settings, which formatter / language server to use, etc.
-- Server settings should be used for things that affect the server: paths to language servers, proxy settings, etc.
-- Local settings should be used for things that affect the UI: font size, etc.
-
-In addition any extensions you have installed locally will be propagated to the remote server. This means that language servers, etc. will run correctly.
+To transfer language extensions and their dependencies, open {#action zed::Extensions} in the remote project and choose **Sync to Remote**. This includes development extensions. Opening a project or reconnecting doesn't send an extension list or start a sync. See [remote project extensions](./extensions/installing-extensions.md#remote-projects).
 
 ## Proxy Configuration
 
 The remote server will not use your local machine's proxy configuration because they may be under different network policies. If your remote server requires a proxy to access the internet, you must configure it on the remote server itself.
 
-In most cases, your remote server will already have proxy environment variables configured. Zed will automatically use them when downloading language servers, communicating with LLM models, etc.
+The remote server can use proxy environment variables when downloading tools such as language servers.
 
 If needed, you can set these environment variables in the server's shell configuration (e.g., `~/.bashrc`):
 
@@ -203,7 +192,7 @@ export https_proxy="http://proxy.example.com:8080"
 export no_proxy="localhost,127.0.0.1"
 ```
 
-Alternatively, you can configure the proxy in the remote machine's `~/.config/zed/settings.json` (Linux) or `~/.zed/settings.json` (macOS):
+Alternatively, set `proxy` in the remote user's [QMR Zed settings file](./installation.md#data-directories):
 
 ```json
 {
@@ -215,45 +204,33 @@ See the [proxy documentation](./reference/all-settings.md#network-proxy) for sup
 
 ## Initializing the remote server
 
-Once you provide the SSH options, Zed shells out to `ssh` on your local machine to create a ControlMaster connection with the options you provide.
+On the first connection, verify the host key and respond to any SSH prompts. The client looks for the matching server under `~/.qmrzed_server` on the remote host. It does not install into the upstream editor's directory.
 
-Any prompts that SSH needs will be shown in the UI, so you can verify host keys, type key passwords, etc.
+If the server isn't present, QMR Zed tries to fetch the matching version from [this fork's releases](https://github.com/trash-maker-2027/Qmr-Zed/releases). By default the remote host downloads it. Set `"upload_binary_over_ssh": true` on the connection to download it locally and transfer it over SSH instead. A locally built editor may have no corresponding published release.
 
-Once the master connection is established, Zed will check to see if the remote server binary is present in `~/.zed_server` on the remote, and that its version matches the current version of Zed that you're using.
+To deploy manually, decompress the matching `zed-remote-server-linux-x86_64.gz` or extract `zed-remote-server-windows-x86_64.zip`. Use the executable name `qmrzed-remote-server-{channel}-{version}` under `~/.qmrzed_server`, adding `.exe` on Windows. Use the exact version expected by the client, including build metadata when present. Make the file executable on Linux.
 
-If it is not there or the version mismatches, Zed will try to download the latest version. By default, it will download from `https://zed.dev` directly, but if you set: `{"upload_binary_over_ssh":true}` in your settings for that server, it will download the binary to your local machine and then upload it to the remote server.
+You can also build the server from a matching checkout on the target platform:
 
-If you'd like to maintain the server binary yourself you can. You can either download our prebuilt versions from [GitHub](https://github.com/zed-industries/zed/releases), or [build your own](https://zed.dev/docs/development):
-
-```bash
-cargo build --release --package remote_server
-llvm-objcopy --strip-debug target/release/remote_server
+```sh
+cargo build --locked --release --package remote_server
 ```
 
-Stripping debug symbols matches the packaging step in [`script/bundle-linux`](https://github.com/zed-industries/zed/blob/main/script/bundle-linux) and keeps the binary closer to the size of Zed's prebuilt downloads. Prefer `llvm-objcopy` because GNU `objcopy` may not understand newer LLVM-emitted CREL sections.
-
-The official Linux release builds a musl/static remote server. If you need that, follow the current target and flags in [`script/bundle-linux`](https://github.com/zed-industries/zed/blob/main/script/bundle-linux); for x86-64 Linux, that looks like:
-
-```bash
-RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --package remote_server --target x86_64-unknown-linux-musl
-llvm-objcopy --strip-debug target/x86_64-unknown-linux-musl/release/remote_server
-```
-
-If you do this, you must upload it to `~/.zed_server/zed-remote-server-{RELEASE_CHANNEL}-{VERSION}` on the server, for example `~/.zed_server/zed-remote-server-stable-0.217.3+stable.105.80433cb239e868271457ac376673a5f75bc4adb1`. The version must exactly match the version of Zed itself you are using.
+For the static Linux build, see the musl target and flags in [the QMR Zed Linux bundle script](https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/script/bundle-linux).
 
 ## Maintaining the SSH connection
 
-Once the server is initialized, Zed will create new SSH connections (reusing the existing ControlMaster) to run the remote development server.
+After initialization, QMR Zed reuses the SSH control connection to run the development server.
 
 Each connection tries to run the development server in proxy mode. This mode will start the daemon if it is not running, and reconnect to it if it is. This way when your connection drops and is restarted, you can continue to work without interruption.
 
-In the case that reconnecting fails, the daemon will not be re-used. That said, unsaved changes are by default persisted locally, so that you do not lose work. You can always reconnect to the project at a later date and Zed will restore unsaved changes.
+If reconnection fails, reopen the project. By default, the editor persists unsaved changes locally.
 
-If you are struggling with connection issues, you should be able to see more information in the Zed log `cmd-shift-p Open Log`. If you are seeing things that are unexpected, please file a [GitHub issue](https://github.com/zed-industries/zed/issues/new) or reach out in the #support forums on [Discord](https://zed.dev/community-links).
+For connection errors, run {#action zed::OpenLog}. If you [report a problem](https://github.com/trash-maker-2027/Qmr-Zed/issues/new/choose), remove private hostnames, paths, and credentials from any included logs.
 
 ## Supported SSH Options
 
-Under the hood, Zed shells out to the `ssh` binary to connect to the remote server. We create one SSH control master per project, and then use that to multiplex SSH connections for the Zed protocol itself, any terminals you open and tasks you run. We read settings from your SSH config file, but if you want to specify additional options to the SSH control master you can configure Zed to set them.
+QMR Zed multiplexes the editor protocol and terminals over the SSH connection. In addition to `~/.ssh/config`, you can pass options when creating a connection.
 
 When typing in the "Connect New Server" dialog, you can use bash-style quoting to pass options containing a space. Once you have created a server it will be added to the `"ssh_connections": []` array in your settings file. You can edit the settings file directly to make changes to SSH connections.
 
@@ -267,18 +244,16 @@ Supported options:
 - `-F` for specifying an `ssh_config`
 - And also... `-4`, `-6`, `-A`, `-B`, `-C`, `-D`, `-I`, `-K`, `-P`, `-X`, `-Y`, `-a`, `-b`, `-c`, `-i`, `-k`, `-l`, `-m`, `-o`, `-p`, `-w`, `-x`, `-y`
 
-Note that we deliberately disallow some options (for example `-t` or `-T`) that Zed will set for you.
+The editor sets some options itself, including `-t` or `-T`, and won't accept them in a connection string.
 
 ## Known Limitations
 
-- You can't open files from the remote Terminal by typing the `zed` command.
+- The local `qmrzed` command isn't installed in remote terminals by the remote server.
 
 ## See also
 
 - Run shell commands in a [workspace terminal](./workspace-terminals.md).
 - Open an existing [Git worktree](./git.md#git-worktrees) by selecting its directory on the remote host.
-- [Configuring Zed](./configuring-zed.md): Manage shared and project settings,
+- [Configuring QMR Zed](./configuring-zed.md): Manage shared and project settings,
   including `.zed/settings.json`.
-- [Agent Panel](./ai/agent-panel.md): Use AI workflows in remote projects.
-- [Remote Development on zed.dev](https://zed.dev/remote-development): Product
-  overview and release updates.
+- [Privacy and network access](./privacy.md)

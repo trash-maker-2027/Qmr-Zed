@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use client::{TypedEnvelope, proto};
-use collections::{BTreeMap, FxHasher, HashSet};
+use collections::{BTreeMap, BTreeSet, FxHasher, HashSet};
 use extension::{
     Event, Extension, ExtensionEvents, ExtensionHostProxy, ExtensionLanguageProxy,
     ExtensionLanguageServerProxy, ExtensionManifest,
@@ -25,13 +25,17 @@ use util::ResultExt as _;
 
 use crate::wasm_host::{WasmExtension, WasmHost};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExtensionVersion {
     pub id: String,
     pub version: String,
     pub dev: bool,
     pub content_fingerprint: Option<u64>,
 }
+
+// This travels with the staged directory when it is renamed into place.
+// Never infer ownership or the source of a cached copy from its manifest.
+pub(crate) const INSTALL_RECEIPT: &str = ".qmr-synced.json";
 
 pub(crate) const STALE_UPLOAD_TTL: Duration =
     Duration::from_secs(crate::REMOTE_SYNC_TIMEOUT.as_secs() * 3);
@@ -42,7 +46,6 @@ pub struct HeadlessExtensionStore {
     pub proxy: Arc<ExtensionHostProxy>,
     pub wasm_host: Arc<WasmHost>,
     pub(crate) loaded_extensions: BTreeMap<Arc<str>, LoadedExtension>,
-    failed_removals: HashSet<Arc<str>>,
     operation_lock: Arc<futures::lock::Mutex<()>>,
     _stale_uploads_sweep: Task<()>,
 }
@@ -50,10 +53,17 @@ pub struct HeadlessExtensionStore {
 #[derive(Clone)]
 pub(crate) struct LoadedExtension {
     pub version: Arc<str>,
+    pub dev: bool,
     pub languages: Vec<(LanguageName, LanguageConfig)>,
     pub language_servers: Vec<(LanguageServerName, LanguageName)>,
     pub wasm_extension: Option<Arc<dyn Extension>>,
     pub content_fingerprint: Option<u64>,
+}
+
+impl LoadedExtension {
+    fn matches(&self, extension: &ExtensionVersion) -> bool {
+        self.dev == extension.dev && self.version.as_ref() == extension.version
+    }
 }
 
 impl HeadlessExtensionStore {
@@ -68,9 +78,10 @@ impl HeadlessExtensionStore {
         cx.new(|cx| {
             let stale_uploads_sweep = cx.spawn({
                 let fs = fs.clone();
+                let uploads = extension_dir.join("uploads");
                 async move |_, cx| {
                     loop {
-                        remove_stale_uploads(&fs, paths::remote_extensions_uploads_dir()).await;
+                        remove_stale_uploads(&fs, &uploads).await;
                         cx.background_executor().timer(STALE_UPLOAD_TTL).await;
                     }
                 }
@@ -89,7 +100,6 @@ impl HeadlessExtensionStore {
                 extension_dir,
                 proxy: extension_host_proxy,
                 loaded_extensions: BTreeMap::default(),
-                failed_removals: HashSet::default(),
                 operation_lock: Arc::default(),
                 _stale_uploads_sweep: stale_uploads_sweep,
             }
@@ -102,33 +112,41 @@ impl HeadlessExtensionStore {
         cx: &Context<Self>,
     ) -> Task<Result<Vec<ExtensionVersion>>> {
         let operation_lock = self.operation_lock.clone();
+        let fs = self.fs.clone();
+        let root = self.extension_dir.clone();
         cx.spawn(async move |store, cx| {
             let _operation_guard = operation_lock.lock().await;
-            let (to_remove, to_load) = store.update(cx, |store, _cx| {
-                let on_client = HashSet::from_iter(extensions.iter().map(|e| e.id.as_str()));
+            let requested =
+                HashSet::from_iter(extensions.iter().map(|extension| extension.id.as_str()));
+            anyhow::ensure!(
+                requested.len() == extensions.len()
+                    && requested.iter().all(|id| valid_cache_id(id)),
+                "invalid remote extension list"
+            );
+            // Rediscover only our own installs on an explicit sync. This also
+            // retries any removals that failed in a previous server process.
+            let cached = cached_extensions(&fs, &root).await?;
+            let to_remove = store.read_with(cx, |store, _| {
                 store
-                    .failed_removals
-                    .retain(|id| !on_client.contains(id.as_ref()));
-                let mut to_remove = store
                     .loaded_extensions
                     .keys()
-                    .filter(|id| !on_client.contains(id.as_ref()))
+                    .chain(cached.keys())
+                    .filter(|id| !requested.contains(id.as_ref()))
                     .cloned()
-                    .collect::<Vec<Arc<str>>>();
-                to_remove.extend(store.failed_removals.drain());
-                let to_load = extensions
+                    .collect::<BTreeSet<_>>()
+            })?;
+            let to_load = store.read_with(cx, |store, _| {
+                extensions
                     .into_iter()
                     .filter(|extension| {
-                        let is_new = store
-                            .loaded_extensions
-                            .get(extension.id.as_str())
-                            .is_none_or(|loaded| {
-                                loaded.version.as_ref() != extension.version.as_str()
-                            });
-                        extension.dev || is_new
+                        extension.dev
+                            || !cached.contains_key(extension.id.as_str())
+                            || store
+                                .loaded_extensions
+                                .get(extension.id.as_str())
+                                .is_none_or(|loaded| !loaded.matches(extension))
                     })
-                    .collect::<Vec<ExtensionVersion>>();
-                (to_remove, to_load)
+                    .collect::<Vec<ExtensionVersion>>()
             })?;
 
             let mut extensions_changed = false;
@@ -148,21 +166,20 @@ impl HeadlessExtensionStore {
                     }
                     if let Err(error) = removal.await {
                         log::error!("failed to remove extension: {extension_id}, {error:#}");
-                        store.update(cx, |store, _cx| {
-                            store.failed_removals.insert(extension_id.clone());
-                        })?;
                     }
                 }
 
                 for extension in to_load {
-                    match Self::load_extension(store.clone(), &extension, cx).await {
+                    let Some(installed) = cached.get(extension.id.as_str()).filter(|installed| {
+                        installed.version == extension.version && installed.dev == extension.dev
+                    }) else {
+                        missing.push(extension);
+                        continue;
+                    };
+                    match Self::load_extension(store.clone(), &extension, installed, cx).await {
                         Ok(changed) => {
-                            if changed {
-                                extensions_changed = true;
-                            }
-                            if extension.dev
-                                && !Self::is_loaded_content_up_to_date(&store, &extension, cx)?
-                            {
+                            extensions_changed |= changed;
+                            if extension.dev && extension.content_fingerprint.is_none() {
                                 missing.push(extension)
                             }
                         }
@@ -185,24 +202,10 @@ impl HeadlessExtensionStore {
         })
     }
 
-    fn is_loaded_content_up_to_date(
-        store: &WeakEntity<Self>,
-        extension: &ExtensionVersion,
-        cx: &AsyncApp,
-    ) -> Result<bool> {
-        let loaded_fingerprint = store.read_with(cx, |store, _cx| {
-            store
-                .loaded_extensions
-                .get(extension.id.as_str())
-                .and_then(|loaded| loaded.content_fingerprint)
-        })?;
-        Ok(extension.content_fingerprint.is_some()
-            && extension.content_fingerprint == loaded_fingerprint)
-    }
-
     async fn load_extension(
         store: WeakEntity<Self>,
         extension: &ExtensionVersion,
+        installed: &ExtensionVersion,
         cx: &mut AsyncApp,
     ) -> Result<bool> {
         let (fs, wasm_host, extension_dir, loaded_fingerprint) =
@@ -214,22 +217,28 @@ impl HeadlessExtensionStore {
                     store
                         .loaded_extensions
                         .get(extension.id.as_str())
-                        .filter(|loaded| loaded.version.as_ref() == extension.version.as_str())
+                        .filter(|loaded| loaded.matches(extension))
                         .and_then(|loaded| loaded.content_fingerprint),
                 )
             })?;
-        let content_fingerprint = if extension.dev {
-            fingerprint_directory(&fs, &extension_dir, cx).await
+        let fingerprint = fingerprint_directory(&fs, &extension_dir, cx).await?;
+        let expected = if extension.dev {
+            extension.content_fingerprint
         } else {
-            None
+            installed.content_fingerprint
         };
+        anyhow::ensure!(
+            expected.is_none_or(|expected| expected == fingerprint),
+            "cached extension {} changed",
+            extension.id
+        );
+        let content_fingerprint = extension.dev.then_some(fingerprint);
         if content_fingerprint.is_some() && content_fingerprint == loaded_fingerprint {
             return Ok(false);
         }
         let loaded = Self::prepare_extension(
             fs,
             wasm_host,
-            extension_dir.clone(),
             extension_dir,
             extension,
             content_fingerprint,
@@ -249,20 +258,24 @@ impl HeadlessExtensionStore {
         fs: Arc<dyn Fs>,
         wasm_host: Arc<WasmHost>,
         load_dir: PathBuf,
-        _installed_dir: PathBuf,
         extension: &ExtensionVersion,
         content_fingerprint: Option<u64>,
         cx: &mut AsyncApp,
     ) -> Result<LoadedExtension> {
         let manifest = Arc::new(ExtensionManifest::load(fs.clone(), &load_dir).await?);
 
-        debug_assert!(!manifest.languages.is_empty() || manifest.allow_remote_load());
-
         anyhow::ensure!(
-            manifest.version.as_ref() == extension.version.as_str(),
-            "mismatched versions: ({}) != ({})",
-            manifest.version,
+            manifest.id.as_ref() == extension.id && manifest.version.as_ref() == extension.version,
+            "expected {} v{}, found {} v{}",
+            extension.id,
             extension.version,
+            manifest.id,
+            manifest.version
+        );
+        anyhow::ensure!(
+            !manifest.languages.is_empty() || manifest.allow_remote_load(),
+            "extension {} cannot be loaded on the remote",
+            extension.id
         );
 
         let mut languages = Vec::new();
@@ -290,6 +303,7 @@ impl HeadlessExtensionStore {
 
         Ok(LoadedExtension {
             version: extension.version.as_str().into(),
+            dev: extension.dev,
             languages,
             language_servers,
             wasm_extension,
@@ -401,20 +415,13 @@ impl HeadlessExtensionStore {
 
         let path = self.extension_dir.join(extension_id.as_ref());
         let fs = self.fs.clone();
-        cx.spawn(async move |_, _cx| {
+        cx.spawn(async move |_, cx| {
             for removal in join_all(removal_tasks).await {
                 removal.log_err();
             }
 
-            fs.remove_dir(
-                &path,
-                RemoveOptions {
-                    recursive: true,
-                    ignore_if_not_exists: true,
-                },
-            )
-            .await
-            .with_context(|| format!("Removing directory {path:?}"))
+            verify_cache_removal(&fs, &path, cx).await?;
+            remove_cached_extension(&fs, &path).await
         })
     }
 
@@ -431,58 +438,74 @@ impl HeadlessExtensionStore {
 
         cx.spawn(async move |store, cx| {
             let _operation_guard = operation_lock.lock().await;
-
-            let loaded_fingerprint = store.read_with(cx, |store, _cx| {
-                store
-                    .loaded_extensions
-                    .get(extension.id.as_str())
-                    .filter(|loaded| loaded.version.as_ref() == extension.version.as_str())
-                    .and_then(|loaded| loaded.content_fingerprint)
-            })?;
-            let content_fingerprint = if extension.dev {
-                fingerprint_directory(&fs, &tmp_path, cx).await
-            } else {
-                None
-            };
-            if content_fingerprint.is_some() && content_fingerprint == loaded_fingerprint {
-                fs.remove_dir(
-                    &tmp_path,
-                    RemoveOptions {
-                        recursive: true,
-                        ignore_if_not_exists: true,
-                    },
-                )
-                .await
-                .log_err();
-                return Ok(());
-            }
-
             let mut installed_dir_touched = false;
             let result = async {
+                anyhow::ensure!(valid_cache_id(&extension.id), "invalid remote extension ID");
+                let fingerprint = fingerprint_directory(&fs, &tmp_path, cx).await?;
+                anyhow::ensure!(
+                    extension
+                        .content_fingerprint
+                        .is_none_or(|expected| fingerprint == expected),
+                    "uploaded extension does not match the offered content"
+                );
+                let content_fingerprint = extension.dev.then_some(fingerprint);
+                let receipt = ExtensionVersion {
+                    content_fingerprint: Some(fingerprint),
+                    ..extension.clone()
+                };
+                if extension.dev
+                    && store.read_with(cx, |store, _| {
+                        store
+                            .loaded_extensions
+                            .get(extension.id.as_str())
+                            .is_some_and(|loaded| {
+                                loaded.matches(&extension)
+                                    && loaded.content_fingerprint == content_fingerprint
+                            })
+                    })?
+                    && read_receipt(&fs, &path).await?.as_ref() == Some(&receipt)
+                    && fingerprint_directory(&fs, &path, cx).await? == fingerprint
+                {
+                    fs.remove_dir(
+                        &tmp_path,
+                        RemoveOptions {
+                            recursive: true,
+                            ignore_if_not_exists: true,
+                        },
+                    )
+                    .await?;
+                    return Ok(());
+                }
                 let loaded = Self::prepare_extension(
                     fs.clone(),
                     wasm_host,
                     tmp_path.clone(),
-                    path.clone(),
                     &extension,
                     content_fingerprint,
                     cx,
                 )
                 .await?;
 
+                // The directory rename publishes the receipt with the payload.
+                // No receipt may already exist in a client upload.
+                fs.write_new(
+                    &tmp_path.join(INSTALL_RECEIPT),
+                    &serde_json::to_vec(&receipt)?,
+                )
+                .await?;
+                verify_cache_removal(&fs, &path, cx).await?;
                 installed_dir_touched = true;
-                fs.remove_dir(
+                remove_cached_extension(&fs, &path).await?;
+                fs.rename(
+                    &tmp_path,
                     &path,
-                    RemoveOptions {
-                        recursive: true,
-                        ignore_if_not_exists: true,
+                    RenameOptions {
+                        create_parents: true,
+                        ..Default::default()
                     },
                 )
                 .await
-                .with_context(|| format!("Removing existing directory {path:?}"))?;
-                fs.rename(&tmp_path, &path, RenameOptions::default())
-                    .await
-                    .with_context(|| format!("Failed to rename {tmp_path:?} to {path:?}"))?;
+                .with_context(|| format!("Failed to rename {tmp_path:?} to {path:?}"))?;
 
                 let removal_tasks = store.update(cx, |store, cx| {
                     store.commit_extension(extension.id.as_str().into(), Some(loaded), cx)
@@ -510,9 +533,6 @@ impl HeadlessExtensionStore {
 
                 if installed_dir_touched
                     && let Ok(removal_tasks) = store.update(cx, |store, cx| {
-                        store
-                            .failed_removals
-                            .insert(Arc::from(extension.id.as_str()));
                         store.commit_extension(extension.id.as_str().into(), None, cx)
                     })
                 {
@@ -549,8 +569,15 @@ impl HeadlessExtensionStore {
             })
             .await?;
 
-        let fs = extension_store.read_with(&cx, |extension_store, _cx| extension_store.fs.clone());
-        remove_stale_uploads(&fs, paths::remote_extensions_uploads_dir()).await;
+        let (fs, uploads) = extension_store.read_with(&cx, |store, _| {
+            (store.fs.clone(), store.extension_dir.join("uploads"))
+        });
+        fs.create_dir(&uploads).await?;
+        anyhow::ensure!(
+            valid_upload_folder(&fs, &uploads).await?,
+            "invalid extension upload folder"
+        );
+        remove_stale_uploads(&fs, &uploads).await;
 
         Ok(proto::SyncExtensionsResponse {
             missing_extensions: missing_extensions
@@ -562,9 +589,7 @@ impl HeadlessExtensionStore {
                     content_fingerprint: e.content_fingerprint,
                 })
                 .collect(),
-            tmp_dir: paths::remote_extensions_uploads_dir()
-                .to_string_lossy()
-                .to_string(),
+            tmp_dir: uploads.to_string_lossy().into_owned(),
         })
     }
 
@@ -577,6 +602,20 @@ impl HeadlessExtensionStore {
             .payload
             .extension
             .context("Invalid InstallExtension request")?;
+        let tmp_path = PathBuf::from(envelope.payload.tmp_dir);
+        let (fs, uploads) = extensions.read_with(&cx, |store, _| {
+            (store.fs.clone(), store.extension_dir.join("uploads"))
+        });
+        anyhow::ensure!(
+            tmp_path.parent() == Some(uploads.as_path())
+                && tmp_path.file_name().is_some()
+                && valid_upload_folder(&fs, &uploads).await?
+                && fs
+                    .metadata(&tmp_path)
+                    .await?
+                    .is_some_and(|entry| entry.is_dir && !entry.is_symlink),
+            "invalid upload for this remote workspace"
+        );
 
         extensions
             .update(&mut cx, |extensions, cx| {
@@ -587,7 +626,7 @@ impl HeadlessExtensionStore {
                         dev: extension.dev,
                         content_fingerprint: extension.content_fingerprint,
                     },
-                    PathBuf::from(envelope.payload.tmp_dir),
+                    tmp_path,
                     cx,
                 )
             })
@@ -597,7 +636,26 @@ impl HeadlessExtensionStore {
     }
 }
 
+async fn valid_upload_folder(fs: &Arc<dyn Fs>, uploads: &Path) -> Result<bool> {
+    let Some(root) = uploads.parent() else {
+        return Ok(false);
+    };
+    for path in [root, uploads] {
+        if !fs
+            .metadata(path)
+            .await?
+            .is_some_and(|entry| entry.is_dir && !entry.is_symlink)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) async fn remove_stale_uploads(fs: &Arc<dyn Fs>, uploads_dir: &Path) {
+    if !matches!(valid_upload_folder(fs, uploads_dir).await, Ok(true)) {
+        return;
+    }
     let Ok(mut entries) = fs.read_dir(uploads_dir).await else {
         return;
     };
@@ -609,6 +667,9 @@ pub(crate) async fn remove_stale_uploads(fs: &Arc<dyn Fs>, uploads_dir: &Path) {
         let Ok(Some(metadata)) = fs.metadata(&path).await else {
             continue;
         };
+        if metadata.is_symlink || !metadata.is_dir {
+            continue;
+        }
         let is_stale = match now.duration_since(metadata.mtime.timestamp_for_user()) {
             Ok(age) => age > STALE_UPLOAD_TTL,
             Err(error) => error.duration() > STALE_UPLOAD_TTL,
@@ -616,37 +677,106 @@ pub(crate) async fn remove_stale_uploads(fs: &Arc<dyn Fs>, uploads_dir: &Path) {
         if !is_stale {
             continue;
         }
-        if metadata.is_dir {
-            fs.remove_dir(
-                &path,
-                RemoveOptions {
-                    recursive: true,
-                    ignore_if_not_exists: true,
-                },
-            )
-            .await
-            .log_err();
-        } else {
-            fs.remove_file(
-                &path,
-                RemoveOptions {
-                    recursive: false,
-                    ignore_if_not_exists: true,
-                },
-            )
-            .await
-            .log_err();
-        }
+        fs.remove_dir(
+            &path,
+            RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: true,
+            },
+        )
+        .await
+        .log_err();
     }
 }
 
-async fn fingerprint_directory(fs: &Arc<dyn Fs>, path: &Path, cx: &AsyncApp) -> Option<u64> {
+fn valid_cache_id(id: &str) -> bool {
+    crate::valid_marketplace_segment(id)
+        && !id.ends_with(['.', ' '])
+        && !id.eq_ignore_ascii_case("work")
+        && !id.eq_ignore_ascii_case("uploads")
+}
+
+async fn read_receipt(fs: &Arc<dyn Fs>, path: &Path) -> Result<Option<ExtensionVersion>> {
+    let Some(id) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|id| valid_cache_id(id))
+    else {
+        return Ok(None);
+    };
+    if !fs
+        .metadata(path)
+        .await?
+        .is_some_and(|entry| entry.is_dir && !entry.is_symlink)
+    {
+        return Ok(None);
+    }
+    let receipt = path.join(INSTALL_RECEIPT);
+    if !fs
+        .metadata(&receipt)
+        .await?
+        .is_some_and(|entry| !entry.is_symlink && !entry.is_dir && !entry.is_fifo)
+    {
+        return Ok(None);
+    }
+    let installed: ExtensionVersion = serde_json::from_str(&fs.load(&receipt).await?)?;
+    Ok((installed.id == id && installed.content_fingerprint.is_some()).then_some(installed))
+}
+
+async fn cached_extensions(
+    fs: &Arc<dyn Fs>,
+    root: &Path,
+) -> Result<BTreeMap<Arc<str>, ExtensionVersion>> {
+    let mut cached = BTreeMap::default();
+    let Some(metadata) = fs.metadata(root).await? else {
+        return Ok(cached);
+    };
+    anyhow::ensure!(
+        metadata.is_dir && !metadata.is_symlink,
+        "invalid extension cache {root:?}"
+    );
+    let mut entries = fs.read_dir(root).await?;
+    while let Some(entry) = entries.next().await {
+        if let Some(Some(install)) = read_receipt(fs, &entry?).await.log_err() {
+            cached.insert(Arc::from(install.id.as_str()), install);
+        }
+    }
+    Ok(cached)
+}
+
+async fn verify_cache_removal(fs: &Arc<dyn Fs>, path: &Path, cx: &AsyncApp) -> Result<()> {
+    if fs.metadata(path).await?.is_none() {
+        return Ok(());
+    }
+    let receipt = read_receipt(fs, path)
+        .await?
+        .with_context(|| format!("not removing an unmanaged extension folder: {path:?}"))?;
+    // A cache directory may have been repurposed or gained unrelated files.
+    anyhow::ensure!(
+        receipt.content_fingerprint == Some(fingerprint_directory(fs, path, cx).await?),
+        "not removing a modified extension folder: {path:?}"
+    );
+    Ok(())
+}
+
+async fn remove_cached_extension(fs: &Arc<dyn Fs>, path: &Path) -> Result<()> {
+    fs.remove_dir(
+        path,
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: true,
+        },
+    )
+    .await
+    .with_context(|| format!("removing cached extension {path:?}"))
+}
+
+async fn fingerprint_directory(fs: &Arc<dyn Fs>, path: &Path, cx: &AsyncApp) -> Result<u64> {
     let fs = fs.clone();
     let path = path.to_path_buf();
     cx.background_executor()
         .spawn(async move { hash_directory_contents(&fs, &path).await })
         .await
-        .log_err()
 }
 
 pub(crate) async fn hash_directory_contents(fs: &Arc<dyn Fs>, root: &Path) -> Result<u64> {
@@ -660,6 +790,9 @@ pub(crate) async fn hash_directory_contents(fs: &Arc<dyn Fs>, root: &Path) -> Re
         }
         paths.sort();
         for path in paths {
+            if directory == root && path.file_name().is_some_and(|name| name == INSTALL_RECEIPT) {
+                continue;
+            }
             let metadata = fs
                 .metadata(&path)
                 .await?

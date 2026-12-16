@@ -13,14 +13,8 @@ use crate::traits::transformable::Transformable;
 )]
 #[strum(serialize_all = "snake_case")]
 pub enum VectorName {
-    BusinessStamp,
-    VipStamp,
     Grid,
-    ProTrialStamp,
-    ProUserStamp,
-    StudentStamp,
-    ZedLogo,
-    ZedXCopilot,
+    QmrZedLogo,
 }
 
 impl VectorName {
@@ -122,7 +116,7 @@ impl Component for Vector {
                     vec![
                         single_example(
                             "Default",
-                            Vector::square(VectorName::ZedLogo, size).into_any_element(),
+                            Vector::square(VectorName::QmrZedLogo, size).into_any_element(),
                         ),
                         single_example(
                             "Custom Size",
@@ -130,7 +124,7 @@ impl Component for Vector {
                                 .h(rems_from_px(120_f32))
                                 .justify_center()
                                 .child(Vector::new(
-                                    VectorName::ZedLogo,
+                                    VectorName::QmrZedLogo,
                                     rems_from_px(120_f32),
                                     rems_from_px(200_f32),
                                 ))
@@ -143,25 +137,17 @@ impl Component for Vector {
                     vec![
                         single_example(
                             "Accent Color",
-                            Vector::square(VectorName::ZedLogo, size)
+                            Vector::square(VectorName::QmrZedLogo, size)
                                 .color(Color::Accent)
                                 .into_any_element(),
                         ),
                         single_example(
                             "Error Color",
-                            Vector::square(VectorName::ZedLogo, size)
+                            Vector::square(VectorName::QmrZedLogo, size)
                                 .color(Color::Error)
                                 .into_any_element(),
                         ),
                     ],
-                ),
-                example_group_with_title(
-                    "Different Vectors",
-                    vec![single_example(
-                        "Zed X Copilot",
-                        Vector::square(VectorName::ZedXCopilot, rems_from_px(100_f32))
-                            .into_any_element(),
-                    )],
                 ),
             ])
             .into_any_element()
@@ -174,6 +160,9 @@ mod tests {
 
     #[test]
     fn vector_path() {
-        assert_eq!(VectorName::ZedLogo.path().as_ref(), "images/zed_logo.svg");
+        assert_eq!(
+            VectorName::QmrZedLogo.path().as_ref(),
+            "images/qmr_zed_logo.svg"
+        );
     }
 }

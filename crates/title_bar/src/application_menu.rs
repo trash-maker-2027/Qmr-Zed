@@ -252,10 +252,15 @@ impl ApplicationMenu {
 
     #[cfg(not(target_os = "macos"))]
     pub fn open_menu(&mut self, action: &OpenApplicationMenu, cx: &mut Context<Self>) {
+        // Custom keymaps may still use the original F10 menu argument.
+        let name = match action.0.as_str() {
+            "Zed" => "QMR Zed",
+            name => name,
+        };
         self.pending_menu_index = self
             .entries
             .iter()
-            .position(|entry| entry.menu.name == action.0);
+            .position(|entry| entry.menu.name == name);
         cx.notify();
     }
 
@@ -533,7 +538,7 @@ mod tests {
 
         cx.update(|cx| {
             cx.set_menus(vec![
-                Menu::new("Zed").items([MenuItem::action(
+                Menu::new("QMR Zed").items([MenuItem::action(
                     "Settings",
                     OpenApplicationMenu(String::new()),
                 )]),
@@ -546,7 +551,7 @@ mod tests {
 
         let zed_handle = cx.update(|window, cx| {
             let zed_handle = app_menu.read_with(cx, |app_menu, _| {
-                menu_entry(&app_menu.entries, "Zed").handle.clone()
+                menu_entry(&app_menu.entries, "QMR Zed").handle.clone()
             });
             zed_handle.show(window, cx);
             zed_handle

@@ -8,7 +8,7 @@ $templateFile="script/licenses/template.md.hbs"
 if (-not (Get-Command cargo-about -CommandType Application -ErrorAction SilentlyContinue) -or
     (cargo about --version) -ne "cargo-about $CARGO_ABOUT_VERSION") {
     Write-Host "Installing cargo-about@$CARGO_ABOUT_VERSION..."
-    cargo install --locked "cargo-about@$CARGO_ABOUT_VERSION"
+    cargo install --locked --features cli "cargo-about@$CARGO_ABOUT_VERSION"
 } else {
     Write-Host "cargo-about@$CARGO_ABOUT_VERSION is already installed"
 }

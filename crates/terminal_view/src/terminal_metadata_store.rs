@@ -1040,20 +1040,18 @@ mod tests {
         use db::kvp::KeyValueStore;
         use workspace::WorkspaceDb;
 
+        // Pin the schemas before workspaces gained AUTOINCREMENT and the
+        // sidebar started advancing sqlite_sequence for retired references.
         struct LegacyWorkspaces;
         impl Domain for LegacyWorkspaces {
             const NAME: &str = WorkspaceDb::NAME;
-            const MIGRATIONS: &[&str] = WorkspaceDb::MIGRATIONS
-                .split_at(WorkspaceDb::MIGRATIONS.len() - 1)
-                .0;
+            const MIGRATIONS: &[&str] = WorkspaceDb::MIGRATIONS.split_at(42).0;
         }
 
         struct LegacySidebar;
         impl Domain for LegacySidebar {
             const NAME: &str = TerminalThreadMetadataDb::NAME;
-            const MIGRATIONS: &[&str] = TerminalThreadMetadataDb::MIGRATIONS
-                .split_at(TerminalThreadMetadataDb::MIGRATIONS.len() - 1)
-                .0;
+            const MIGRATIONS: &[&str] = TerminalThreadMetadataDb::MIGRATIONS.split_at(4).0;
         }
 
         type LegacyDb = (
@@ -1091,6 +1089,14 @@ mod tests {
                     )?()?;
                     conn.exec(legacy_reference)?()?;
                     conn.exec("DELETE FROM workspaces WHERE workspace_id = 7")?()?;
+                    let next_id = conn.select_row::<i64>(
+                        "INSERT INTO workspaces DEFAULT VALUES RETURNING workspace_id",
+                    )?()?;
+                    assert_eq!(
+                        next_id,
+                        Some(2),
+                        "legacy workspaces must predate AUTOINCREMENT"
+                    );
                     anyhow::Ok(())
                 })
                 .await

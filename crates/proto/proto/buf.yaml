@@ -6,7 +6,7 @@ lint:
   except:
     # Since we use post_build instead of buf this doesn't matter
     - PACKAGE_DIRECTORY_MATCH
-    # This is internal to Zed only so we don't enforce versions
+    # The desktop and remote binaries use the same internal protocol.
     - PACKAGE_VERSION_SUFFIX
     # Style rules we don't enforce
     - ENUM_VALUE_PREFIX

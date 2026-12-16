@@ -4804,7 +4804,7 @@ mod tests {
     /// the fold and wrap maps' test-only invariants the way production
     /// builds run let the unsorted tree propagate: `FoldMap::sync` panicked
     /// with "cannot seek backward" (`SEED=332 OPERATIONS=60`), matching a
-    /// large family of open Sentry crashes with that message, and the wrap
+    /// group of upstream Sentry reports with that message, and the wrap
     /// layer emitted edits that no longer covered the rows that actually
     /// changed (`SEED=612 OPERATIONS=50`, caught by
     /// `assert_wrap_edits_cover_changes`), which is the mechanism that

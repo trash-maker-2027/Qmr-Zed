@@ -2,15 +2,14 @@ mod components;
 mod extension_suggestions;
 mod extension_version_selector;
 
-use std::sync::OnceLock;
 use std::time::Duration;
 use std::{any::TypeId, ops::Range, sync::Arc};
 
 use anyhow::Context as _;
-use cloud_api_types::{ExtensionMetadata, ExtensionProvides};
-use collections::{BTreeMap, BTreeSet};
+use collections::BTreeSet;
 use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, EditorElement, EditorStyle};
+use extension::{ExtensionMetadata, ExtensionProvides};
 use extension_host::{ExtensionIndexEntry, ExtensionManifest, ExtensionStore};
 use fuzzy::{StringMatch, StringMatchCandidate, match_strings};
 use git::{GitHostingProviderRegistry, parse_git_remote_url};
@@ -25,16 +24,15 @@ use project::DirectoryLister;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use settings::{Settings, SettingsContent};
+use settings::Settings;
 use strum::IntoEnumIterator as _;
 use theme_settings::ThemeSettings;
 use ui::{
-    Banner, CommonAnimationExt, ContextMenu, Divider, ListItem, ListItemSpacing, ScrollableHandle,
-    Switch, ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple,
+    Banner, CommonAnimationExt, ContextMenu, ListItem, ListItemSpacing, ScrollableHandle,
+    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
     WithScrollbar, prelude::*,
 };
 use util::ResultExt;
-use vim_mode_setting::VimModeSetting;
 use workspace::{
     Workspace,
     item::{Item, ItemEvent},
@@ -137,6 +135,9 @@ pub fn init(cx: &mut App) {
 
                     if let Some(existing) = existing {
                         existing.update(cx, |extensions_page, cx| {
+                            // Deep links can reuse an online page. Don't send a caller-supplied
+                            // query until the user explicitly selects the marketplace again.
+                            extensions_page.set_filter(ExtensionFilter::Installed, cx);
                             if provides_filter.is_some() {
                                 extensions_page.change_provides_filter(provides_filter, cx);
                             }
@@ -289,66 +290,6 @@ enum ExtensionFilter {
     NotInstalled,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
-enum Feature {
-    ExtensionBasedpyright,
-    ExtensionRuff,
-    ExtensionTailwind,
-    ExtensionTy,
-    Git,
-    LanguageBash,
-    LanguageC,
-    LanguageCpp,
-    LanguageGo,
-    LanguagePython,
-    LanguageReact,
-    LanguageRust,
-    LanguageTypescript,
-    OpenIn,
-    Vim,
-}
-
-fn keywords_by_feature() -> &'static BTreeMap<Feature, Vec<&'static str>> {
-    static KEYWORDS_BY_FEATURE: OnceLock<BTreeMap<Feature, Vec<&'static str>>> = OnceLock::new();
-    KEYWORDS_BY_FEATURE.get_or_init(|| {
-        BTreeMap::from_iter([
-            (
-                Feature::ExtensionBasedpyright,
-                vec!["basedpyright", "pyright"],
-            ),
-            (Feature::ExtensionRuff, vec!["ruff"]),
-            (Feature::ExtensionTailwind, vec!["tail", "tailwind"]),
-            (Feature::ExtensionTy, vec!["ty"]),
-            (Feature::Git, vec!["git"]),
-            (Feature::LanguageBash, vec!["sh", "bash"]),
-            (Feature::LanguageC, vec!["c", "clang"]),
-            (Feature::LanguageCpp, vec!["c++", "cpp", "clang"]),
-            (Feature::LanguageGo, vec!["go", "golang"]),
-            (Feature::LanguagePython, vec!["python", "py"]),
-            (Feature::LanguageReact, vec!["react"]),
-            (Feature::LanguageRust, vec!["rust", "rs"]),
-            (
-                Feature::LanguageTypescript,
-                vec!["type", "typescript", "ts"],
-            ),
-            (
-                Feature::OpenIn,
-                vec![
-                    "github",
-                    "gitlab",
-                    "bitbucket",
-                    "codeberg",
-                    "sourcehut",
-                    "permalink",
-                    "link",
-                    "open in",
-                ],
-            ),
-            (Feature::Vim, vec!["vim"]),
-        ])
-    })
-}
-
 #[derive(Clone, Copy)]
 enum DisplayedExtension {
     /// Index into the installed search results. `remote_index` points to the
@@ -363,6 +304,7 @@ enum DisplayedExtension {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExtensionFetchState {
+    Idle,
     Fetching,
     Succeeded,
     Failed,
@@ -393,7 +335,6 @@ pub struct ExtensionsPage {
     _subscriptions: [gpui::Subscription; 2],
     extension_fetch_task: Option<Task<()>>,
     local_search_task: Option<Task<()>>,
-    upsells: BTreeSet<Feature>,
 }
 
 impl ExtensionsPage {
@@ -450,8 +391,8 @@ impl ExtensionsPage {
                 extension_store,
                 provider_registry,
                 list: scroll_handle,
-                fetch_state: ExtensionFetchState::Fetching,
-                filter: ExtensionFilter::All,
+                fetch_state: ExtensionFetchState::Idle,
+                filter: ExtensionFilter::Installed,
                 installed_search_results: Vec::new(),
                 remote_extensions: Vec::new(),
                 displayed_extensions: Vec::new(),
@@ -461,10 +402,8 @@ impl ExtensionsPage {
                 local_search_task: None,
                 _subscriptions: subscriptions,
                 query_editor,
-                upsells: BTreeSet::default(),
             };
             this.update_local_search_results(cx);
-            this.fetch_extensions(FetchDebounce::Immediate, None, cx);
             this
         })
     }
@@ -640,14 +579,24 @@ impl ExtensionsPage {
         cx.notify();
     }
 
+    fn set_filter(&mut self, filter: ExtensionFilter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.extension_fetch_task = None;
+        self.fetch_state = ExtensionFetchState::Idle;
+        self.remote_extensions.clear();
+        self.rebuild_displayed_extensions(cx);
+        self.scroll_to_top(cx);
+        if filter != ExtensionFilter::Installed {
+            self.fetch_extensions(FetchDebounce::Immediate, cx);
+        }
+    }
+
     /// Fetches the remote extensions for the current search. Any fetch still in
     /// flight is cancelled.
-    fn fetch_extensions(
-        &mut self,
-        debounce: FetchDebounce,
-        on_complete: Option<Box<dyn FnOnce(&mut Self, &mut Context<Self>)>>,
-        cx: &mut Context<Self>,
-    ) {
+    fn fetch_extensions(&mut self, debounce: FetchDebounce, cx: &mut Context<Self>) {
+        if self.filter == ExtensionFilter::Installed {
+            return;
+        }
         let search = self.search_query(cx);
         let provides_filter = BTreeSet::from_iter(self.provides_filter);
         self.fetch_state = ExtensionFetchState::Fetching;
@@ -705,11 +654,7 @@ impl ExtensionsPage {
                     }
                 }
                 this.rebuild_displayed_extensions(cx);
-                if this.fetch_state == ExtensionFetchState::Succeeded
-                    && let Some(on_complete) = on_complete
-                {
-                    on_complete(this, cx);
-                }
+                this.scroll_to_top(cx);
             })
             .ok();
         }));
@@ -836,10 +781,8 @@ impl ExtensionsPage {
             let extension_versions = extension_versions_task.await?;
 
             workspace.update_in(cx, |workspace, window, cx| {
-                let fs = workspace.project().read(cx).fs().clone();
                 workspace.toggle_modal(window, cx, |window, cx| {
                     let delegate = ExtensionVersionSelectorDelegate::new(
-                        fs,
                         cx.entity().downgrade(),
                         extension_versions,
                     );
@@ -894,7 +837,7 @@ impl ExtensionsPage {
         Button::localized("retry-fetch-extensions", "Retry")
             .style(ButtonStyle::Outlined)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.fetch_extensions(FetchDebounce::Immediate, None, cx);
+                this.fetch_extensions(FetchDebounce::Immediate, cx);
             }))
     }
 
@@ -944,24 +887,18 @@ impl ExtensionsPage {
 
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
         self.update_local_search_results(cx);
-        self.fetch_extensions(
-            FetchDebounce::WhenSearching,
-            Some(Box::new(|this, cx| {
-                this.scroll_to_top(cx);
-            })),
-            cx,
-        );
-        self.refresh_feature_upsells(cx);
+        self.scroll_to_top(cx);
+        self.fetch_extensions(FetchDebounce::WhenSearching, cx);
     }
 
-    pub fn focus_extension(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_extension(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.query_editor.update(cx, |editor, cx| {
             editor.set_text(format!("id:{id}"), window, cx)
         });
         self.refresh_search(cx);
     }
 
-    pub fn change_provides_filter(
+    fn change_provides_filter(
         &mut self,
         provides_filter: Option<ExtensionProvides>,
         cx: &mut Context<Self>,
@@ -1003,16 +940,16 @@ impl ExtensionsPage {
                 }
                 ExtensionFilter::Installed => {
                     if has_search {
-                        "No installed extensions that match your search."
+                        "No installed extensions match. Choose Zed Marketplace to search online."
                     } else {
-                        "No installed extensions."
+                        "No installed extensions. Choose Zed Marketplace to search online."
                     }
                 }
                 ExtensionFilter::NotInstalled => {
                     if has_search {
-                        "No not installed extensions that match your search."
+                        "No new extensions match your search."
                     } else {
-                        "No not installed extensions."
+                        "All extensions in these results are already installed."
                     }
                 }
             }
@@ -1041,242 +978,11 @@ impl ExtensionsPage {
                                 .color(Color::Warning),
                         )
                     })
-                    .child(Label::new(message)),
+                    .child(Label::localized(message)),
             )
             .when(fetch_failure_is_relevant, |this| {
                 this.child(self.retry_button(cx))
             })
-    }
-
-    fn update_settings(
-        &mut self,
-        selection: &ToggleState,
-        cx: &mut Context<Self>,
-        callback: impl 'static + Send + Fn(&mut SettingsContent, bool),
-    ) {
-        if let Some(workspace) = self.workspace.upgrade() {
-            let fs = workspace.read(cx).app_state().fs.clone();
-            let selection = *selection;
-            settings::update_settings_file(fs, cx, move |settings, _| {
-                let value = match selection {
-                    ToggleState::Unselected => false,
-                    ToggleState::Selected => true,
-                    _ => return,
-                };
-
-                callback(settings, value)
-            });
-        }
-    }
-
-    fn refresh_feature_upsells(&mut self, cx: &mut Context<Self>) {
-        let Some(search) = self.search_query(cx) else {
-            self.upsells.clear();
-            return;
-        };
-
-        if let Some(id) = search.strip_prefix("id:") {
-            self.upsells.clear();
-
-            let upsell = match id.to_lowercase().as_str() {
-                "ruff" => Some(Feature::ExtensionRuff),
-                "basedpyright" => Some(Feature::ExtensionBasedpyright),
-                "ty" => Some(Feature::ExtensionTy),
-                _ => None,
-            };
-
-            if let Some(upsell) = upsell {
-                self.upsells.insert(upsell);
-            }
-
-            return;
-        }
-
-        let search = search.to_lowercase();
-        let search_terms = search
-            .split_whitespace()
-            .map(|term| term.trim())
-            .collect::<Vec<_>>();
-
-        for (feature, keywords) in keywords_by_feature() {
-            if keywords
-                .iter()
-                .any(|keyword| search_terms.contains(keyword))
-            {
-                self.upsells.insert(*feature);
-            } else {
-                self.upsells.remove(feature);
-            }
-        }
-    }
-
-    fn render_feature_upsell_banner(
-        &self,
-        label: &'static str,
-        docs_url: &'static str,
-        vim: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let docs_url_button = Button::localized("open_docs", "View Documentation")
-            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small))
-            .on_click({
-                move |_event, _window, cx| {
-                    telemetry::event!(
-                        "Documentation Viewed",
-                        source = "Feature Upsell",
-                        url = docs_url,
-                    );
-                    cx.open_url(docs_url)
-                }
-            });
-
-        div()
-            .pt_4()
-            .px_4()
-            .child(
-                Banner::new()
-                    .severity(Severity::Success)
-                    .child(Label::new(SharedString::new_static(label)).mt_0p5())
-                    .map(|this| {
-                        if vim {
-                            this.action_slot(
-                                h_flex()
-                                    .gap_1()
-                                    .child(docs_url_button)
-                                    .child(Divider::vertical().color(ui::DividerColor::Border))
-                                    .child(
-                                        h_flex()
-                                            .pl_1()
-                                            .gap_1()
-                                            .child(Label::localized("Enable Vim mode"))
-                                            .child(
-                                                Switch::new(
-                                                    "enable-vim",
-                                                    if VimModeSetting::get_global(cx).0 {
-                                                        ui::ToggleState::Selected
-                                                    } else {
-                                                        ui::ToggleState::Unselected
-                                                    },
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |this, selection, _, cx| {
-                                                        telemetry::event!(
-                                                            "Vim Mode Toggled",
-                                                            source = "Feature Upsell"
-                                                        );
-                                                        this.update_settings(
-                                                            selection,
-                                                            cx,
-                                                            |setting, value| {
-                                                                setting.vim_mode = Some(value)
-                                                            },
-                                                        );
-                                                    },
-                                                )),
-                                            ),
-                                    ),
-                            )
-                        } else {
-                            this.action_slot(docs_url_button)
-                        }
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_feature_upsells(&self, cx: &Context<Self>) -> impl IntoElement {
-        v_flex().children(self.upsells.iter().map(|feature| match feature {
-            Feature::ExtensionBasedpyright => self.render_feature_upsell_banner(
-                "Basedpyright (Python language server) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python#basedpyright",
-                false,
-                cx,
-            ),
-            Feature::ExtensionRuff => self.render_feature_upsell_banner(
-                "Ruff (linter for Python) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python#code-formatting--linting",
-                false,
-                cx,
-            ),
-            Feature::ExtensionTailwind => self.render_feature_upsell_banner(
-                "Tailwind CSS support is built-in to Zed!",
-                "https://zed.dev/docs/languages/tailwindcss",
-                false,
-                cx,
-            ),
-            Feature::ExtensionTy => self.render_feature_upsell_banner(
-                "Ty (Python language server) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python",
-                false,
-                cx,
-            ),
-            Feature::Git => self.render_feature_upsell_banner(
-                "Zed comes with basic Git support—more features are coming in the future.",
-                "https://zed.dev/docs/git",
-                false,
-                cx,
-            ),
-            Feature::LanguageBash => self.render_feature_upsell_banner(
-                "Shell support is built-in to Zed!",
-                "https://zed.dev/docs/languages/bash",
-                false,
-                cx,
-            ),
-            Feature::LanguageC => self.render_feature_upsell_banner(
-                "C support is built-in to Zed!",
-                "https://zed.dev/docs/languages/c",
-                false,
-                cx,
-            ),
-            Feature::LanguageCpp => self.render_feature_upsell_banner(
-                "C++ support is built-in to Zed!",
-                "https://zed.dev/docs/languages/cpp",
-                false,
-                cx,
-            ),
-            Feature::LanguageGo => self.render_feature_upsell_banner(
-                "Go support is built-in to Zed!",
-                "https://zed.dev/docs/languages/go",
-                false,
-                cx,
-            ),
-            Feature::LanguagePython => self.render_feature_upsell_banner(
-                "Python support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python",
-                false,
-                cx,
-            ),
-            Feature::LanguageReact => self.render_feature_upsell_banner(
-                "React support is built-in to Zed!",
-                "https://zed.dev/docs/languages/typescript",
-                false,
-                cx,
-            ),
-            Feature::LanguageRust => self.render_feature_upsell_banner(
-                "Rust support is built-in to Zed!",
-                "https://zed.dev/docs/languages/rust",
-                false,
-                cx,
-            ),
-            Feature::LanguageTypescript => self.render_feature_upsell_banner(
-                "Typescript support is built-in to Zed!",
-                "https://zed.dev/docs/languages/typescript",
-                false,
-                cx,
-            ),
-            Feature::OpenIn => self.render_feature_upsell_banner(
-                "Zed supports linking to a source line on GitHub and others.",
-                "https://zed.dev/docs/git#git-integrations",
-                false,
-                cx,
-            ),
-            Feature::Vim => self.render_feature_upsell_banner(
-                "Vim support is built-in to Zed!",
-                "https://zed.dev/docs/vim",
-                true,
-                cx,
-            ),
-        }))
     }
 }
 
@@ -1445,6 +1151,51 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
     }
 }
 
+impl ExtensionsPage {
+    fn remote_sync_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let workspace = self.workspace.upgrade()?;
+        let client = workspace.read(cx).project().read(cx).remote_client()?;
+        let syncing = self
+            .extension_store
+            .read(cx)
+            .is_syncing_to_remote(client.entity_id());
+        Some(
+            Button::localized("sync-extensions-to-remote", if syncing { "Syncing…" } else { "Sync to Remote" })
+                .style(ButtonStyle::Outlined)
+                .size(ButtonSize::Medium)
+                .disabled(syncing)
+                .tooltip(Tooltip::localized_text("Send the installed language extensions, including development extensions, to this remote project."))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(workspace) = this.workspace.upgrade() else { return };
+                    let cache_id = workspace.read(cx).remote_extension_cache_id(cx);
+                    let sync = this.extension_store.update(cx, |store, cx| {
+                        store.sync_to_remote_workspace(&client, cache_id, cx)
+                    });
+                    let workspace = this.workspace.clone();
+                    cx.spawn(async move |_, cx| {
+                        let result = sync.await;
+                        workspace.update(cx, |workspace, cx| match result {
+                            Ok(()) => {
+                                struct RemoteSyncComplete;
+                                workspace.show_toast(
+                                    workspace::Toast::new(
+                                        workspace::notifications::NotificationId::unique::<RemoteSyncComplete>(),
+                                        i18n::static_text("Extensions synced to the remote project.", cx),
+                                    ),
+                                    cx,
+                                );
+                            }
+                            Err(error) => workspace.show_error(
+                                i18n::format("Could not sync extensions: {error}", &[("error", &error.to_string())], cx).to_string(),
+                                cx,
+                            ),
+                        }).ok();
+                    }).detach();
+                })),
+        )
+    }
+}
+
 impl Render for ExtensionsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
@@ -1462,6 +1213,9 @@ impl Render for ExtensionsPage {
                             .gap_1p5()
                             .justify_between()
                             .child(Headline::localized("Extensions").size(HeadlineSize::Large))
+                        .child(
+                            h_flex().gap_2()
+                            .children(self.remote_sync_button(cx))
                             .child(
                                 Button::localized("install-dev-extension", "Install Dev Extension")
                                     .style(ButtonStyle::Outlined)
@@ -1470,6 +1224,7 @@ impl Render for ExtensionsPage {
                                         window.dispatch_action(Box::new(InstallDevExtension), cx)
                                     }),
                             ),
+                        ),
                     )
                     .child(
                         h_flex()
@@ -1482,30 +1237,18 @@ impl Render for ExtensionsPage {
                                     ToggleButtonGroup::single_row(
                                         "filter-buttons",
                                         [
-                                            ToggleButtonSimple::new(
-                                                "All",
-                                                cx.listener(|this, _event, _, cx| {
-                                                    this.filter = ExtensionFilter::All;
-                                                    this.rebuild_displayed_extensions(cx);
-                                                    this.scroll_to_top(cx);
-                                                }),
-                                            ),
-                                            ToggleButtonSimple::new(
-                                                "Installed",
-                                                cx.listener(|this, _event, _, cx| {
-                                                    this.filter = ExtensionFilter::Installed;
-                                                    this.rebuild_displayed_extensions(cx);
-                                                    this.scroll_to_top(cx);
-                                                }),
-                                            ),
-                                            ToggleButtonSimple::new(
-                                                "Not Installed",
-                                                cx.listener(|this, _event, _, cx| {
-                                                    this.filter = ExtensionFilter::NotInstalled;
-                                                    this.rebuild_displayed_extensions(cx);
-                                                    this.scroll_to_top(cx);
-                                                }),
-                                            ),
+                                ToggleButtonSimple::new(
+                                    i18n::text("Installed", cx),
+                                    cx.listener(|this, _, _, cx| this.set_filter(ExtensionFilter::Installed, cx)),
+                                ),
+                                ToggleButtonSimple::new(
+                                    i18n::text("Zed Marketplace", cx),
+                                    cx.listener(|this, _, _, cx| this.set_filter(ExtensionFilter::All, cx)),
+                                ),
+                                ToggleButtonSimple::new(
+                                    i18n::text("Not Installed (Online)", cx),
+                                    cx.listener(|this, _, _, cx| this.set_filter(ExtensionFilter::NotInstalled, cx)),
+                                ),
                                         ],
                                     )
                                     .style(ToggleButtonGroupStyle::Outlined)
@@ -1513,8 +1256,8 @@ impl Render for ExtensionsPage {
                                     .label_size(LabelSize::Default)
                                     .auto_width()
                                     .selected_index(match self.filter {
-                                        ExtensionFilter::All => 0,
-                                        ExtensionFilter::Installed => 1,
+                            ExtensionFilter::Installed => 0,
+                            ExtensionFilter::All => 1,
                                         ExtensionFilter::NotInstalled => 2,
                                     })
                                     .into_any_element(),
@@ -1546,20 +1289,13 @@ impl Render for ExtensionsPage {
                     )
                     .children(
                         ExtensionProvides::iter()
-                            .filter(|provides| match provides {
-                                ExtensionProvides::AgentServers
-                                | ExtensionProvides::ContextServers
-                                | ExtensionProvides::Grammars // grammars do not add anything of value to users currently
-                                | ExtensionProvides::IndexedDocsProviders
-                                | ExtensionProvides::SlashCommands | ExtensionProvides::DebugAdapters => false,
-                                _ => true,
-                            })
-                            .map(|provides| {
-                                let label = extension_provides_label(provides);
+                            .filter(|provides| *provides != ExtensionProvides::Grammars)
+                            .filter_map(|provides| extension_provides_label(provides).map(|label| (provides, label)))
+                            .map(|(provides, label)| {
                                 let button_id =
                                     SharedString::from(format!("filter-category-{}", label));
 
-                                Button::new(button_id, label)
+                                Button::new(button_id, i18n::static_text(label, cx))
                                     .style(if self.provides_filter == Some(provides) {
                                         ButtonStyle::Filled
                                     } else {
@@ -1574,7 +1310,6 @@ impl Render for ExtensionsPage {
                             }),
                     ),
             )
-            .child(self.render_feature_upsells(cx))
             .child(v_flex().px_4().size_full().overflow_y_hidden().map(|this| {
                 let count = self.displayed_extensions.len();
 
@@ -1627,10 +1362,6 @@ impl Item for ExtensionsPage {
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
         i18n::text("Extensions", cx)
-    }
-
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        Some("Extensions Page Opened")
     }
 
     fn show_toolbar(&self) -> bool {

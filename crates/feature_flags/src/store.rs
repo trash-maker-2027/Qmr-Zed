@@ -1,12 +1,11 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
-use collections::HashMap;
 use fs::Fs;
 use gpui::{App, BorrowAppContext, Subscription};
 use settings::{Settings, SettingsStore, update_settings_file};
 
-use crate::{FeatureFlag, FeatureFlagValue, FeatureFlagsSettings, ZED_DISABLE_STAFF};
+use crate::{FeatureFlag, FeatureFlagValue, FeatureFlagsSettings};
 
 pub struct FeatureFlagDescriptor {
     pub name: &'static str,
@@ -14,7 +13,7 @@ pub struct FeatureFlagDescriptor {
     pub on_variant_key: fn() -> &'static str,
     pub default_variant_key: fn() -> &'static str,
     pub enabled_for_all: fn() -> bool,
-    pub enabled_for_staff: fn() -> bool,
+    pub enabled_in_debug: fn() -> bool,
     pub type_id: fn() -> TypeId,
 }
 
@@ -59,7 +58,7 @@ macro_rules! register_feature_flag {
                     )
                 },
                 enabled_for_all: <$flag as $crate::FeatureFlag>::enabled_for_all,
-                enabled_for_staff: <$flag as $crate::FeatureFlag>::enabled_for_staff,
+                enabled_in_debug: <$flag as $crate::FeatureFlag>::enabled_in_debug,
                 type_id: || std::any::TypeId::of::<$flag>(),
             }
         }
@@ -68,10 +67,6 @@ macro_rules! register_feature_flag {
 
 #[derive(Default)]
 pub struct FeatureFlagStore {
-    staff: bool,
-    server_flags: HashMap<String, String>,
-    server_flags_received: bool,
-
     _settings_subscription: Option<Subscription>,
 }
 
@@ -92,35 +87,8 @@ impl FeatureFlagStore {
         inventory::iter::<FeatureFlagDescriptor>().filter(move |d| seen.insert((d.type_id)()))
     }
 
-    pub fn is_staff(&self) -> bool {
-        self.staff
-    }
-
-    /// Whether feature flag overrides from settings should be honored.
-    ///
-    /// Overrides are a staff-only affordance, so non-staff users in release
-    /// builds can't flip flags through `settings.json` or the settings UI.
-    /// Debug builds are always treated as staff, and `ZED_DISABLE_STAFF`
-    /// forces the user to be treated as non-staff for testing.
     pub fn overrides_enabled(&self) -> bool {
-        (cfg!(debug_assertions) || self.staff) && !*ZED_DISABLE_STAFF
-    }
-
-    pub fn server_flags_received(&self) -> bool {
-        self.server_flags_received
-    }
-
-    pub fn set_staff(&mut self, staff: bool) {
-        self.staff = staff;
-    }
-
-    pub fn update_server_flags(&mut self, staff: bool, flags: Vec<String>) {
-        self.staff = staff;
-        self.server_flags_received = true;
-        self.server_flags.clear();
-        for flag in flags {
-            self.server_flags.insert(flag.clone(), flag);
-        }
+        cfg!(any(debug_assertions, test))
     }
 
     /// The user's override key for this flag, read directly from
@@ -158,10 +126,6 @@ impl FeatureFlagStore {
         });
     }
 
-    /// The resolved value of the flag for the current user, taking overrides,
-    /// `enabled_for_all`, staff rules, and server flags into account in that
-    /// order of precedence. Overrides are read directly from
-    /// [`FeatureFlagsSettings`].
     pub fn try_flag_value<T: FeatureFlag>(&self, cx: &App) -> Option<T::Value> {
         // `enabled_for_all` always wins, including over user overrides.
         if T::enabled_for_all() {
@@ -176,14 +140,8 @@ impl FeatureFlagStore {
             }
         }
 
-        // Staff default: resolve to the enabled variant.
-        if (cfg!(debug_assertions) || self.staff) && !*ZED_DISABLE_STAFF && T::enabled_for_staff() {
+        if cfg!(debug_assertions) && T::enabled_in_debug() {
             return Some(T::Value::on_variant());
-        }
-
-        // Server-delivered flag.
-        if let Some(wire) = self.server_flags.get(T::NAME) {
-            return T::Value::from_wire(wire);
         }
 
         None
@@ -223,14 +181,7 @@ impl FeatureFlagStore {
             }
         }
 
-        if (cfg!(debug_assertions) || self.staff)
-            && !*ZED_DISABLE_STAFF
-            && (descriptor.enabled_for_staff)()
-        {
-            return on_variant_key;
-        }
-
-        if self.server_flags.contains_key(descriptor.name) {
+        if cfg!(debug_assertions) && (descriptor.enabled_in_debug)() {
             return on_variant_key;
         }
 
@@ -249,7 +200,7 @@ impl FeatureFlagStore {
         if T::enabled_for_all() {
             return true;
         }
-        cfg!(debug_assertions) && T::enabled_for_staff() && !*ZED_DISABLE_STAFF
+        cfg!(debug_assertions) && T::enabled_in_debug()
     }
 }
 
@@ -271,7 +222,7 @@ mod tests {
     impl FeatureFlag for DemoFlag {
         const NAME: &'static str = "demo";
         type Value = PresenceFlag;
-        fn enabled_for_staff() -> bool {
+        fn enabled_in_debug() -> bool {
             false
         }
     }
@@ -312,19 +263,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn server_flag_enables_presence(cx: &mut App) {
+    fn explicit_off_override(cx: &mut App) {
         init_settings_store(cx);
-        let mut store = FeatureFlagStore::default();
-        assert!(!store.has_flag::<DemoFlag>(cx));
-        store.update_server_flags(false, vec!["demo".to_string()]);
-        assert!(store.has_flag::<DemoFlag>(cx));
-    }
-
-    #[gpui::test]
-    fn off_override_beats_server_flag(cx: &mut App) {
-        init_settings_store(cx);
-        let mut store = FeatureFlagStore::default();
-        store.update_server_flags(false, vec!["demo".to_string()]);
+        let store = FeatureFlagStore::default();
         set_override(DemoFlag::NAME, "off", cx);
         assert!(!store.has_flag::<DemoFlag>(cx));
         assert_eq!(
@@ -377,7 +318,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn on_override_enables_without_server_or_staff(cx: &mut App) {
+    fn local_override_enables_presence(cx: &mut App) {
         init_settings_store(cx);
         let store = FeatureFlagStore::default();
         set_override(DemoFlag::NAME, "on", cx);
@@ -393,33 +334,5 @@ mod tests {
         let store = FeatureFlagStore::default();
         assert_eq!(store.try_flag_value::<DemoFlag>(cx), None);
         assert_eq!(PresenceFlag::default(), PresenceFlag::Off);
-    }
-
-    #[gpui::test]
-    fn on_flags_ready_waits_for_server_flags(cx: &mut gpui::TestAppContext) {
-        use crate::FeatureFlagAppExt;
-        use std::cell::Cell;
-        use std::rc::Rc;
-
-        cx.update(|cx| {
-            init_settings_store(cx);
-            FeatureFlagStore::init(cx);
-        });
-
-        let fired = Rc::new(Cell::new(false));
-        cx.update({
-            let fired = fired.clone();
-            |cx| cx.on_flags_ready(move |_, _| fired.set(true)).detach()
-        });
-
-        // Settings-triggered no-op touch must not fire on_flags_ready.
-        cx.update(|cx| cx.update_default_global::<FeatureFlagStore, _>(|_, _| {}));
-        cx.run_until_parked();
-        assert!(!fired.get());
-
-        // Server flags arrive — now it should fire.
-        cx.update(|cx| cx.update_flags(true, vec![]));
-        cx.run_until_parked();
-        assert!(fired.get());
     }
 }

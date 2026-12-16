@@ -105,7 +105,7 @@ impl Render for TerminalNotification {
         };
 
         h_flex()
-            .id("agent-notification")
+            .id("terminal-notification")
             .size_full()
             .p_3()
             .gap_4()

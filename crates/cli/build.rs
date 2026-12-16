@@ -2,11 +2,8 @@
 use std::process::Command;
 
 fn main() {
-    if std::env::var("ZED_UPDATE_EXPLANATION").is_ok() {
-        println!(r#"cargo:rustc-cfg=feature="no-bundled-uninstall""#);
-    }
-
-    if cfg!(target_os = "macos") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").expect("missing target OS");
+    if target_os == "macos" {
         println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET=10.15.7");
     }
 
@@ -28,7 +25,7 @@ fn main() {
     }
 
     #[cfg(all(windows, feature = "cli"))]
-    {
+    if target_os == "windows" {
         println!("cargo:rerun-if-env-changed=RELEASE_CHANNEL");
         println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
 

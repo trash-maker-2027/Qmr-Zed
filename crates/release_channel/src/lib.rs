@@ -1,4 +1,4 @@
-//! Provides constructs for the Zed app version and release channel.
+//! Provides the QMR Zed app version and release channel.
 
 #![deny(missing_docs)]
 
@@ -7,7 +7,11 @@ use std::{env, str::FromStr, sync::LazyLock};
 use gpui::{App, Global};
 use semver::Version;
 
-const ZED_DOCS_URL: &str = "https://zed.dev/docs";
+/// Package version shared by the editor, CLI and remote server, including pre-release tags.
+pub const EDITOR_VERSION: &str = env!("QMR_ZED_VERSION");
+
+/// Project repository for QMR Zed downloads, feedback and release notes.
+pub const REPOSITORY_URL: &str = "https://github.com/trash-maker-2027/Qmr-Zed";
 
 /// stable | dev | nightly | preview
 pub static RELEASE_CHANNEL_NAME: LazyLock<String> = LazyLock::new(|| {
@@ -51,7 +55,7 @@ pub fn app_identifier() -> &'static str {
     }
 }
 
-/// The Git commit SHA that Zed was built at.
+/// The Git commit SHA used to build QMR Zed.
 #[derive(Clone, Eq, Debug, PartialEq)]
 pub struct AppCommitSha(String);
 
@@ -91,7 +95,7 @@ struct GlobalAppVersion(Version);
 
 impl Global for GlobalAppVersion {}
 
-/// The version of Zed.
+/// The version of QMR Zed.
 pub struct AppVersion;
 
 impl AppVersion {
@@ -134,12 +138,12 @@ impl AppVersion {
     }
 }
 
-/// A Zed release channel.
+/// A QMR Zed release channel.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 pub enum ReleaseChannel {
     /// The development release channel.
     ///
-    /// Used for local debug builds of Zed.
+    /// Used for local debug builds of QMR Zed.
     #[default]
     Dev,
 
@@ -169,12 +173,20 @@ pub fn init_test(app_version: Version, release_channel: ReleaseChannel, cx: &mut
     cx.set_global(GlobalReleaseChannel(release_channel))
 }
 
-/// Returns the Zed docs URL for the current release channel for the given
-/// `slug`.
-pub fn docs_url(slug: &str, cx: &App) -> String {
-    ReleaseChannel::try_global(cx)
-        .unwrap_or(*RELEASE_CHANNEL)
-        .docs_url(slug)
+/// Link to a guide in the fork. Upstream channels describe a different product.
+pub fn docs_url(page: &str) -> String {
+    format!("{REPOSITORY_URL}/blob/dev/docs/src/{page}")
+}
+
+/// Existing projects can still contain local zed:// links. Only QMR schemes
+/// are registered with the OS, so installing this fork doesn't take over Zed.
+pub fn app_link_path(url: &str) -> Option<&str> {
+    let (scheme, path) = url.split_once("://")?;
+    (scheme == "zed"
+        || ReleaseChannel::ALL
+            .iter()
+            .any(|channel| scheme == channel.url_scheme()))
+    .then_some(path)
 }
 
 impl ReleaseChannel {
@@ -197,10 +209,14 @@ impl ReleaseChannel {
             .map(|channel| channel.0)
     }
 
-    /// Returns whether we want to poll for updates for this [`ReleaseChannel`]
-    pub fn poll_for_updates(&self) -> bool {
-        // Upstream updates would replace this fork with the official Zed binary.
-        false
+    /// Returns the URL scheme registered for this channel, also used for its Unix CLI shortcut.
+    pub fn url_scheme(&self) -> &'static str {
+        match self {
+            Self::Stable => "qmrzed",
+            Self::Preview => "qmrzed-preview",
+            Self::Nightly => "qmrzed-nightly",
+            Self::Dev => "qmrzed-dev",
+        }
     }
 
     /// Returns the display name for this [`ReleaseChannel`].
@@ -244,33 +260,6 @@ impl ReleaseChannel {
             }
         }
     }
-
-    /// Returns the query parameter for this [`ReleaseChannel`].
-    pub fn release_query_param(&self) -> Option<&'static str> {
-        match self {
-            Self::Dev => None,
-            Self::Nightly => Some("nightly=1"),
-            Self::Preview => Some("preview=1"),
-            Self::Stable => None,
-        }
-    }
-
-    /// Returns the Zed docs URL for this [`ReleaseChannel`] for the given
-    /// `slug`.
-    pub fn docs_url(&self, slug: &str) -> String {
-        let channel_path_segment = match self {
-            Self::Dev | Self::Nightly => Some("nightly"),
-            Self::Preview => Some("preview"),
-            Self::Stable => None,
-        };
-
-        match channel_path_segment {
-            Some(channel) if slug.is_empty() => format!("{ZED_DOCS_URL}/{channel}"),
-            Some(channel) => format!("{ZED_DOCS_URL}/{channel}/{slug}"),
-            None if slug.is_empty() => ZED_DOCS_URL.to_string(),
-            None => format!("{ZED_DOCS_URL}/{slug}"),
-        }
-    }
 }
 
 /// Error indicating that release channel string does not match any known release channel names.
@@ -296,9 +285,14 @@ mod tests {
     use super::ReleaseChannel;
 
     #[test]
-    fn fork_releases_do_not_use_upstream_updates_or_application_ids() {
+    fn fork_releases_have_separate_url_schemes_and_application_ids() {
         for channel in ReleaseChannel::ALL {
-            assert!(!channel.poll_for_updates());
+            let scheme = channel.url_scheme();
+            assert!(scheme.starts_with("qmrzed"));
+            assert_eq!(
+                super::app_link_path(&format!("{scheme}://settings")),
+                Some("settings")
+            );
             assert!(channel.display_name().starts_with("QMR Zed"));
             #[cfg(windows)]
             assert_eq!(
@@ -322,22 +316,10 @@ mod tests {
     }
 
     #[test]
-    fn test_docs_url_for_release_channel() {
+    fn docs_use_the_fork_and_keep_section_links() {
         assert_eq!(
-            ReleaseChannel::Dev.docs_url("settings"),
-            "https://zed.dev/docs/nightly/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Nightly.docs_url("settings"),
-            "https://zed.dev/docs/nightly/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Preview.docs_url("settings"),
-            "https://zed.dev/docs/preview/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Stable.docs_url("settings"),
-            "https://zed.dev/docs/settings"
+            super::docs_url("linux.md#could-not-start-inotify"),
+            "https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/docs/src/linux.md#could-not-start-inotify"
         );
     }
 }

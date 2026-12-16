@@ -283,7 +283,7 @@ async fn test_open_directory_in_existing_window_respects_auto_open_setting(
         .read_with(cx, |mw, _cx| {
             assert!(
                 !mw.sidebar_open(),
-                "the sidebar must stay closed when `threads_sidebar.auto_open` is disabled",
+                "the sidebar must stay closed when `workspace_sidebar.auto_open` is disabled",
             );
             assert_eq!(
                 mw.workspaces().count(),
@@ -1692,21 +1692,26 @@ async fn test_nearest_retained_workspace(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_nearest_retained_workspace_skips_disconnected_workspace(cx: &mut TestAppContext) {
+async fn test_nearest_retained_workspace_skips_disconnected_workspace(
+    cx: &mut TestAppContext,
+    server: &mut TestAppContext,
+) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree("/project-a", json!({})).await;
-    fs.insert_tree("/project-b", json!({})).await;
 
     let project_a = Project::test(fs.clone(), ["/project-a".as_ref()], cx).await;
-    let project_b = Project::test(fs, ["/project-b".as_ref()], cx).await;
+    let project_b = Project::test_remote(cx, server).await;
+    project_b.update(cx, |project, cx| {
+        project.add_test_remote_worktree("/project-b", cx)
+    });
     let key_a = project_a.read_with(cx, |project, cx| project.project_group_key(cx));
     let (multi_workspace, cx) = setup_multi_workspace(&[project_a.clone(), project_b.clone()], cx);
 
-    project_b.update(cx, |project, cx| {
-        project.mark_as_collab_for_testing();
-        project.disconnected_from_host(cx);
-    });
+    let remote = project_b
+        .read_with(cx, |project, _| project.remote_client())
+        .expect("remote client");
+    remote.update(cx, |remote, cx| remote.force_server_not_running(cx));
     cx.run_until_parked();
 
     multi_workspace.update(cx, |multi_workspace, cx| {

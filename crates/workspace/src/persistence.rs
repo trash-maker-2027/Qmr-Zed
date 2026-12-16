@@ -1019,6 +1019,9 @@ impl Domain for WorkspaceDb {
 
             CREATE UNIQUE INDEX ix_workspaces_location ON workspaces(remote_connection_id, paths);
         ),
+        sql!(
+            ALTER TABLE workspaces ADD COLUMN remote_extension_cache_id BLOB;
+        ),
     ];
 
     // Allow recovering from bad migration that was initially shipped to nightly
@@ -1706,6 +1709,17 @@ impl WorkspaceDb {
     query! {
         pub async fn next_id() -> Result<WorkspaceId> {
             INSERT INTO workspaces DEFAULT VALUES RETURNING workspace_id
+        }
+    }
+
+    // Setup connections are temporary, and separate desktop profiles can reuse
+    // the same numeric workspace ID. Allocate a cache key only on manual sync.
+    query! {
+        pub(crate) async fn remote_extension_cache_id(workspace_id: WorkspaceId) -> Result<Option<Uuid>> {
+            UPDATE workspaces
+            SET remote_extension_cache_id = COALESCE(remote_extension_cache_id, randomblob(16))
+            WHERE workspace_id = ?
+            RETURNING remote_extension_cache_id
         }
     }
 
@@ -3500,6 +3514,47 @@ mod tests {
             user_toolchains: Default::default(),
             recent_navigation_history: Default::default(),
         }
+    }
+
+    #[gpui::test]
+    async fn remote_extension_cache_follows_the_persisted_workspace() {
+        let db = WorkspaceDb::open_test_db("remote_extension_cache").await;
+        let id = db.next_id().await.unwrap();
+        let paths = [Path::new("/project")];
+        let workspace = remote_workspace_with(id.0 as u64, "host", &paths);
+        let SerializedWorkspaceLocation::Remote(options) = workspace.location.clone() else {
+            unreachable!()
+        };
+        let connection = db.get_or_create_remote_connection(options).await.unwrap();
+        let (first, concurrent) = futures::join!(
+            db.remote_extension_cache_id(id),
+            db.remote_extension_cache_id(id)
+        );
+        let first = first.unwrap();
+        assert!(first.is_some());
+        assert_eq!(first, concurrent.unwrap());
+
+        db.save_workspace(workspace).await;
+        let reopened = db.remote_workspace_for_roots(&paths, connection).unwrap();
+        assert_eq!(
+            db.remote_extension_cache_id(reopened.id).await.unwrap(),
+            first
+        );
+
+        let other = db.next_id().await.unwrap();
+        assert_ne!(db.remote_extension_cache_id(other).await.unwrap(), first);
+        let profile = WorkspaceDb::open_test_db("other_remote_extension_cache").await;
+        let same_number = profile.next_id().await.unwrap();
+        assert_eq!(same_number, id);
+        assert_ne!(
+            profile
+                .remote_extension_cache_id(same_number)
+                .await
+                .unwrap(),
+            first
+        );
+        db.delete_workspace_by_id(id).await.unwrap();
+        assert!(db.remote_extension_cache_id(id).await.unwrap().is_none());
     }
 
     async fn local_recent_workspace(

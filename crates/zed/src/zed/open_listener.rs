@@ -4,7 +4,6 @@ use crate::restore_or_create_workspace;
 use anyhow::{Context as _, Result, anyhow};
 use cli::{CliRequest, CliResponse, CliResponseSink};
 use cli::{IpcHandshake, ipc};
-use client::{ZedLink, parse_zed_link};
 use db::kvp::KeyValueStore;
 use editor::Editor;
 use fs::Fs;
@@ -40,8 +39,6 @@ pub struct OpenRequest {
     pub diff_paths: Vec<[String; 2]>,
     pub diff_all: bool,
     pub dev_container: bool,
-    pub open_channel_notes: Vec<(u64, Option<String>)>,
-    pub join_channel: Option<u64>,
     pub remote_connection: Option<RemoteConnectionOptions>,
     pub open_behavior: Option<cli::OpenBehavior>,
 }
@@ -113,8 +110,6 @@ impl OpenRequest {
             && self.open_paths.is_empty()
             && self.diff_paths.is_empty()
             && self.remote_connection.is_none()
-            && self.join_channel.is_none()
-            && self.open_channel_notes.is_empty()
     }
 
     pub fn parse(request: RawOpenRequest, cx: &App) -> Result<Self> {
@@ -148,49 +143,39 @@ impl OpenRequest {
                 });
             } else if let Some(file) = url.strip_prefix("file://") {
                 this.parse_file_path(file)
-            } else if let Some(file) = url.strip_prefix("zed://file") {
-                this.parse_file_path(file)
-            } else if let Some(file) = url.strip_prefix("zed://ssh") {
-                let ssh_url = "ssh:/".to_string() + file;
-                this.parse_ssh_file_path(&ssh_url, cx)?
-            } else if let Some(extension_id) = url.strip_prefix("zed://extension/") {
-                this.kind = Some(OpenRequestKind::Extension {
-                    extension_id: extension_id.to_string(),
-                });
-            } else if url.starts_with("zed://agent") || url.starts_with("zed://skill") {
-                anyhow::bail!("AI links are not supported by qmr-zed");
-            } else if url == "zed://" || url == "zed://open" || url == "zed://open/" {
-                this.kind = Some(OpenRequestKind::FocusApp);
-            } else if let Some(schema_path) = url.strip_prefix("zed://schemas/") {
-                this.kind = Some(OpenRequestKind::BuiltinJsonSchema {
-                    schema_path: schema_path.to_string(),
-                });
-            } else if url == "zed://settings" || url == "zed://settings/" {
-                this.kind = Some(OpenRequestKind::Setting { setting_path: None });
-            } else if let Some(setting_path) = url.strip_prefix("zed://settings/") {
-                this.kind = Some(OpenRequestKind::Setting {
-                    setting_path: Some(setting_path.to_string()),
-                });
-            } else if let Some(clone_path) = url.strip_prefix("zed://git/clone") {
-                this.parse_git_clone_url(clone_path)?
-            } else if let Some(commit_path) = url.strip_prefix("zed://git/commit/") {
-                this.parse_git_commit_url(commit_path)?
             } else if url.starts_with("ssh://") {
                 this.parse_ssh_file_path(&url, cx)?
-            } else if let Some(zed_link) = parse_zed_link(&url, cx) {
-                match zed_link {
-                    ZedLink::Channel { channel_id } => {
-                        this.join_channel = Some(channel_id);
-                    }
-                    ZedLink::ChannelNotes {
-                        channel_id,
-                        heading,
-                    } => {
-                        this.open_channel_notes.push((channel_id, heading));
-                    }
+            } else if let Some(path) = release_channel::app_link_path(&url) {
+                if let Some(file) = path.strip_prefix("file") {
+                    this.parse_file_path(file)
+                } else if let Some(file) = path.strip_prefix("ssh") {
+                    let ssh_url = "ssh:/".to_string() + file;
+                    this.parse_ssh_file_path(&ssh_url, cx)?
+                } else if let Some(extension_id) = path.strip_prefix("extension/") {
+                    this.kind = Some(OpenRequestKind::Extension {
+                        extension_id: extension_id.to_string(),
+                    });
+                } else if matches!(path, "" | "open" | "open/") {
+                    this.kind = Some(OpenRequestKind::FocusApp);
+                } else if let Some(schema_path) = path.strip_prefix("schemas/") {
+                    this.kind = Some(OpenRequestKind::BuiltinJsonSchema {
+                        schema_path: schema_path.to_string(),
+                    });
+                } else if path == "settings" || path == "settings/" {
+                    this.kind = Some(OpenRequestKind::Setting { setting_path: None });
+                } else if let Some(setting_path) = path.strip_prefix("settings/") {
+                    this.kind = Some(OpenRequestKind::Setting {
+                        setting_path: Some(setting_path.to_string()),
+                    });
+                } else if let Some(clone_path) = path.strip_prefix("git/clone") {
+                    this.parse_git_clone_url(clone_path)?
+                } else if let Some(commit_path) = path.strip_prefix("git/commit/") {
+                    this.parse_git_commit_url(commit_path)?
+                } else {
+                    anyhow::bail!("unsupported QMR Zed link");
                 }
             } else {
-                log::error!("unhandled url: {}", url);
+                log::warn!("unhandled URL scheme");
             }
         }
 
@@ -373,7 +358,7 @@ pub fn listen_for_cli_connections(opener: OpenListener) -> Result<()> {
     use release_channel::RELEASE_CHANNEL_NAME;
     use std::os::unix::net::UnixDatagram;
 
-    let sock_path = paths::data_dir().join(format!("zed-{}.sock", *RELEASE_CHANNEL_NAME));
+    let sock_path = paths::data_dir().join(format!("qmrzed-{}.sock", *RELEASE_CHANNEL_NAME));
     // remove the socket if the process listening on it has died
     if let Err(e) = UnixDatagram::unbound()?.connect(&sock_path)
         && e.kind() == std::io::ErrorKind::ConnectionRefused
@@ -1090,11 +1075,15 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn rejects_removed_ai_links(cx: &mut gpui::TestAppContext) {
+    fn rejects_removed_service_links(cx: &mut gpui::TestAppContext) {
         for url in [
             "zed://agent",
             "zed://agent/new",
             "zed://skill/install?url=test",
+            "zed://channel/42",
+            "qmrzed://channel/42/notes",
+            "qmrzed://sign_in",
+            "zed://auth/callback",
         ] {
             cx.update(|cx| {
                 assert!(
@@ -1458,7 +1447,16 @@ mod tests {
     fn test_parse_focus_app_url(cx: &mut TestAppContext) {
         let _app_state = init_test(cx);
 
-        for url in ["zed://", "zed://open", "zed://open/"] {
+        for url in [
+            "qmrzed-preview://open",
+            "qmrzed-nightly://open",
+            "qmrzed-dev://open",
+            "qmrzed://",
+            "qmrzed://open",
+            "zed://",
+            "zed://open",
+            "zed://open/",
+        ] {
             let request = cx.update(|cx| {
                 OpenRequest::parse(
                     RawOpenRequest {

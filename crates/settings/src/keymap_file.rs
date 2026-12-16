@@ -66,7 +66,7 @@ pub struct KeymapSection {
     /// `Workspace`, the bindings will be active in that context. Boolean expressions like `X && Y`,
     /// `X || Y`, `!X` are also supported. Some more complex logic including checking OS and the
     /// current file extension are also supported - see [the
-    /// documentation](https://zed.dev/docs/key-bindings#contexts) for more details.
+    /// documentation](https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/docs/src/key-bindings.md#contexts) for more details.
     #[serde(default)]
     pub context: String,
     /// This option enables specifying keys based on their position on a QWERTY keyboard, by using
@@ -1313,48 +1313,6 @@ pub enum KeybindUpdateOperation<'a> {
     },
 }
 
-impl KeybindUpdateOperation<'_> {
-    pub fn generate_telemetry(
-        &self,
-        os: gpui::OperatingSystem,
-    ) -> (
-        // The keybind that is created
-        String,
-        // The keybinding that was removed
-        String,
-        // The source of the keybinding
-        String,
-    ) {
-        let (new_binding, removed_binding, source) = match &self {
-            KeybindUpdateOperation::Replace {
-                source,
-                target,
-                target_keybind_source,
-            } => (Some(source), Some(target), Some(*target_keybind_source)),
-            KeybindUpdateOperation::Add { source, .. } => (Some(source), None, None),
-            KeybindUpdateOperation::Remove {
-                target,
-                target_keybind_source,
-            } => (None, Some(target), Some(*target_keybind_source)),
-        };
-
-        let new_binding = new_binding
-            .map(|binding| binding.telemetry_string(os))
-            .unwrap_or("null".to_owned());
-        let removed_binding = removed_binding
-            .map(|binding| binding.telemetry_string(os))
-            .unwrap_or("null".to_owned());
-
-        let source = source
-            .as_ref()
-            .map(KeybindSource::name)
-            .map(ToOwned::to_owned)
-            .unwrap_or("null".to_owned());
-
-        (new_binding, removed_binding, source)
-    }
-}
-
 impl<'a> KeybindUpdateOperation<'a> {
     pub fn add(source: KeybindUpdateTarget<'a>) -> Self {
         Self::Add { source, from: None }
@@ -1397,16 +1355,6 @@ impl<'a> KeybindUpdateTarget<'a> {
         }
         keystrokes.pop();
         keystrokes
-    }
-
-    fn telemetry_string(&self, os: gpui::OperatingSystem) -> String {
-        format!(
-            "action_name: {}, context: {}, action_arguments: {}, keystrokes: {}",
-            self.action_name,
-            self.context.unwrap_or("global"),
-            self.action_arguments.unwrap_or("none"),
-            self.keystrokes_unparsed(os)
-        )
     }
 }
 

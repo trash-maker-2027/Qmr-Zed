@@ -96,7 +96,7 @@ struct Export {
     exclusion_scope: &'static str,
 }
 
-const EXCLUSION_SCOPE: &str = "Patterns Zed skips when scanning your open local projects. Excluded files may still produce watcher events.";
+const EXCLUSION_SCOPE: &str = "Patterns QMR Zed skips when scanning your open local projects. Excluded files may still produce watcher events.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum WatcherTab {
@@ -421,7 +421,7 @@ impl WatcherDebug {
         let watcher = recording.snapshot();
         let worktree_scan_exclusions = worktree_exclusions(&self.app_state, cx);
         let zed_version = AppVersion::global(cx).to_string();
-        let os_name = client::telemetry::os_name();
+        let os_name = client::os_name();
         let directory = std::env::home_dir().unwrap_or_default();
         let path = cx.prompt_for_new_path(&directory, Some("filesystem-watcher.json"));
         let fs = self.app_state.fs.clone();
@@ -437,7 +437,7 @@ impl WatcherDebug {
                     let export = Export {
                         zed_version,
                         os_name,
-                        os_version: client::telemetry::os_version(),
+                        os_version: client::os_version(),
                         watcher,
                         worktree_scan_exclusions,
                         exclusion_scope: EXCLUSION_SCOPE,
@@ -914,10 +914,10 @@ mod tests {
         cx.run_until_parked();
         let json: serde_json::Value = serde_json::from_str(&fs.load(&path).await.unwrap()).unwrap();
         assert_eq!(json["zed_version"], "1.2.3+dev.test");
-        assert_eq!(json["os_name"], client::telemetry::os_name());
+        assert_eq!(json["os_name"], client::os_name());
         let os_version = cx
             .background_executor
-            .spawn(async { client::telemetry::os_version() })
+            .spawn(async { client::os_version() })
             .await;
         assert_eq!(json["os_version"], os_version);
         assert!(!os_version.is_empty());

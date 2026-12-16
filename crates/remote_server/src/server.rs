@@ -15,14 +15,13 @@ use futures::{
     AsyncRead, AsyncWrite, AsyncWriteExt, FutureExt, SinkExt, channel::mpsc, select, select_biased,
 };
 use git::GitHostingProviderRegistry;
-use gpui::{App, AppContext as _, Context, Entity, UpdateGlobal as _};
+use gpui::{App, AppContext as _, Context, UpdateGlobal as _};
 use gpui_tokio::Tokio;
 use http_client::{Url, read_proxy_from_env};
 use language::LanguageRegistry;
 use net::async_net::{UnixListener, UnixStream};
 use paths::logs_dir;
 use project::trusted_worktrees;
-use proto::CrashReport;
 use release_channel::{AppCommitSha, AppVersion, RELEASE_CHANNEL, ReleaseChannel};
 #[cfg(unix)]
 use remote::command::RemoteCommand;
@@ -33,8 +32,8 @@ use remote::{
     proxy::ProxyLaunchError,
 };
 use reqwest_client::ReqwestClient;
+use rpc::AnyProtoClient;
 use rpc::proto::{self, Envelope, REMOTE_SERVER_PROJECT_ID};
-use rpc::{AnyProtoClient, TypedEnvelope};
 use settings::{Settings, SettingsStore, watch_config_file};
 use smol::{
     Timer,
@@ -48,7 +47,6 @@ use std::{
     io::Write,
     mem,
     path::{Path, PathBuf},
-    str::FromStr,
     sync::{Arc, LazyLock},
     time::Instant,
 };
@@ -116,7 +114,7 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
             let release_channel = *RELEASE_CHANNEL;
             match release_channel {
                 ReleaseChannel::Stable | ReleaseChannel::Preview => {
-                    println!("{}", env!("ZED_PKG_VERSION"))
+                    println!("{}", release_channel::EDITOR_VERSION)
                 }
                 ReleaseChannel::Nightly | ReleaseChannel::Dev => {
                     let commit_sha =
@@ -135,7 +133,7 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
 }
 
 pub static VERSION: LazyLock<String> = LazyLock::new(|| match *RELEASE_CHANNEL {
-    ReleaseChannel::Stable | ReleaseChannel::Preview => env!("ZED_PKG_VERSION").to_owned(),
+    ReleaseChannel::Stable | ReleaseChannel::Preview => release_channel::EDITOR_VERSION.to_owned(),
     ReleaseChannel::Nightly | ReleaseChannel::Dev => {
         let commit_sha = option_env!("ZED_COMMIT_SHA").unwrap_or("missing-zed-commit-sha");
         let build_identifier = option_env!("ZED_BUILD_ID");
@@ -408,87 +406,6 @@ fn init_logging_server(log_file_path: &Path) -> Result<Receiver<Vec<u8>>> {
     Ok(rx)
 }
 
-/// Initializes the telemetry queue on the remote server, forwarding every
-/// emitted event to the connected client over the proto channel.
-///
-/// The remote server cannot upload telemetry itself (it has no logged-in user,
-/// no checksum seed, and no Telemetry instance), so without this its
-/// `telemetry::event!` calls are silently dropped. The client attributes these
-/// events to the remote host using the platform it already detected during
-/// connection setup, so no OS metadata needs to be sent here.
-fn init_telemetry_forwarding(session: AnyProtoClient, cx: &mut App) {
-    let (tx, mut rx) = mpsc::unbounded::<telemetry::Event>();
-    telemetry::init(tx);
-
-    cx.background_spawn(async move {
-        while let Some(event) = rx.next().await {
-            let Some(event_json) = serde_json::to_string(&event).log_err() else {
-                continue;
-            };
-            session
-                .send(proto::TelemetryEvent {
-                    project_id: REMOTE_SERVER_PROJECT_ID,
-                    event_json,
-                })
-                .log_err();
-        }
-    })
-    .detach();
-}
-
-fn handle_crash_files_requests(project: &Entity<HeadlessProject>, client: &AnyProtoClient) {
-    client.add_request_handler(
-        project.downgrade(),
-        |_, _: TypedEnvelope<proto::GetCrashFiles>, _cx| async move {
-            let mut legacy_panics = Vec::new();
-            let mut crashes = Vec::new();
-            let mut children = smol::fs::read_dir(paths::logs_dir()).await?;
-            while let Some(child) = children.next().await {
-                let child = child?;
-                let child_path = child.path();
-
-                let extension = child_path.extension();
-                if extension == Some(OsStr::new("panic")) {
-                    let filename = if let Some(filename) = child_path.file_name() {
-                        filename.to_string_lossy()
-                    } else {
-                        continue;
-                    };
-
-                    if !filename.starts_with("zed") {
-                        continue;
-                    }
-
-                    let file_contents = smol::fs::read_to_string(&child_path)
-                        .await
-                        .context("error reading panic file")?;
-
-                    legacy_panics.push(file_contents);
-                    smol::fs::remove_file(&child_path)
-                        .await
-                        .context("error removing panic")
-                        .log_err();
-                } else if extension == Some(OsStr::new("dmp")) {
-                    let mut json_path = child_path.clone();
-                    json_path.set_extension("json");
-                    if let Ok(json_content) = smol::fs::read_to_string(&json_path).await {
-                        crashes.push(CrashReport {
-                            metadata: json_content,
-                            minidump_contents: smol::fs::read(&child_path).await?,
-                        });
-                        smol::fs::remove_file(&child_path).await.log_err();
-                        smol::fs::remove_file(&json_path).await.log_err();
-                    } else {
-                        log::error!("Couldn't find json metadata for crash: {child_path:?}");
-                    }
-                }
-            }
-
-            anyhow::Ok(proto::GetCrashFilesResponse { crashes })
-        },
-    );
-}
-
 struct ServerListeners {
     stdin: UnixListener,
     stdout: UnixListener,
@@ -650,8 +567,6 @@ fn init_paths() -> anyhow::Result<()> {
         paths::logs_dir(),
         paths::temp_dir(),
         paths::hang_traces_dir(),
-        paths::remote_extensions_dir(),
-        paths::remote_extensions_uploads_dir(),
     ]
     .iter()
     {
@@ -673,15 +588,14 @@ pub fn execute_run(
     let app = gpui_platform::headless();
     let pid = std::process::id();
     let id = pid.to_string();
-    let should_install_crash_handler =
-        client::telemetry::should_install_crash_handler(*RELEASE_CHANNEL);
+    let should_install_crash_handler = client::should_install_crash_handler();
 
     let crash_handler = if should_install_crash_handler {
         Some(app.background_executor().spawn(crashes::init(
             crashes::InitCrashHandler {
                 session_id: id,
                 zed_version: VERSION.to_owned(),
-                binary: "zed-remote-server".to_string(),
+                binary: "qmrzed-remote-server".to_string(),
                 release_channel: release_channel::RELEASE_CHANNEL_NAME.clone(),
                 commit_sha: option_env!("ZED_COMMIT_SHA").unwrap_or("no_sha").to_owned(),
             },
@@ -691,7 +605,7 @@ pub fn execute_run(
                     background_executor.spawn(task).detach();
                 }
             },
-            |pid| paths::temp_dir().join(format!("zed-remote-server-crash-handler-{pid}")),
+            |pid| paths::temp_dir().join(format!("qmrzed-remote-server-crash-handler-{pid}")),
             // we are running outside gpui
             #[allow(clippy::disallowed_methods)]
             |duration| FutureExt::map(Timer::after(duration), |_| ()),
@@ -744,7 +658,7 @@ pub fn execute_run(
         settings::init(cx);
         let app_commit_sha = option_env!("ZED_COMMIT_SHA").map(|s| AppCommitSha::new(s.to_owned()));
         let app_version = AppVersion::load(
-            env!("ZED_PKG_VERSION"),
+            release_channel::EDITOR_VERSION,
             option_env!("ZED_BUILD_ID"),
             app_commit_sha,
         );
@@ -762,7 +676,6 @@ pub fn execute_run(
 
         log::info!("gpui app started, initializing server");
         let session = start_server(listeners, log_rx, cx, is_wsl_interop);
-        init_telemetry_forwarding(session.clone(), cx);
         trusted_worktrees::init(HashMap::default(), cx);
 
         GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
@@ -785,7 +698,7 @@ pub fn execute_run(
                     ReqwestClient::proxy_and_user_agent(
                         proxy_url,
                         &format!(
-                            "Zed-Server/{} ({}; {})",
+                            "QMRZed-Server/{} ({}; {})",
                             env!("CARGO_PKG_VERSION"),
                             std::env::consts::OS,
                             std::env::consts::ARCH
@@ -820,11 +733,8 @@ pub fn execute_run(
             )
         });
 
-        handle_crash_files_requests(&project, &session);
-
         cx.background_spawn(async move {
-            cleanup_old_binaries_wsl();
-            cleanup_old_binaries()
+            cleanup_old_binaries().log_err();
         })
         .detach();
 
@@ -948,22 +858,21 @@ pub(crate) fn execute_proxy(
     let server_paths = ServerPaths::new(&identifier)?;
 
     let id = std::process::id().to_string();
-    let should_install_crash_handler =
-        client::telemetry::should_install_crash_handler(*RELEASE_CHANNEL);
+    let should_install_crash_handler = client::should_install_crash_handler();
 
     if should_install_crash_handler {
         smol::spawn(crashes::init(
             crashes::InitCrashHandler {
                 session_id: id,
                 zed_version: VERSION.to_owned(),
-                binary: "zed-remote-proxy".to_string(),
+                binary: "qmrzed-remote-proxy".to_string(),
                 release_channel: release_channel::RELEASE_CHANNEL_NAME.clone(),
                 commit_sha: option_env!("ZED_COMMIT_SHA").unwrap_or("no_sha").to_owned(),
             },
             |task| {
                 smol::spawn(task).detach();
             },
-            |pid| paths::temp_dir().join(format!("zed-remote-server-proxy-crash-handler-{pid}")),
+            |pid| paths::temp_dir().join(format!("qmrzed-remote-server-proxy-crash-handler-{pid}")),
             // we are running outside gpui
             #[allow(clippy::disallowed_methods)]
             |duration| FutureExt::map(Timer::after(duration), |_| ()),
@@ -1384,16 +1293,20 @@ fn read_proxy_settings(cx: &mut Context<HeadlessProject>) -> Option<Url> {
 }
 
 fn cleanup_old_binaries() -> Result<()> {
-    let server_dir = paths::remote_server_dir_relative();
+    let server_dir = paths::home_dir().join(paths::remote_server_dir_relative().as_std_path());
+    let current_version = semver::Version::parse(release_channel::EDITOR_VERSION)?;
     let release_channel = release_channel::RELEASE_CHANNEL.dev_name();
-    let prefix = format!("zed-remote-server-{}-", release_channel);
+    let prefix = format!("qmrzed-remote-server-{release_channel}-");
 
-    for entry in std::fs::read_dir(server_dir.as_std_path())? {
-        let path = entry?.path();
-
-        if let Some(file_name) = path.file_name()
-            && let Some(version) = file_name.to_string_lossy().strip_prefix(&prefix)
-            && !is_new_version(version)
+    if !server_dir.is_dir() || server_dir.is_symlink() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(&server_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_file()
+            && let Some(file_name) = path.file_name()
+            && is_old_server_binary(file_name, &prefix, &current_version)
             && !is_file_in_use(file_name)
         {
             log::info!("removing old remote server binary: {:?}", path);
@@ -1404,20 +1317,12 @@ fn cleanup_old_binaries() -> Result<()> {
     Ok(())
 }
 
-// Remove this once 223 goes stable, we only have this to clean up old binaries on WSL
-// we no longer download them into this folder, we use the same folder as other remote servers
-fn cleanup_old_binaries_wsl() {
-    let server_dir = paths::remote_wsl_server_dir_relative();
-    if let Ok(()) = std::fs::remove_dir_all(server_dir.as_std_path()) {
-        log::info!("removing old wsl remote server folder: {:?}", server_dir);
-    }
-}
-
-fn is_new_version(version: &str) -> bool {
-    semver::Version::from_str(version)
-        .ok()
-        .zip(semver::Version::from_str(env!("ZED_PKG_VERSION")).ok())
-        .is_some_and(|(version, current_version)| version >= current_version)
+fn is_old_server_binary(name: &OsStr, prefix: &str, current: &semver::Version) -> bool {
+    let Some(version) = name.to_str().and_then(|name| name.strip_prefix(prefix)) else {
+        return false;
+    };
+    let version = version.strip_suffix(".exe").unwrap_or(version);
+    semver::Version::parse(version).is_ok_and(|version| version.cmp_precedence(current).is_lt())
 }
 
 fn is_file_in_use(file_name: &OsStr) -> bool {
@@ -1440,6 +1345,26 @@ fn is_file_in_use(file_name: &OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_only_targets_older_fork_binaries_in_the_same_channel() {
+        let current = semver::Version::new(2026, 12, 14);
+        let should_remove = |name: &str| {
+            is_old_server_binary(OsStr::new(name), "qmrzed-remote-server-stable-", &current)
+        };
+        assert!(should_remove("qmrzed-remote-server-stable-2026.12.13"));
+        assert!(should_remove("qmrzed-remote-server-stable-2026.12.13.exe"));
+        for keep in [
+            "zed-remote-server-stable-0.200.0",
+            "qmrzed-remote-server-preview-2026.12.12",
+            "qmrzed-remote-server-stable-build",
+            "qmrzed-remote-server-stable-2026.12.14",
+            "qmrzed-remote-server-stable-2026.12.15.exe",
+            "qmrzed-remote-server-stable-2026.12.13.zip",
+        ] {
+            assert!(!should_remove(keep), "{keep}");
+        }
+    }
 
     #[cfg(unix)]
     mod unix {

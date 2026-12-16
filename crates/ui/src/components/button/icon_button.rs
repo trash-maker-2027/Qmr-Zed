@@ -314,7 +314,7 @@ impl Component for IconButton {
 
     fn description() -> &'static str {
         "A compact button that displays a single icon with an optional tooltip.\
-        The most frequently used button in the Zed codebase."
+        Use this button for a single action represented by an icon."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {

@@ -22,7 +22,7 @@ impl FeatureFlag for DiffReviewFeatureFlag {
     const NAME: &'static str = "diff-review";
     type Value = PresenceFlag;
 
-    fn enabled_for_staff() -> bool {
+    fn enabled_in_debug() -> bool {
         false
     }
 }

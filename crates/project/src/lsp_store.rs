@@ -3,9 +3,8 @@
 //!
 //! # Local/Remote LSP Stores
 //! This module is split up into three distinct parts:
-//! - [`LocalLspStore`], which is ran on the host machine (either project host or SSH host), that manages the lifecycle of language servers.
-//! - [`RemoteLspStore`], which is ran on the remote machine (project guests) which is mostly about passing through the requests via RPC.
-//!   The remote stores don't really care about which language server they're running against - they don't usually get to decide which language server is going to responsible for handling their request.
+//! - [`LocalLspStore`] manages language servers on the machine with the project files.
+//! - [`RemoteLspStore`] runs in the desktop editor and forwards requests to the remote server.
 //! - [`LspStore`], which unifies the two under one consistent interface for interacting with language servers.
 //!
 //! Most of the interesting work happens at the local layer, as bulk of the complexity is with managing the lifecycle of language servers. The actual implementation of the LSP protocol is handled by [`lsp`] crate.
@@ -34,15 +33,14 @@ use self::inlay_hints::BufferInlayHints;
 use crate::{
     CodeAction, Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource,
     CoreCompletion, Hover, InlayHint, InlayId, LocationLink, LspAction, LspPullDiagnostics,
-    ManifestProvidersStore, Project, ProjectItem, ProjectPath, ProjectTransaction,
-    PulledDiagnostics, ResolveState, Symbol,
+    ManifestProvidersStore, ProjectItem, ProjectPath, ProjectTransaction, PulledDiagnostics,
+    ResolveState, Symbol,
     buffer_store::{BufferStore, BufferStoreEvent},
     environment::ProjectEnvironment,
     lsp_command::{self, *},
     lsp_store::{
         self,
         folding_ranges::FoldingRangeData,
-        log_store::{GlobalLogStore, LanguageServerKind},
         semantic_tokens::{SemanticTokenConfig, SemanticTokensData},
     },
     manifest_tree::{
@@ -595,8 +593,15 @@ impl LocalLspStore {
             #[cfg(any(test, feature = "test-support"))]
             let lsp_store = self.weak.clone();
             let pending_workspace_folders = pending_workspace_folders.clone();
+            let source = delegate.status_source_id();
             async move |cx| {
                 let binary = binary.await?;
+                // Explicit paths bypass extension command lookup, and project settings can
+                // replace arguments. Authorize the actual command once on every launch.
+                adapter
+                    .adapter
+                    .authorize_server_start(&binary, source)
+                    .await?;
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(server) = lsp_store
                     .update(&mut cx.clone(), |this, cx| {
@@ -4015,7 +4020,6 @@ impl LocalLspStore {
 
                                 let most_recent_edit =
                                     version.and_then(|version| version.most_recent());
-                                // Check if the edit that triggered that edit has been made by this participant.
 
                                 if let Some(most_recent_edit) = most_recent_edit {
                                     cx.emit(LspStoreEvent::SnippetEdit {
@@ -4602,8 +4606,8 @@ pub struct RemoteLspStore {
 }
 
 pub(crate) enum LspStoreMode {
-    Local(LocalLspStore),   // ssh host and collab host
-    Remote(RemoteLspStore), // collab guest
+    Local(LocalLspStore),
+    Remote(RemoteLspStore),
 }
 
 impl LspStoreMode {
@@ -7337,107 +7341,6 @@ impl LspStore {
         }
     }
 
-    fn edit_prediction_definitions_for_command<C>(
-        &mut self,
-        buffer: &Entity<Buffer>,
-        request: C,
-        position: PointUtf16,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<EditPredictionDefinition>>>
-    where
-        C: LspCommand<Response = Vec<EditPredictionDefinition>> + Clone,
-        C::ProtoRequest: proto::LspRequestMessage,
-        <C::ProtoRequest as proto::LspRequestMessage>::Response:
-            Into<<C::ProtoRequest as proto::RequestMessage>::Response>,
-        <C::LspRequest as lsp::request::Request>::Result: Send,
-        <C::LspRequest as lsp::request::Request>::Params: Send,
-    {
-        if let Some((upstream_client, project_id)) = self.upstream_client() {
-            if !self.is_capable_for_proto_request(buffer, &request, cx) {
-                return Task::ready(Ok(Vec::new()));
-            }
-
-            let request_timeout = ProjectSettings::get_global(cx)
-                .global_lsp_settings
-                .get_request_timeout();
-
-            let request_task = upstream_client.request_lsp(
-                project_id,
-                None,
-                request_timeout,
-                cx.background_executor().clone(),
-                request.to_proto(project_id, buffer.read(cx)),
-            );
-            let buffer = buffer.clone();
-            cx.spawn(async move |weak_lsp_store, cx| {
-                let Some(lsp_store) = weak_lsp_store.upgrade() else {
-                    return Ok(Vec::new());
-                };
-                let Some(responses) = request_task.await? else {
-                    return Ok(Vec::new());
-                };
-                let actions = join_all(responses.payload.into_iter().map(|response| {
-                    request.clone().response_from_proto(
-                        response.response.into(),
-                        lsp_store.clone(),
-                        buffer.clone(),
-                        cx.clone(),
-                    )
-                }))
-                .await;
-
-                Ok(actions
-                    .into_iter()
-                    .collect::<Result<Vec<Vec<_>>>>()?
-                    .into_iter()
-                    .flatten()
-                    .collect())
-            })
-        } else {
-            let definitions_task =
-                self.request_multiple_lsp_locally(buffer, Some(position), request, cx);
-            cx.background_spawn(async move {
-                Ok(definitions_task
-                    .await
-                    .into_iter()
-                    .flat_map(|(_, definitions)| definitions)
-                    .collect())
-            })
-        }
-    }
-
-    pub fn edit_prediction_definitions(
-        &mut self,
-        buffer: &Entity<Buffer>,
-        position: PointUtf16,
-        include_type_definitions: bool,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<EditPredictionDefinition>>> {
-        let definitions = self.edit_prediction_definitions_for_command(
-            buffer,
-            GetEditPredictionDefinitions { position },
-            position,
-            cx,
-        );
-        let type_definitions = include_type_definitions.then(|| {
-            self.edit_prediction_definitions_for_command(
-                buffer,
-                GetEditPredictionTypeDefinitions { position },
-                position,
-                cx,
-            )
-        });
-        cx.background_spawn(async move {
-            let mut merged = definitions.await?;
-            if let Some(type_definitions) = type_definitions {
-                merged.extend(type_definitions.await?);
-            }
-            let mut seen = HashSet::default();
-            merged.retain(|definition| seen.insert(definition.clone()));
-            Ok(merged)
-        })
-    }
-
     pub fn declarations(
         &mut self,
         buffer: &Entity<Buffer>,
@@ -10136,12 +10039,8 @@ impl LspStore {
         }
     }
 
-    pub fn shared(
-        &mut self,
-        project_id: u64,
-        downstream_client: AnyProtoClient,
-        _: &mut Context<Self>,
-    ) {
+    pub fn attach_remote_client(&mut self, downstream_client: AnyProtoClient) {
+        let project_id = proto::REMOTE_SERVER_PROJECT_ID;
         self.downstream_client = Some((downstream_client.clone(), project_id));
 
         for (server_id, status) in &self.language_server_statuses {
@@ -10169,79 +10068,12 @@ impl LspStore {
     }
 
     pub fn disconnected_from_host(&mut self) {
-        self.downstream_client.take();
-    }
-
-    pub fn disconnected_from_ssh_remote(&mut self) {
         if let LspStoreMode::Remote(RemoteLspStore {
             upstream_client, ..
         }) = &mut self.mode
         {
             upstream_client.take();
         }
-    }
-
-    pub(crate) fn set_language_server_statuses_from_proto(
-        &mut self,
-        project: WeakEntity<Project>,
-        language_servers: Vec<proto::LanguageServer>,
-        server_capabilities: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let lsp_logs = cx
-            .try_global::<GlobalLogStore>()
-            .map(|lsp_store| lsp_store.0.clone());
-
-        self.language_server_statuses = language_servers
-            .into_iter()
-            .zip(server_capabilities)
-            .map(|(server, server_capabilities)| {
-                let server_id = LanguageServerId(server.id as usize);
-                self.insert_synced_server_capabilities(server_id, &server_capabilities);
-
-                let name = LanguageServerName::from_proto(server.name);
-                let worktree = server.worktree_id.map(WorktreeId::from_proto);
-                let language_name = server.language_name.map(LanguageName::from_proto);
-
-                if let Some(lsp_logs) = &lsp_logs {
-                    lsp_logs.update(cx, |lsp_logs, cx| {
-                        lsp_logs.add_language_server(
-                            // Only remote clients get their language servers set from proto
-                            LanguageServerKind::Remote {
-                                project: project.clone(),
-                            },
-                            server_id,
-                            Some(name.clone()),
-                            worktree,
-                            None,
-                            cx,
-                        );
-                    });
-                }
-
-                if let Some(ref lang_name) = language_name {
-                    self.try_register_remote_adapter_locally(&name, lang_name);
-                }
-
-                (
-                    server_id,
-                    LanguageServerStatus {
-                        name,
-                        language_name: language_name,
-                        server_version: None,
-                        server_readable_version: None,
-                        pending_work: Default::default(),
-                        has_pending_diagnostic_updates: false,
-                        progress_tokens: Default::default(),
-                        worktree,
-                        binary: None,
-                        configuration: None,
-                        workspace_folders: BTreeSet::new(),
-                        process_id: None,
-                    },
-                )
-            })
-            .collect();
     }
 
     fn try_register_remote_adapter_locally(
@@ -11095,21 +10927,6 @@ impl LspStore {
                 )
                 .await?;
             }
-            Request::GetEditPredictionDefinition(get_edit_prediction_definition) => {
-                let position = get_edit_prediction_definition
-                    .position
-                    .and_then(deserialize_anchor);
-                Self::query_lsp_locally::<GetEditPredictionDefinitions>(
-                    lsp_store,
-                    server_id,
-                    sender_id,
-                    lsp_request_id,
-                    get_edit_prediction_definition,
-                    position,
-                    &mut cx,
-                )
-                .await?;
-            }
             Request::GetDeclaration(get_declaration) => {
                 let position = get_declaration.position.and_then(deserialize_anchor);
                 Self::query_lsp_locally::<GetDeclarations>(
@@ -11131,21 +10948,6 @@ impl LspStore {
                     sender_id,
                     lsp_request_id,
                     get_type_definition,
-                    position,
-                    &mut cx,
-                )
-                .await?;
-            }
-            Request::GetEditPredictionTypeDefinition(get_edit_prediction_type_definition) => {
-                let position = get_edit_prediction_type_definition
-                    .position
-                    .and_then(deserialize_anchor);
-                Self::query_lsp_locally::<GetEditPredictionTypeDefinitions>(
-                    lsp_store,
-                    server_id,
-                    sender_id,
-                    lsp_request_id,
-                    get_edit_prediction_type_definition,
                     position,
                     &mut cx,
                 )
@@ -14034,7 +13836,7 @@ impl LspStore {
         {
             return Some(adapter.clone());
         }
-        // In remote (SSH/collab) mode there are no local `language_servers`, but
+        // In remote mode there are no local `language_servers`, but
         // `language_server_statuses` is kept in sync with the upstream and carries each
         // server's registered name, which is enough to look the adapter up in the registry.
         let name = &self.language_server_statuses.get(&id)?.name;
@@ -15151,7 +14953,7 @@ impl Serialize for CompiledDocumentSelector {
 impl<'de> serde::Deserialize<'de> for CompiledDocumentSelector {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let document_selector = lsp::DocumentSelector::deserialize(deserializer)?;
-        // Hosts only share selectors they compiled. Should a guest still fail to compile a
+        // Servers only send selectors they compiled. Should the desktop still fail to compile a
         // pattern, dropping its filter leaves it matching no document, while failing here would
         // discard the server's other capabilities.
         let filters = document_selector
@@ -18119,7 +17921,7 @@ mod tests {
                 None,
                 rename_capability_check,
             ),
-            "without a selector context the guest must fail open and let the host re-filter",
+            "without a selector context the desktop must fail open and let the host re-filter",
         );
     }
 

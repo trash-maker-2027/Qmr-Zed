@@ -108,16 +108,7 @@ pub fn init(cx: &mut App) {
 
             cx.defer_in(window, |editor, _window, cx| {
                 let project = editor.project().cloned();
-
-                let is_valid_project = project
-                    .as_ref()
-                    .map(|project| {
-                        let p = project.read(cx);
-                        !p.is_via_collab()
-                    })
-                    .unwrap_or(false);
-
-                if !is_valid_project {
+                if project.is_none() {
                     return;
                 }
 
@@ -210,10 +201,6 @@ impl Item for ReplSessionsPage {
         i18n::text("REPL Sessions", cx)
     }
 
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        Some("REPL Session Started")
-    }
-
     fn show_toolbar(&self) -> bool {
         false
     }
@@ -254,9 +241,9 @@ impl Render for ReplSessionsPage {
                             .layer(ElevationIndex::ModalSurface)
                             .child(Label::localized("Install Kernels"))
                             .on_click(move |_, _, cx| {
-                                cx.open_url(
-                                    "https://zed.dev/docs/repl#language-specific-instructions",
-                                )
+                                cx.open_url(&release_channel::docs_url(
+                                    "repl.md#language-specific-instructions",
+                                ))
                             }),
                     ),
                 );

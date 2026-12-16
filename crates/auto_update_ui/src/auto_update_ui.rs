@@ -1,20 +1,14 @@
-use auto_update::{AutoUpdater, release_notes_url};
+use auto_update::release_notes_url;
 use editor::{Editor, MultiBuffer};
-use gpui::{App, DismissEvent, Entity, TaskExt, Window, actions, prelude::*};
+use gpui::{App, Entity, Window, actions, prelude::*};
 use markdown_preview::markdown_preview_view::{MarkdownPreviewMode, MarkdownPreviewView};
-use release_channel::{AppVersion, ReleaseChannel};
-use serde::Deserialize;
-use smol::io::AsyncReadExt;
+use release_channel::AppVersion;
 use ui::prelude::*;
 use util::{ResultExt as _, maybe};
 use workspace::{
     Workspace,
-    notifications::{
-        NotificationId, show_app_notification, simple_message_notification::MessageNotification,
-    },
     workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
-use zed_actions::ShowUpdateNotification;
 
 actions!(
     auto_update,
@@ -25,28 +19,19 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
-    notify_if_app_was_updated(cx);
-    cx.observe_new(|workspace: &mut Workspace, _window, cx| {
+    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(|workspace, _: &ViewReleaseNotesLocally, window, cx| {
             view_release_notes_locally(workspace, window, cx);
         });
-
-        if matches!(
-            ReleaseChannel::global(cx),
-            ReleaseChannel::Nightly | ReleaseChannel::Dev
-        ) {
-            workspace.register_action(|_workspace, _: &ShowUpdateNotification, _window, cx| {
-                show_update_notification(cx);
-            });
-        }
     })
     .detach();
 }
 
-#[derive(Deserialize)]
-struct ReleaseNotesBody {
-    title: String,
-    release_notes: String,
+util::fs_embed! {
+    struct ReleaseNotes,
+    crate_relative = "../../release-notes",
+    root_relative = "release-notes",
+    include = ["v*.md"],
 }
 
 fn notify_release_notes_failed_to_show(
@@ -57,7 +42,7 @@ fn notify_release_notes_failed_to_show(
     let url = release_notes_url(cx);
 
     struct ReleaseNotesError {
-        url: Option<String>,
+        url: String,
     }
 
     impl WorkspaceError for ReleaseNotesError {
@@ -68,10 +53,7 @@ fn notify_release_notes_failed_to_show(
             ErrorSeverity::Error
         }
         fn primary_action(&self) -> ErrorAction {
-            self.url
-                .clone()
-                .map(|url| ErrorAction::link("View in Browser", url))
-                .unwrap_or_else(ErrorAction::dismiss)
+            ErrorAction::link("View in Browser", self.url.clone())
         }
     }
 
@@ -83,26 +65,12 @@ fn view_release_notes_locally(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let release_channel = ReleaseChannel::global(cx);
-
-    if matches!(
-        release_channel,
-        ReleaseChannel::Nightly | ReleaseChannel::Dev
-    ) {
-        if let Some(url) = release_notes_url(cx) {
-            cx.open_url(&url);
-        }
+    let mut version = AppVersion::global(cx);
+    version.build = semver::BuildMetadata::EMPTY;
+    let Some(notes) = ReleaseNotes::get(&format!("v{version}.md")) else {
+        notify_release_notes_failed_to_show(workspace, window, cx);
         return;
-    }
-
-    let version = AppVersion::global(cx).to_string();
-
-    let client = client::Client::global(cx).http_client();
-    let url = client.build_url(&format!(
-        "/api/release_notes/v2/{}/{}",
-        release_channel.dev_name(),
-        version
-    ));
+    };
 
     let markdown = workspace
         .app_state()
@@ -111,21 +79,8 @@ fn view_release_notes_locally(
 
     cx.spawn_in(window, async move |workspace, cx| {
         let markdown = markdown.await.log_err();
-        let response = client.get(&url, Default::default(), true).await;
-        let Some(mut response) = response.log_err() else {
-            workspace
-                .update_in(cx, notify_release_notes_failed_to_show)
-                .log_err();
-            return;
-        };
-
-        let mut body = Vec::new();
-        response.body_mut().read_to_end(&mut body).await.ok();
-
-        let body: serde_json::Result<ReleaseNotesBody> = serde_json::from_slice(body.as_slice());
-
         let res: Option<()> = maybe!(async {
-            let body = body.ok()?;
+            let body = String::from_utf8(notes.data.into_owned()).log_err()?;
             let project = workspace
                 .read_with(cx, |workspace, _| workspace.project().clone())
                 .ok()?;
@@ -136,11 +91,10 @@ fn view_release_notes_locally(
                 )
             });
             let buffer = buffer.await.ok()?;
-            buffer.update(cx, |buffer, cx| {
-                buffer.edit([(0..0, body.release_notes)], None, cx)
-            });
+            buffer.update(cx, |buffer, cx| buffer.edit([(0..0, body)], None, cx));
 
-            let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title(body.title));
+            let title = format!("QMR Zed v{version}");
+            let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title(title));
 
             let ws_handle = workspace.clone();
             workspace
@@ -172,70 +126,6 @@ fn view_release_notes_locally(
                 .update_in(cx, notify_release_notes_failed_to_show)
                 .log_err();
         }
-    })
-    .detach();
-}
-
-struct UpdateNotification;
-
-fn show_update_notification(cx: &mut App) {
-    let Some(updater) = AutoUpdater::get(cx) else {
-        return;
-    };
-
-    let mut version = updater.read(cx).current_version();
-    version.pre = semver::Prerelease::EMPTY;
-    version.build = semver::BuildMetadata::EMPTY;
-    let app_name = ReleaseChannel::global(cx).display_name();
-    show_app_notification(
-        NotificationId::unique::<UpdateNotification>(),
-        cx,
-        move |cx| {
-            let workspace_handle = cx.entity().downgrade();
-            cx.new(|cx| {
-                MessageNotification::new(format!("Updated to {app_name} {}", version), cx)
-                    .primary_message("View Release Notes")
-                    .primary_on_click(move |window, cx| {
-                        if let Some(workspace) = workspace_handle.upgrade() {
-                            workspace.update(cx, |workspace, cx| {
-                                crate::view_release_notes_locally(workspace, window, cx);
-                            })
-                        }
-                        cx.emit(DismissEvent);
-                    })
-                    .show_suppress_button(false)
-            })
-        },
-    );
-}
-
-/// Shows a notification across all workspaces if an update was previously automatically installed
-/// and this notification had not yet been shown.
-pub fn notify_if_app_was_updated(cx: &mut App) {
-    let Some(updater) = AutoUpdater::get(cx) else {
-        return;
-    };
-
-    if let ReleaseChannel::Nightly = ReleaseChannel::global(cx) {
-        return;
-    }
-
-    let should_show_notification = updater.read(cx).should_show_update_notification(cx);
-
-    cx.spawn(async move |cx| {
-        let should_show_notification = should_show_notification.await?;
-
-        if should_show_notification {
-            cx.update(|cx| {
-                show_update_notification(cx);
-                updater.update(cx, |updater, cx| {
-                    updater
-                        .set_should_show_update_notification(false, cx)
-                        .detach_and_log_err(cx);
-                });
-            });
-        }
-        anyhow::Ok(())
     })
     .detach();
 }

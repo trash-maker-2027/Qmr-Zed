@@ -1,28 +1,25 @@
 ---
 title: Extensions
-description: "Extend Zed with themes, language support, AI tools, and more through the extension system."
+description: Install and manage compatible themes, language extensions, and snippets in QMR Zed.
 ---
 
 # Extensions
 
-Zed lets you add new functionality using user-defined extensions.
+QMR Zed can load compatible extensions built for the upstream Zed extension
+API. It doesn't provide a separate online catalog. You can use an installed
+extension without opening the marketplace.
 
-- [Installing Extensions](./extensions/installing-extensions.md)
-- [Extension Capabilities](./extensions/capabilities.md)
-- [Developing Extensions](./extensions/developing-extensions.md)
-  - [Developing Icon Themes](./extensions/icon-themes.md)
-  - [Developing Language Extensions](./extensions/languages.md)
-  - [Developing MCP Servers](./extensions/mcp-extensions.md)
-  - [Developing Snippets](./extensions/snippets.md)
-  - [Developing Themes](./extensions/themes.md)
+- [Installing and updating extensions](./extensions/installing-extensions.md)
+- [Capabilities and one-time approvals](./extensions/capabilities.md)
+- [Developing an extension](./extensions/developing-extensions.md)
+  - [Icon themes](./extensions/icon-themes.md)
+  - [Language extensions](./extensions/languages.md)
+  - [Snippets](./extensions/snippets.md)
+  - [Themes](./extensions/themes.md)
 
-# Publishing your extension
+## Publishing to the upstream registry
 
-If you are considering to publish your extension, please have a look through our documentation to help you with that.
-
-- [Publishing Your Extension](./extensions/publishing/overview.md)
-  - [Publishing Prerequisites](./extensions/publishing/prerequisites.md)
-  - [License Requirements](./extensions/publishing/license-requirements.md)
-  - [Publishing Guide](./extensions/publishing/publishing-guide.md)
-  - [Updating an Extension](./extensions/publishing/updating-and-maintenance.md)
-  - [Frequently Asked Questions](./extensions/publishing/faq.md)
+QMR Zed doesn't operate a registry. For publication, see the [upstream Zed
+extension registry](https://github.com/zed-industries/extensions) and its
+contribution guidelines. Registry review and distribution are independent of
+this fork. Test your extension locally in QMR Zed before claiming compatibility.

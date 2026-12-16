@@ -366,7 +366,7 @@ impl Component for DropdownMenu {
                         .localize_last()
                 })
                 .localize_last()
-                .submenu_with_icon("Predict", IconName::ZedPredict, |menu, _, _| {
+                .submenu_with_icon("Search", IconName::MagnifyingGlass, |menu, _, _| {
                     menu.entry("Everywhere", None, |_, _| {})
                         .localize_last()
                         .entry("At Cursor", None, |_, _| {})

@@ -1,16 +1,15 @@
 ---
 title: JavaScript
-description: "Configure JavaScript language support in Zed, including language servers, formatting, and debugging."
+description: Configure JavaScript language support in QMR Zed.
 ---
 
 # JavaScript
 
-JavaScript support is available natively in Zed.
+JavaScript support is available natively in QMR Zed.
 
 - Tree-sitter: [tree-sitter/tree-sitter-javascript](https://github.com/tree-sitter/tree-sitter-javascript)
 - Language Server: [yioneko/vtsls](https://github.com/yioneko/vtsls)
 - Alternate Language Server: [typescript-language-server/typescript-language-server](https://github.com/typescript-language-server/typescript-language-server)
-- Debug Adapter: [vscode-js-debug](https://github.com/microsoft/vscode-js-debug)
 
 ## Code formatting
 
@@ -56,18 +55,18 @@ Configure formatting in Settings ({#kb zed::OpenSettings}) under Languages > Jav
 
 ## JSX
 
-Zed supports JSX syntax highlighting out of the box.
+QMR Zed supports JSX syntax highlighting out of the box.
 
 In JSX strings, the [`tailwindcss-language-server`](./tailwindcss.md) is used to provide autocompletion for Tailwind CSS classes.
 
 ## JSDoc
 
-Zed supports JSDoc syntax in JavaScript and TypeScript comments that match the JSDoc syntax.
-Zed uses [tree-sitter/tree-sitter-jsdoc](https://github.com/tree-sitter/tree-sitter-jsdoc) for parsing and highlighting JSDoc.
+QMR Zed supports JSDoc syntax in JavaScript and TypeScript comments that match the JSDoc syntax.
+QMR Zed uses [tree-sitter/tree-sitter-jsdoc](https://github.com/tree-sitter/tree-sitter-jsdoc) for parsing and highlighting JSDoc.
 
 ## ESLint
 
-You can configure Zed to format code using `eslint --fix` by running the ESLint code action when formatting.
+You can configure QMR Zed to format code using `eslint --fix` by running the ESLint code action when formatting.
 
 Configure code actions on format in Settings ({#kb zed::OpenSettings}) under Languages > JavaScript, or add to your settings file:
 

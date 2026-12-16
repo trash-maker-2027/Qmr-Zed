@@ -1,13 +1,13 @@
 ---
 title: Java
-description: "Configure Java language support in Zed, including language servers, formatting, and debugging."
+description: Configure Java language support in QMR Zed.
 ---
 
 # Java
 
-Java language support in Zed is provided by:
+Java language support in QMR Zed is provided by:
 
-- Zed Java: [zed-extensions/java](https://github.com/zed-extensions/java)
+- Java extension: [zed-extensions/java](https://github.com/zed-extensions/java)
 - Tree-sitter: [tree-sitter/tree-sitter-java](https://github.com/tree-sitter/tree-sitter-java)
 - Language Server: [eclipse-jdtls/eclipse.jdt.ls](https://github.com/eclipse-jdtls/eclipse.jdt.ls)
 
@@ -30,7 +30,7 @@ You can install by opening {#action zed::Extensions}({#kb zed::Extensions}) and 
 
 For the majority of users, Java support should work out of the box.
 
-- It is generally recommended to open projects with the Zed-project root at the Java project root folder (where you would commonly have your `pom.xml` or `build.gradle` file).
+- It is generally recommended to open projects with the QMR Zed-project root at the Java project root folder (where you would commonly have your `pom.xml` or `build.gradle` file).
 
 - By default the extension will download and run the latest official version of JDTLS for you, but this requires Java version 25 to be available on your system via either the `$JAVA_HOME` environment variable or as a `java(.exe)` executable on your `$PATH`. If your project requires a lower Java version in the environment, you can specify a different JDK to use for running JDTLS via the `java_home` configuration option.
 
@@ -134,8 +134,3 @@ JDTLS provides many configuration options that can be passed via the `initialize
   },
 }
 ```
-
-## See also
-
-[Zed Java Repo](https://github.com/zed-extensions/java)
-[Eclipse JDTLS Repo](https://github.com/eclipse-jdtls/eclipse.jdt.ls)

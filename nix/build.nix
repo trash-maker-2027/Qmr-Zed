@@ -31,7 +31,6 @@
   libgbm,
   libgit2,
   libglvnd,
-  libva,
   libxcomposite,
   libxdamage,
   libxext,
@@ -69,6 +68,9 @@ let
         "crates"
         "assets"
         "extensions"
+        "release-notes"
+        "LICENSE-APACHE"
+        "LICENSE-GPL"
         "script"
         "tooling"
         "vendor"
@@ -86,13 +88,14 @@ let
   };
   craneLib = crane.overrideToolchain rustToolchain;
   gpu-lib = if withGLES then libglvnd else vulkan-loader;
+  cargoAboutVersion = "0.8.2";
   commonArgs =
     let
       zedCargoLock = builtins.fromTOML (builtins.readFile ../crates/zed/Cargo.toml);
       stdenv' = stdenv;
     in
     rec {
-      pname = "zed-editor";
+      pname = "qmrzed-editor";
       version =
         zedCargoLock.package.version
         + "-nightly"
@@ -116,7 +119,7 @@ let
         # See https://github.com/zed-industries/zed/pull/44012
         (cargo-about.overrideAttrs (
           new: old: rec {
-            version = "0.8.2";
+            version = cargoAboutVersion;
 
             # nixpkgs' newer cargo-about enables a CLI feature absent in 0.8.2.
             cargoBuildFeatures = [ ];
@@ -190,7 +193,6 @@ let
       ++ lib.optionals stdenv'.hostPlatform.isLinux [
         alsa-lib
         glib
-        libva
         libxkbcommon
         wayland
         gpu-lib
@@ -199,7 +201,6 @@ let
         libxcb
         libdrm
         libgbm
-        libva
         libxcomposite
         libxdamage
         libxext
@@ -211,7 +212,13 @@ let
         (darwinMinVersionHook "10.15")
       ];
 
-      cargoExtraArgs = "-p zed -p cli --locked --features=zed/runtime_shaders";
+      cargoExtraArgs = "-p zed -p cli --locked --features=zed/runtime_shaders,cli/no-bundled-uninstall";
+      postPatch = lib.optionalString withGLES ''
+        cat >> .cargo/config.toml <<'EOF'
+        [target.'cfg(all(target_os = "linux", target_family = "unix"))']
+        rustflags = ["--cfg", "gles"]
+        EOF
+      '';
 
       stdenv =
         pkgs:
@@ -235,19 +242,11 @@ let
           fontDirectories = [
             ../assets/fonts/lilex
             ../assets/fonts/ibm-plex-sans
+            ../assets/fonts/maple-mono-nf-cn
           ];
         };
-        ZED_UPDATE_EXPLANATION = "Zed has been installed using Nix. Auto-updates have thus been disabled.";
         RELEASE_VERSION = version;
         ZED_COMMIT_SHA = lib.optionalString (commitSha != null) "${commitSha}";
-        LK_CUSTOM_WEBRTC = pkgs.livekit-libwebrtc.overrideAttrs (
-          old:
-          lib.optionalAttrs stdenv'.hostPlatform.isLinux {
-            # Wayland capture dlopens EGL/GL, so fixup would otherwise remove their search path.
-            NIX_LDFLAGS = (old.NIX_LDFLAGS or "") + " -rpath ${lib.makeLibraryPath [ libglvnd ]}";
-            dontPatchELF = true;
-          }
-        );
         PROTOC = "${protobuf}/bin/protoc";
 
         CARGO_PROFILE = profile;
@@ -260,7 +259,6 @@ let
           lib.makeLibraryPath [
             gpu-lib
             wayland
-            libva
           ]
         }";
 
@@ -281,44 +279,6 @@ let
 
       cargoVendorDir = craneLib.vendorCargoDeps {
         inherit src cargoLock;
-        overrideVendorGitCheckout =
-          let
-            hasWebRtcSys = builtins.any (crate: crate.name == "webrtc-sys");
-            # we can't set $RUSTFLAGS because that clobbers the cargo config
-            # see https://github.com/rust-lang/cargo/issues/5376#issuecomment-2163350032
-            glesConfig = builtins.toFile "config.toml" ''
-              [target.'cfg(all())']
-              rustflags = ["--cfg", "gles"]
-            '';
-
-            # `webrtc-sys` expects a staticlib; nixpkgs' `livekit-webrtc` has been patched to
-            # produce a `dylib`... patching `webrtc-sys`'s build script is the easier option
-            # TODO: send livekit sdk a PR to make this configurable
-            postPatch = ''
-              substituteInPlace webrtc-sys/build.rs --replace-fail \
-                "cargo:rustc-link-lib=static=webrtc" "cargo:rustc-link-lib=dylib=webrtc"
-
-              substituteInPlace webrtc-sys/build.rs --replace-fail \
-                'add_gio_headers(&mut builder);' \
-                'for lib_name in ["glib-2.0", "gio-2.0"] {
-                    if let Ok(lib) = pkg_config::Config::new().cargo_metadata(false).probe(lib_name) {
-                        for path in lib.include_paths {
-                            builder.include(&path);
-                        }
-                    }
-                }'
-            ''
-            + lib.optionalString withGLES ''
-              cat ${glesConfig} >> .cargo/config/config.toml
-            '';
-          in
-          crates: drv:
-          if hasWebRtcSys crates then
-            drv.overrideAttrs (o: {
-              postPatch = (o.postPatch or "") + postPatch;
-            })
-          else
-            drv;
       };
     };
   cargoArtifacts = craneLib.buildDepsOnly (
@@ -354,6 +314,8 @@ craneLib.buildPackage (
     # https://github.com/zed-industries/zed/issues/19971#issuecomment-2688455390
     # TODO: put this in a separate derivation that depends on src to avoid running it on every build
     preBuild = ''
+      # Use the Nix-provided binary without attempting cargo install in the sandbox.
+      echo "${cargoAboutVersion}" > script/licenses/cargo-about-version
       ALLOW_MISSING_LICENSES=yes bash script/generate-licenses
       echo nightly > crates/zed/RELEASE_CHANNEL
     '';
@@ -370,14 +332,19 @@ craneLib.buildPackage (
           popd
 
           mkdir -p $out/Applications $out/bin
-          # Zed expects git next to its own binary
+          # QMR Zed expects git next to its own binary
           ln -s ${git}/bin/git "$app_path/Contents/MacOS/git"
-          mv $TARGET_DIR/cli "$app_path/Contents/MacOS/cli"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_path/Contents/Info.plist")
+          cp $TARGET_DIR/qmrzed "$app_path/Contents/MacOS/$executable"
+          cp $TARGET_DIR/cli "$app_path/Contents/MacOS/cli"
+          cp LICENSE-APACHE LICENSE-GPL assets/licenses.md "$app_path/Contents/Resources/"
+          bundle_icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app_path/Contents/Info.plist")
+          cp "$app_path/Contents/Resources/''${bundle_icon%.icns}.icns" "$app_path/Contents/Resources/Document.icns"
           mv "$app_path" $out/Applications/
 
           # Physical location of the CLI must be inside the app bundle as this is used
           # to determine which app to start
-          ln -s "$out/Applications/Zed Nightly.app/Contents/MacOS/cli" $out/bin/zed
+          ln -s "$out/Applications/QMR Zed Nightly.app/Contents/MacOS/cli" $out/bin/qmrzed
 
           runHook postInstall
         ''
@@ -386,26 +353,26 @@ craneLib.buildPackage (
           runHook preInstall
 
           mkdir -p $out/bin $out/libexec
-          cp $TARGET_DIR/zed $out/libexec/zed-editor
-          cp $TARGET_DIR/cli  $out/bin/zed
-          ln -s $out/bin/zed $out/bin/zeditor  # home-manager expects the CLI binary to be here
-
+          cp $TARGET_DIR/qmrzed $out/libexec/qmrzed-editor
+          cp $TARGET_DIR/cli $out/bin/qmrzed
+          mkdir -p "$out/share/licenses/qmrzed"
+          cp LICENSE-APACHE LICENSE-GPL assets/licenses.md "$out/share/licenses/qmrzed/"
 
           install -D "crates/zed/resources/app-icon-nightly@2x.png" \
-            "$out/share/icons/hicolor/1024x1024@2x/apps/zed.png"
+            "$out/share/icons/hicolor/1024x1024@2x/apps/qmrzed.png"
           install -D crates/zed/resources/app-icon-nightly.png \
-            $out/share/icons/hicolor/512x512/apps/zed.png
+            $out/share/icons/hicolor/512x512/apps/qmrzed.png
 
-          # TODO: icons should probably be named "zed-nightly"
           (
             export DO_STARTUP_NOTIFY="true"
-            export APP_CLI="zed"
-            export APP_ICON="zed"
-            export APP_NAME="Zed Nightly"
+            export APP_CLI="qmrzed"
+            export APP_ICON="qmrzed"
+            export APP_NAME="QMR Zed Nightly"
+            export APP_SCHEME="qmrzed-nightly"
             export APP_ARGS="%U"
             mkdir -p "$out/share/applications"
-            ${lib.getExe envsubst} < "crates/zed/resources/zed.desktop.in" > "$out/share/applications/dev.zed.Zed-Nightly.desktop"
-            chmod +x "$out/share/applications/dev.zed.Zed-Nightly.desktop"
+            ${lib.getExe envsubst} < "crates/zed/resources/zed.desktop.in" > "$out/share/applications/io.github.Sanstoolow0513.QMRZed-Nightly.desktop"
+            chmod +x "$out/share/applications/io.github.Sanstoolow0513.QMRZed-Nightly.desktop"
           )
 
           runHook postInstall
@@ -413,15 +380,15 @@ craneLib.buildPackage (
 
     # TODO: why isn't this also done on macOS?
     postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
-      wrapProgram $out/libexec/zed-editor --suffix PATH : ${lib.makeBinPath [ nodejs_22 ]}
+      wrapProgram $out/libexec/qmrzed-editor --suffix PATH : ${lib.makeBinPath [ nodejs_22 ]}
     '';
 
     meta = {
-      description = "High-performance, multiplayer code editor from the creators of Atom and Tree-sitter";
-      homepage = "https://zed.dev";
-      changelog = "https://zed.dev/releases/preview";
-      license = lib.licenses.gpl3Only;
-      mainProgram = "zed";
+      description = "QMR Zed, an independent fork of the Zed code editor";
+      homepage = "https://github.com/trash-maker-2027/Qmr-Zed";
+      changelog = "https://github.com/trash-maker-2027/Qmr-Zed/releases";
+      license = lib.licenses.gpl3Plus;
+      mainProgram = "qmrzed";
       platforms = lib.platforms.linux ++ lib.platforms.darwin;
     };
   }

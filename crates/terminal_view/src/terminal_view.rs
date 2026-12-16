@@ -1576,7 +1576,6 @@ impl Render for TerminalView {
                     .child(TerminalElement::new(
                         terminal_handle,
                         terminal_view_handle,
-                        self.workspace.clone(),
                         self.focus_handle.clone(),
                         focused,
                         self.should_show_cursor(focused, cx),
@@ -1708,10 +1707,6 @@ impl Item for TerminalView {
         }
         let terminal = self.terminal().read(cx);
         terminal.title(detail == 0).into()
-    }
-
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        None
     }
 
     fn handle_drop(
@@ -2804,9 +2799,7 @@ mod tests {
         let project = cx.update(|cx| {
             Project::remote(
                 remote_client,
-                params.client.clone(),
                 params.managed_resources.clone(),
-                params.user_store.clone(),
                 params.languages.clone(),
                 params.fs.clone(),
                 false,

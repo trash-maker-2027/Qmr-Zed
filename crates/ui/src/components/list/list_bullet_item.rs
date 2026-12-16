@@ -99,8 +99,10 @@ impl Component for ListBulletItem {
             single_example(
                 "With Link",
                 ListBulletItem::new("")
-                    .child(Label::localized("Create a Zed account by"))
-                    .child(ButtonLink::new("visiting the website", "https://zed.dev"))
+                    .child(ButtonLink::new(
+                        "QMR Zed",
+                        "https://github.com/trash-maker-2027/Qmr-Zed",
+                    ))
                     .into_any_element(),
             ),
         ];

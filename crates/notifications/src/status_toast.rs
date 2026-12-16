@@ -204,17 +204,16 @@ impl Component for StatusToast {
             .action("More Info", |_, _| {})
         });
 
-        let pr_example =
-            StatusToast::new("`zed/new-notification-system` created!", cx, |this, _cx| {
-                this.icon(
-                    Icon::new(IconName::GitBranch)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                )
-                .action("Open Pull Request", |_, cx| {
-                    cx.open_url("https://github.com/")
-                })
-            });
+        let pr_example = StatusToast::new("`feature/notifications` created!", cx, |this, _cx| {
+            this.icon(
+                Icon::new(IconName::GitBranch)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .action("Open Pull Request", |_, cx| {
+                cx.open_url("https://github.com/")
+            })
+        });
 
         v_flex()
             .gap_6()

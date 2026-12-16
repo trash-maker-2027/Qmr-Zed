@@ -1,37 +1,27 @@
 ---
-title: Code Completions - Zed
-description: Zed's code completions from language servers and edit predictions. Configure autocomplete behavior, snippets, and documentation display.
+title: Code Completions - QMR Zed
+description: Configure language server completions in QMR Zed.
 ---
 
 # Completions
 
-Zed supports two sources for completions:
-
-1. "Code Completions" provided by Language Servers (LSPs) automatically installed by Zed or via [Zed Language Extensions](languages.md).
-2. "Edit Predictions" provided by Zed's own Zeta model or by external providers like [GitHub Copilot](#github-copilot).
+QMR Zed uses language servers for code completion. Some servers are built in; others require a [language extension](./extensions/installing-extensions.md).
 
 ## Language Server Code Completions {#code-completions}
 
-When there is an appropriate language server available, Zed will provide completions of variable names, functions, and other symbols in the current file. You can disable these by adding the following to your Zed `settings.json` file:
+An available language server can suggest variables, functions, and other symbols in the current file. To turn off suggestions while typing, add the following to your settings:
 
 ```json [settings]
 "show_completions_on_input": false
 ```
 
-You can manually trigger completions with `ctrl-space` or by triggering the `editor::ShowCompletions` action from the command palette.
+Run {#action editor::ShowCompletions} from the command palette to request suggestions manually.
 
-> Note: Using `ctrl-space` in Zed requires disabling the macOS global shortcut.
-> Open **System Settings** > **Keyboard** > **Keyboard Shortcut**s >
+> On macOS, if `ctrl-space` switches input sources instead of opening completions,
+> open **System Settings** > **Keyboard** > **Keyboard Shortcuts** >
 > **Input Sources** and uncheck **Select the previous input source**.
 
 For more information, see:
 
 - [Configuring Supported Languages](./configuring-languages.md)
-- [List of Zed Supported Languages](./languages.md)
-
-## Edit Predictions {#edit-predictions}
-
-Zed has built-in support for predicting multiple edits at a time [via Zeta](https://huggingface.co/zed-industries/zeta), Zed's open-source and open-data model.
-Edit predictions appear as you type, and most of the time, you can accept them by pressing `tab`.
-
-See the [edit predictions documentation](./ai/edit-prediction.md) for more information on how to setup and configure Zed's edit predictions.
+- [Supported languages](./languages.md)

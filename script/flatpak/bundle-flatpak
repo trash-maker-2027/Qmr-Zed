@@ -2,42 +2,44 @@
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-shopt -s extglob
 
 script/bundle-linux --flatpak
-archive_match="zed(-[a-zA-Z0-9]+)?-linux-$(uname -m)\.tar\.gz"
-archive=$(ls "target/release" | grep -E ${archive_match})
-channel=$(<crates/zed/RELEASE_CHANNEL)
+archive="zed-linux-$(uname -m).tar.gz"
+channel="${ZED_RELEASE_CHANNEL:-$(<crates/zed/RELEASE_CHANNEL)}"
 
 export CHANNEL="$channel"
+export APP_SCHEME="qmrzed"
+if [[ "$channel" != "stable" ]]; then
+    APP_SCHEME+="-$channel"
+fi
 export ARCHIVE="$archive"
 if [[ "$channel" == "dev" ]]; then
-    export APP_ID="dev.zed.ZedDev"
-    export APP_NAME="Zed Devel"
+    export APP_ID="io.github.Sanstoolow0513.QMRZed-Dev"
+    export APP_NAME="QMR Zed Dev"
     export BRANDING_LIGHT="#99c1f1"
     export BRANDING_DARK="#1a5fb4"
     export ICON_FILE="app-icon-dev"
 elif [[ "$channel" == "nightly" ]]; then
-    export APP_ID="dev.zed.ZedNightly"
-    export APP_NAME="Zed Nightly"
+    export APP_ID="io.github.Sanstoolow0513.QMRZed-Nightly"
+    export APP_NAME="QMR Zed Nightly"
     export BRANDING_LIGHT="#e9aa6a"
     export BRANDING_DARK="#1a5fb4"
     export ICON_FILE="app-icon-nightly"
 elif [[ "$channel" == "preview" ]]; then
-    export APP_ID="dev.zed.ZedPreview"
-    export APP_NAME="Zed Preview"
+    export APP_ID="io.github.Sanstoolow0513.QMRZed-Preview"
+    export APP_NAME="QMR Zed Preview"
     export BRANDING_LIGHT="#99c1f1"
     export BRANDING_DARK="#1a5fb4"
     export ICON_FILE="app-icon-preview"
 elif [[ "$channel" == "stable" ]]; then
-    export APP_ID="dev.zed.Zed"
-    export APP_NAME="Zed"
+    export APP_ID="io.github.Sanstoolow0513.QMRZed"
+    export APP_NAME="QMR Zed"
     export BRANDING_LIGHT="#99c1f1"
     export BRANDING_DARK="#1a5fb4"
     export ICON_FILE="app-icon"
 else
     echo "Invalid channel: '$channel'"
-    exit
+    exit 1
 fi
 
 envsubst < "crates/zed/resources/flatpak/manifest-template.json" > "$APP_ID.json"

@@ -9287,10 +9287,12 @@ async fn test_rescan_and_remote_updates(cx: &mut gpui::TestAppContext) {
     let updates = Arc::new(Mutex::new(Vec::new()));
     tree.update(cx, |tree, cx| {
         let updates = updates.clone();
-        tree.observe_updates(0, cx, move |update| {
-            updates.lock().push(update);
-            async { true }
-        });
+        tree.as_local_mut()
+            .unwrap()
+            .observe_updates(0, cx, move |update| {
+                updates.lock().push(update);
+                async { true }
+            });
     });
 
     let remote = cx.update(|cx| {
@@ -9298,7 +9300,7 @@ async fn test_rescan_and_remote_updates(cx: &mut gpui::TestAppContext) {
             0,
             ReplicaId::REMOTE_SERVER,
             metadata,
-            project.read(cx).client().into(),
+            rpc::AnyProtoClient::new(rpc::NoopProtoClient::new()),
             project.read(cx).path_style(cx),
             cx,
         )

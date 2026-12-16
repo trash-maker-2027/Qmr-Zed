@@ -1,15 +1,4 @@
-//! This crate defines resources managed by Zed.
-//!
-//! In order to function properly, Zed has to fetch and invoke various binaries; language servers, node runtime, debuggers and a bunch of others.
-//! In the past, it did so without consulting the user. Which binary was ran was not really clear to users, as discussed in e.g. #12589.
-//!
-//! This crate attempts to define a common entry point for all external entities we need to interface with in order to implement core Zed functionalities.
-//! A Resource's definition is very lenient: it is any operation through which we might modify perform an operation on user's behalf that may affect their machine's state.
-//! By that definition, sending a HTTP request is a resource.
-//!
-//! In order to interact with a resource, you ought to implement [ManagedResourceCommand].
-//! One example of a resource is a language server binary. Zed may need to install it on user's behalf. The user may also want us to use the binary available on their system.
-//! But then, whenever we want to invoke said binary, we should let the user know as well, as running arbitrary processes on their PC might affect their machine state.
+//! Approval for managed tools and extension operations.
 mod commands;
 pub use commands::*;
 
@@ -50,7 +39,6 @@ pub enum ExecutionBillRoot {
     Debugger { name: SharedString },
     LanguageServer { name: SharedString },
     Formatter { name: SharedString },
-    AgentServer { name: SharedString },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +55,21 @@ impl ResourceExecutionBill {
         let mut bill = self.clone();
         bill.reasoning.push(reason.into());
         bill
+    }
+
+    fn effective_permission(
+        &self,
+        configured: Option<ResourcePermission>,
+    ) -> Option<ResourcePermission> {
+        // A standing permission for a built-in tool must not silently authorize an
+        // extension activated by opening a project. Explicit denials still apply.
+        if matches!(self.root, ExecutionBillRoot::Extension { .. })
+            && configured != Some(ResourcePermission::Denied)
+        {
+            Some(ResourcePermission::Prompt)
+        } else {
+            configured
+        }
     }
 }
 
@@ -92,7 +95,7 @@ pub trait ManagedResource: Sized + Send + Sync + 'static {
     type Context: ?Sized + 'static;
     type CommandKind: Into<NpmCommandKind>;
 
-    fn context(cx: &mut App) -> Task<anyhow::Result<Rc<Self::Context>>>;
+    fn context(root: &ExecutionBillRoot, cx: &mut App) -> Task<anyhow::Result<Rc<Self::Context>>>;
 
     /// Must be stable across restarts and unique to this resource type and key.
     /// Override `is_current` when configuration changes require replacing the cached resource.
@@ -177,7 +180,17 @@ pub trait ManagedResourceCommand<Resource: ManagedResource>: Sized + 'static {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExtensionOperation {
+    Network { origin: String },
+    RunCommand { program: String, args: Vec<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResourcePermissionRequest {
+    Extension {
+        operation: ExtensionOperation,
+        bill: ResourceExecutionBill,
+    },
     Manage {
         resource: ResourceId,
         bill: ResourceExecutionBill,
@@ -190,38 +203,55 @@ pub enum ResourcePermissionRequest {
 }
 
 impl ResourcePermissionRequest {
-    pub fn source(&self) -> Option<gpui::EntityId> {
+    pub fn can_remember(&self) -> bool {
+        !matches!(self, Self::Extension { .. })
+            && !matches!(self.bill().root, ExecutionBillRoot::Extension { .. })
+    }
+
+    fn bill(&self) -> &ResourceExecutionBill {
         match self {
-            Self::Manage { bill, .. } | Self::ExecuteCommand { bill, .. } => bill.source,
+            Self::Extension { bill, .. }
+            | Self::Manage { bill, .. }
+            | Self::ExecuteCommand { bill, .. } => bill,
         }
     }
 
+    pub fn source(&self) -> Option<gpui::EntityId> {
+        self.bill().source
+    }
     pub fn summary(&self) -> PermissionDescription {
         self.summary_for_locale(i18n::Locale::English)
     }
 
     pub fn summary_for_locale(&self, locale: i18n::Locale) -> PermissionDescription {
-        let (resource, operation, bill) = match self {
-            Self::Manage { resource, bill } => (
-                resource,
-                PermissionDescription::default()
-                    .emphasis("manage this binary")
-                    .text(" (check for updates, download and update)"),
-                bill,
-            ),
-            Self::ExecuteCommand {
-                resource,
-                command,
-                bill,
-                ..
-            } => (resource, command.description(), bill),
+        let bill = self.bill();
+        let operation = match self {
+            Self::Extension { operation, .. } => match operation {
+                ExtensionOperation::Network { origin } => PermissionDescription::default()
+                    .emphasis("connect to")
+                    .text(" ")
+                    .code(origin),
+                ExtensionOperation::RunCommand { program, args } => {
+                    let mut description = PermissionDescription::default()
+                        .emphasis("run an external program that may access the network")
+                        .text(": ")
+                        .code(format!("{program:?}"));
+                    for argument in args {
+                        description = description.text(" ").code(format!("{argument:?}"));
+                    }
+                    description
+                }
+            },
+            Self::Manage { .. } => PermissionDescription::default()
+                .emphasis("manage this binary")
+                .text(" (check for updates, download and update)"),
+            Self::ExecuteCommand { command, .. } => command.description(),
         };
         let (template, name) = match &bill.root {
             ExecutionBillRoot::Extension { id } => ("Extension {name}", id),
             ExecutionBillRoot::Debugger { name } => ("Debugger {name}", name),
             ExecutionBillRoot::LanguageServer { name } => ("Language server {name}", name),
             ExecutionBillRoot::Formatter { name } => ("Formatter {name}", name),
-            ExecutionBillRoot::AgentServer { name } => ("Agent server {name}", name),
         };
         let mut summary = PermissionDescription::default()
             .text(i18n::format_for_locale(
@@ -238,7 +268,7 @@ impl ResourcePermissionRequest {
             }
             span
         }));
-        if matches!(self, Self::Manage { .. }) {
+        if let Self::Manage { resource, .. } = self {
             let ResourceId::Npm { payload } = resource;
             summary = summary.text(": ").code(&payload.name);
         }
@@ -251,6 +281,11 @@ impl ResourcePermissionRequest {
 
     pub fn details_for_locale(&self, locale: i18n::Locale) -> String {
         let (resource, bill) = match self {
+            Self::Extension { .. } => {
+                return i18n::lookup("This permission applies only to this operation.", locale)
+                    .unwrap_or("This permission applies only to this operation.")
+                    .to_owned();
+            }
             Self::Manage { resource, bill } | Self::ExecuteCommand { resource, bill, .. } => {
                 (resource, bill)
             }
@@ -315,7 +350,7 @@ impl ResourcePermissions {
 
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ResourceAccessError {
-    #[error("permission for Zed to manage this binary was denied")]
+    #[error("permission for QMR Zed to manage this binary was denied")]
     Denied,
     #[error("permission denied: {}", .0.description())]
     CommandDenied(ResourceCommand),
@@ -463,6 +498,25 @@ impl ManagedResourceStore {
         }
     }
 
+    pub fn request_extension_operation(
+        store: &Entity<Self>,
+        id: SharedString,
+        source: Option<gpui::EntityId>,
+        operation: ExtensionOperation,
+        cx: &mut AsyncApp,
+    ) -> Task<ResourcePermission> {
+        let callback = store.read_with(cx, |store, _| store.request_approval.clone());
+        let request = ResourcePermissionRequest::Extension {
+            bill: ResourceExecutionBill {
+                root: ExecutionBillRoot::Extension { id },
+                source,
+                reasoning: Vec::new(),
+            },
+            operation,
+        };
+        cx.update(|cx| callback(request, cx))
+    }
+
     pub fn acquire<Resource: ManagedResource>(
         store: &Entity<Self>,
         key: Resource::Key,
@@ -472,7 +526,7 @@ impl ManagedResourceStore {
         let store = store.clone();
         cx.spawn(async move |cx| {
             let context = cx
-                .update(Resource::context)
+                .update(|cx| Resource::context(&bill.root, cx))
                 .await
                 .map_err(|error| ResourceAccessError::Obtain(Arc::new(error)))?;
             store
@@ -493,7 +547,7 @@ impl ManagedResourceStore {
         let store = store.clone();
         cx.spawn(async move |cx| {
             let context = cx
-                .update(Resource::context)
+                .update(|cx| Resource::context(&bill.root, cx))
                 .await
                 .map_err(|error| ResourceAccessError::Obtain(Arc::new(error)))?;
             store
@@ -555,7 +609,11 @@ impl ManagedResourceStore {
         permission: ResourcePermission,
         cx: &mut Context<Self>,
     ) {
+        if !request.can_remember() {
+            return;
+        }
         let (id, command) = match request {
+            ResourcePermissionRequest::Extension { .. } => return,
             ResourcePermissionRequest::Manage { resource, .. } => (resource, None),
             ResourcePermissionRequest::ExecuteCommand {
                 resource, command, ..
@@ -756,11 +814,11 @@ impl ManagedResourceStore {
         let request = ResourcePermissionRequest::ExecuteCommand {
             resource: id.clone(),
             command: command.clone(),
-            bill,
+            bill: bill.clone(),
         };
         let permission = this
             .read_with(cx, |this, _| {
-                this.permissions.command_permission(id, &command_kind)
+                bill.effective_permission(this.permissions.command_permission(id, &command_kind))
             })
             .map_err(|_| ResourceAccessError::StoreDropped)?;
         let permission = match permission {
@@ -772,7 +830,7 @@ impl ManagedResourceStore {
         };
         let current_permission = this
             .read_with(cx, |this, _| {
-                this.permissions.command_permission(id, &command_kind)
+                bill.effective_permission(this.permissions.command_permission(id, &command_kind))
             })
             .map_err(|_| ResourceAccessError::StoreDropped)?;
         let permission = match current_permission {
@@ -793,15 +851,17 @@ impl ManagedResourceStore {
         cx: &mut AsyncApp,
     ) -> Result<(), ResourceAccessError> {
         let approval = this
-            .read_with(cx, |this, _| match this.permission(id) {
-                Some(ResourcePermission::Allowed) | None => Ok(None),
-                Some(ResourcePermission::Denied) => Err(ResourceAccessError::Denied),
-                Some(ResourcePermission::Prompt) => Ok(Some((
-                    this.resources
-                        .get(id)
-                        .map(|resource| resource.permission_revision),
-                    this.request_approval.clone(),
-                ))),
+            .read_with(cx, |this, _| {
+                match bill.effective_permission(this.permission(id)) {
+                    Some(ResourcePermission::Allowed) | None => Ok(None),
+                    Some(ResourcePermission::Denied) => Err(ResourceAccessError::Denied),
+                    Some(ResourcePermission::Prompt) => Ok(Some((
+                        this.resources
+                            .get(id)
+                            .map(|resource| resource.permission_revision),
+                        this.request_approval.clone(),
+                    ))),
+                }
             })
             .map_err(|_| ResourceAccessError::StoreDropped)??;
         if let Some((revision, request_approval)) = approval {
@@ -816,19 +876,21 @@ impl ManagedResourceStore {
                     )
                 })
                 .await;
-            this.read_with(cx, |this, _| match this.permission(id) {
-                Some(ResourcePermission::Allowed) | None => Ok(()),
-                Some(ResourcePermission::Prompt)
-                    if permission == ResourcePermission::Allowed
-                        && this
-                            .resources
-                            .get(id)
-                            .map(|resource| resource.permission_revision)
-                            == revision =>
-                {
-                    Ok(())
+            this.read_with(cx, |this, _| {
+                match bill.effective_permission(this.permission(id)) {
+                    Some(ResourcePermission::Allowed) | None => Ok(()),
+                    Some(ResourcePermission::Prompt)
+                        if permission == ResourcePermission::Allowed
+                            && this
+                                .resources
+                                .get(id)
+                                .map(|resource| resource.permission_revision)
+                                == revision =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(ResourceAccessError::Denied),
                 }
-                _ => Err(ResourceAccessError::Denied),
             })
             .map_err(|_| ResourceAccessError::StoreDropped)??;
         }
@@ -872,7 +934,8 @@ mod tests {
         _: &mut App,
     ) -> Task<ResourcePermission> {
         Task::ready(match request {
-            ResourcePermissionRequest::Manage { .. } => ResourcePermission::Denied,
+            ResourcePermissionRequest::Extension { .. }
+            | ResourcePermissionRequest::Manage { .. } => ResourcePermission::Denied,
             ResourcePermissionRequest::ExecuteCommand { .. } => ResourcePermission::Allowed,
         })
     }
@@ -1033,7 +1096,7 @@ mod tests {
         type Context = TestContext;
         type CommandKind = TestCommandKind;
 
-        fn context(_: &mut App) -> Task<anyhow::Result<Rc<TestContext>>> {
+        fn context(_: &ExecutionBillRoot, _: &mut App) -> Task<anyhow::Result<Rc<TestContext>>> {
             Task::ready(Ok(Rc::new(TestContext::default())))
         }
 
@@ -1273,7 +1336,7 @@ mod tests {
             type Context = ();
             type CommandKind = NpmCommandKind;
 
-            fn context(_: &mut App) -> Task<anyhow::Result<Rc<()>>> {
+            fn context(_: &ExecutionBillRoot, _: &mut App) -> Task<anyhow::Result<Rc<()>>> {
                 Task::ready(Ok(Rc::new(())))
             }
 
@@ -2356,7 +2419,7 @@ mod tests {
             type Context = ();
             type CommandKind = TestCommandKind;
 
-            fn context(_: &mut App) -> Task<anyhow::Result<Rc<()>>> {
+            fn context(_: &ExecutionBillRoot, _: &mut App) -> Task<anyhow::Result<Rc<()>>> {
                 Task::ready(Ok(Rc::new(())))
             }
 
@@ -2590,6 +2653,9 @@ mod tests {
                     move |request, cx| {
                         requests.borrow_mut().push(request.clone());
                         match request {
+                            ResourcePermissionRequest::Extension { .. } => {
+                                panic!("unexpected extension operation")
+                            }
                             ResourcePermissionRequest::Manage { .. } => {
                                 Task::ready(ResourcePermission::Allowed)
                             }

@@ -1,6 +1,5 @@
-//! Perf profiler for Zed tests. Outputs timings of tests marked with the `#[perf]`
-//! attribute to stdout in Markdown. See the documentation of `util_macros::perf`
-//! for usage details on the actual attribute.
+//! Prints Markdown timings for QMR Zed tests marked with `#[perf]`.
+//! See `util_macros::perf` for details about the attribute.
 //!
 //! # Setup
 //! Make sure `hyperfine` is installed and in the shell path.

@@ -1,18 +1,14 @@
 use crate::{
-    AnyActiveCall, AppState, CollaboratorId, FollowerState, Pane, ParticipantLocation, Workspace,
-    WorkspaceSettings,
-    notifications::DetachAndPromptErr,
+    Pane, Workspace, WorkspaceSettings,
     pane_group::element::pane_axis,
     workspace_settings::{PaneSplitDirectionHorizontal, PaneSplitDirectionVertical},
 };
 use anyhow::Result;
-use collections::HashMap;
 use gpui::{
-    Along, AnyView, AnyWeakView, Axis, Bounds, Entity, Hsla, IntoElement, MouseButton, Pixels,
-    Point, StyleRefinement, WeakEntity, Window, point, size,
+    Along, AnyView, AnyWeakView, Axis, Bounds, Entity, IntoElement, Pixels, Point, StyleRefinement,
+    WeakEntity, Window, point, size,
 };
 use parking_lot::Mutex;
-use project::Project;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::Settings;
@@ -231,7 +227,7 @@ impl PaneGroup {
         &self,
         zoomed: Option<&AnyWeakView>,
         maximized: Option<&WeakEntity<Pane>>,
-        render_cx: &dyn PaneLeaderDecorator,
+        render_cx: &PaneRenderContext<'_>,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
@@ -322,195 +318,8 @@ impl Member {
 
 #[derive(Clone, Copy)]
 pub struct PaneRenderContext<'a> {
-    pub project: &'a Entity<Project>,
-    pub follower_states: &'a HashMap<CollaboratorId, FollowerState>,
-    pub active_call: Option<&'a dyn AnyActiveCall>,
     pub active_pane: &'a Entity<Pane>,
-    pub app_state: &'a Arc<AppState>,
     pub workspace: &'a WeakEntity<Workspace>,
-}
-
-#[derive(Default)]
-pub struct LeaderDecoration {
-    border: Option<Hsla>,
-    status_box: Option<AnyElement>,
-}
-
-pub trait PaneLeaderDecorator {
-    fn decorate(&self, pane: &Entity<Pane>, cx: &App) -> LeaderDecoration;
-    fn active_pane(&self) -> &Entity<Pane>;
-    fn workspace(&self) -> &WeakEntity<Workspace>;
-}
-
-pub struct ActivePaneDecorator<'a> {
-    active_pane: &'a Entity<Pane>,
-    workspace: &'a WeakEntity<Workspace>,
-}
-
-impl<'a> ActivePaneDecorator<'a> {
-    pub fn new(active_pane: &'a Entity<Pane>, workspace: &'a WeakEntity<Workspace>) -> Self {
-        Self {
-            active_pane,
-            workspace,
-        }
-    }
-}
-
-impl PaneLeaderDecorator for ActivePaneDecorator<'_> {
-    fn decorate(&self, _: &Entity<Pane>, _: &App) -> LeaderDecoration {
-        LeaderDecoration::default()
-    }
-    fn active_pane(&self) -> &Entity<Pane> {
-        self.active_pane
-    }
-
-    fn workspace(&self) -> &WeakEntity<Workspace> {
-        self.workspace
-    }
-}
-
-impl PaneLeaderDecorator for PaneRenderContext<'_> {
-    fn decorate(&self, pane: &Entity<Pane>, cx: &App) -> LeaderDecoration {
-        let follower_state = self.follower_states.iter().find_map(|(leader_id, state)| {
-            if state.center_pane == *pane {
-                Some((*leader_id, state))
-            } else {
-                None
-            }
-        });
-        let Some((leader_id, follower_state)) = follower_state else {
-            return LeaderDecoration::default();
-        };
-
-        let mut leader_color;
-        let status_box;
-        match leader_id {
-            CollaboratorId::PeerId(peer_id) => {
-                let Some(leader) = self
-                    .active_call
-                    .as_ref()
-                    .and_then(|call| call.remote_participant_for_peer_id(peer_id, cx))
-                else {
-                    return LeaderDecoration::default();
-                };
-
-                let is_in_unshared_view = follower_state.active_view_id.is_some_and(|view_id| {
-                    !follower_state
-                        .items_by_leader_view_id
-                        .contains_key(&view_id)
-                });
-
-                let mut leader_join_data = None;
-                let leader_status_box = match leader.location {
-                    ParticipantLocation::SharedProject {
-                        project_id: leader_project_id,
-                    } => {
-                        if Some(leader_project_id) == self.project.read(cx).remote_id() {
-                            is_in_unshared_view.then(|| {
-                                Label::new(
-                                    i18n::format(
-                                        "{argument0} is in an unshared pane",
-                                        &[("argument0", &leader.user.username)],
-                                        cx,
-                                    )
-                                    .to_string(),
-                                )
-                            })
-                        } else {
-                            leader_join_data = Some((leader_project_id, leader.user.legacy_id));
-                            Some(Label::new(
-                                i18n::format(
-                                    "Follow {argument0} to their active project",
-                                    &[("argument0", &leader.user.username)],
-                                    cx,
-                                )
-                                .to_string(),
-                            ))
-                        }
-                    }
-                    ParticipantLocation::UnsharedProject => Some(Label::new(
-                        i18n::format(
-                            "{argument0} is viewing an unshared Zed project",
-                            &[("argument0", &leader.user.username)],
-                            cx,
-                        )
-                        .to_string(),
-                    )),
-                    ParticipantLocation::External => Some(Label::new(
-                        i18n::format(
-                            "{argument0} is viewing a window outside of Zed",
-                            &[("argument0", &leader.user.username)],
-                            cx,
-                        )
-                        .to_string(),
-                    )),
-                };
-                status_box = leader_status_box.map(|status| {
-                    div()
-                        .absolute()
-                        .w_96()
-                        .bottom_3()
-                        .right_3()
-                        .elevation_2(cx)
-                        .p_1()
-                        .child(status)
-                        .when_some(
-                            leader_join_data,
-                            |this, (leader_project_id, leader_user_id)| {
-                                let app_state = self.app_state.clone();
-                                this.cursor_pointer().on_mouse_down(
-                                    MouseButton::Left,
-                                    move |_, window, cx| {
-                                        crate::join_in_room_project(
-                                            leader_project_id,
-                                            leader_user_id,
-                                            app_state.clone(),
-                                            cx,
-                                        )
-                                        .detach_and_prompt_err(
-                                            "Failed to join project",
-                                            window,
-                                            cx,
-                                            |error, _, _| Some(format!("{error:#}")),
-                                        );
-                                    },
-                                )
-                            },
-                        )
-                        .into_any_element()
-                });
-                leader_color = cx
-                    .theme()
-                    .players()
-                    .color_for_participant(leader.participant_index.0)
-                    .cursor;
-            }
-            CollaboratorId::Agent => {
-                status_box = None;
-                leader_color = cx.theme().players().agent().cursor;
-            }
-        }
-
-        let is_in_panel = follower_state.dock_pane.is_some();
-        if is_in_panel {
-            leader_color.fade_out(0.75);
-        } else {
-            leader_color.fade_out(0.3);
-        }
-
-        LeaderDecoration {
-            status_box,
-            border: Some(leader_color),
-        }
-    }
-
-    fn active_pane(&self) -> &Entity<Pane> {
-        self.active_pane
-    }
-
-    fn workspace(&self) -> &WeakEntity<Workspace> {
-        self.workspace
-    }
 }
 
 impl Member {
@@ -550,7 +359,7 @@ impl Member {
         basis: usize,
         zoomed: Option<&AnyWeakView>,
         maximized: Option<&WeakEntity<Pane>>,
-        render_cx: &dyn PaneLeaderDecorator,
+        render_cx: &PaneRenderContext<'_>,
         window: &mut Window,
         cx: &mut App,
     ) -> PaneRenderResult {
@@ -579,8 +388,7 @@ impl Member {
                     false
                 };
 
-                let decoration = render_cx.decorate(pane, cx);
-                let is_active = pane == render_cx.active_pane();
+                let is_active = pane == render_cx.active_pane;
 
                 let pane = div()
                     .relative()
@@ -595,19 +403,7 @@ impl Member {
                     .child(
                         AnyView::from(pane.clone())
                             .cached(StyleRefinement::default().v_flex().size_full()),
-                    )
-                    .when_some(decoration.border, |this, color| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .size_full()
-                                .left_0()
-                                .top_0()
-                                .border_2()
-                                .border_color(color),
-                        )
-                    })
-                    .children(decoration.status_box);
+                    );
 
                 PaneRenderResult {
                     element: div()
@@ -986,7 +782,7 @@ impl PaneAxis {
         basis: usize,
         zoomed: Option<&AnyWeakView>,
         maximized: Option<&WeakEntity<Pane>>,
-        render_cx: &dyn PaneLeaderDecorator,
+        render_cx: &PaneRenderContext<'_>,
         window: &mut Window,
         cx: &mut App,
     ) -> PaneRenderResult {
@@ -1020,7 +816,7 @@ impl PaneAxis {
                 match member {
                     Member::Pane(pane) => {
                         is_leaf_pane[ix] = true;
-                        if pane == render_cx.active_pane() {
+                        if pane == render_cx.active_pane {
                             active_pane_ix = pane.read(cx).has_focus(window, cx).then_some(ix);
                             contains_active_pane = true;
                         }
@@ -1043,7 +839,7 @@ impl PaneAxis {
             basis,
             self.flexes.clone(),
             self.bounding_boxes.clone(),
-            render_cx.workspace().clone(),
+            render_cx.workspace.clone(),
         )
         .with_is_leaf_pane_mask(is_leaf_pane)
         .children(rendered_children)

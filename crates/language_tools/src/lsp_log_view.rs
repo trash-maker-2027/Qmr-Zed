@@ -834,10 +834,6 @@ impl Item for LspLogView {
         i18n::text("LSP Logs", cx)
     }
 
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        None
-    }
-
     fn as_searchable(
         &self,
         handle: &Entity<Self>,

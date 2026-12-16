@@ -1,6 +1,9 @@
 # The Zed Rust Extension API
 
-This crate lets you write extensions for Zed in Rust.
+This crate defines the upstream Zed extension API for Rust. QMR Zed
+uses the same WebAssembly interface for supported extensions. See the
+[fork's extension guide](../../docs/src/extensions.md) for supported features
+and [one-time approvals](../../docs/src/extensions/capabilities.md).
 
 ## Extension Manifest
 
@@ -57,11 +60,11 @@ To run your extension in Zed as you're developing it:
 - Click the `Install Dev Extension` button in the top right
 - Choose the path to your extension directory.
 
-## Compatible Zed versions
+## Upstream Zed version compatibility
 
 Extensions created using newer versions of the Zed extension API won't be compatible with older versions of Zed.
 
-Here is the compatibility of the `zed_extension_api` with versions of Zed:
+These versions refer to upstream Zed, not to QMR Zed release numbers:
 
 | Zed version | `zed_extension_api` version |
 | ----------- | --------------------------- |

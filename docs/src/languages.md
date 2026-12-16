@@ -1,14 +1,17 @@
 ---
 title: Language Support
-description: "Overview of programming language support in Zed, including built-in and extension-based languages."
+description: "Overview of programming language support in QMR Zed, including built-in and extension-based languages."
 ---
 
-# Language Support in Zed
+# Language Support in QMR Zed
 
-Zed supports hundreds of programming languages and text formats.
-Some work out-of-the-box and others rely on [3rd party extensions](./extensions/installing-extensions.md).
+An asterisk (\*) marks built-in support. For other languages, [install the
+corresponding extension](./extensions/installing-extensions.md) from **Zed Marketplace**
+or load a development extension. The guides reference the original language
+projects and upstream extension authors.
 
-> The ones included out-of-the-box, natively built into Zed, are marked with \*.
+Built-in language tools can download dependencies. Extensions need a separate
+approval to download or launch tools. See [Privacy and network access](./privacy.md).
 
 ## Languages with Documentation
 
@@ -63,7 +66,7 @@ Some work out-of-the-box and others rely on [3rd party extensions](./extensions/
 - [Racket](./languages/racket.md)
 - [Roc](./languages/roc.md)
 - [Ruby](./languages/ruby.md)
-- [Rust](./languages/rust.md) \* (Zed's written in Rust)
+- [Rust](./languages/rust.md) \* (QMR Zed's written in Rust)
 - [Scala](./languages/scala.md)
 - [Scheme](./languages/scheme.md)
 - [Shell Script](./languages/sh.md)

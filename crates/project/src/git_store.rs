@@ -626,7 +626,6 @@ enum GitStoreState {
     Remote {
         upstream_client: AnyProtoClient,
         upstream_project_id: u64,
-        downstream: Option<(AnyProtoClient, ProjectId)>,
     },
 }
 
@@ -1137,7 +1136,6 @@ impl GitStore {
             GitStoreState::Remote {
                 upstream_client,
                 upstream_project_id: project_id,
-                downstream: None,
             },
             cx,
         )
@@ -1333,107 +1331,70 @@ impl GitStore {
         self.set_active_repo_id(repo_id, cx);
     }
 
-    pub fn shared(&mut self, project_id: u64, client: AnyProtoClient, cx: &mut Context<Self>) {
-        match &mut self.state {
-            GitStoreState::Remote {
-                downstream: downstream_client,
-                ..
-            } => {
-                for repo in self.repositories.values() {
-                    let update = repo.read(cx).snapshot.initial_update(project_id);
-                    for update in split_repository_update(update) {
-                        client.send(update).log_err();
-                    }
-                }
-                *downstream_client = Some((client, ProjectId(project_id)));
-            }
-            GitStoreState::Local {
-                downstream: downstream_client,
-                ..
-            } => {
-                let mut snapshots = HashMap::default();
-                let (updates_tx, mut updates_rx) = mpsc::unbounded();
-                for repo in self.repositories.values() {
-                    updates_tx
-                        .unbounded_send(DownstreamUpdate::UpdateRepository(
-                            repo.read(cx).snapshot.clone(),
-                        ))
-                        .ok();
-                }
-                *downstream_client = Some(LocalDownstreamState {
-                    client: client.clone(),
-                    project_id: ProjectId(project_id),
-                    updates_tx,
-                    _task: cx.spawn(async move |this, cx| {
-                        cx.background_spawn(async move {
-                            while let Some(update) = updates_rx.next().await {
-                                match update {
-                                    DownstreamUpdate::UpdateRepository(snapshot) => {
-                                        if let Some(old_snapshot) = snapshots.get_mut(&snapshot.id)
-                                        {
-                                            let update =
-                                                snapshot.build_update(old_snapshot, project_id);
-                                            *old_snapshot = snapshot;
-                                            for update in split_repository_update(update) {
-                                                client.send(update)?;
-                                            }
-                                        } else {
-                                            let update = snapshot.initial_update(project_id);
-                                            for update in split_repository_update(update) {
-                                                client.send(update)?;
-                                            }
-                                            snapshots.insert(snapshot.id, snapshot);
-                                        }
+    pub fn attach_remote_client(&mut self, client: AnyProtoClient, cx: &mut Context<Self>) {
+        let GitStoreState::Local {
+            downstream: downstream_client,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let project_id = proto::REMOTE_SERVER_PROJECT_ID;
+        let mut snapshots = HashMap::default();
+        let (updates_tx, mut updates_rx) = mpsc::unbounded();
+        for repo in self.repositories.values() {
+            updates_tx
+                .unbounded_send(DownstreamUpdate::UpdateRepository(
+                    repo.read(cx).snapshot.clone(),
+                ))
+                .ok();
+        }
+        *downstream_client = Some(LocalDownstreamState {
+            client: client.clone(),
+            project_id: ProjectId(project_id),
+            updates_tx,
+            _task: cx.spawn(async move |this, cx| {
+                cx.background_spawn(async move {
+                    while let Some(update) = updates_rx.next().await {
+                        match update {
+                            DownstreamUpdate::UpdateRepository(snapshot) => {
+                                if let Some(old_snapshot) = snapshots.get_mut(&snapshot.id) {
+                                    let update = snapshot.build_update(old_snapshot, project_id);
+                                    *old_snapshot = snapshot;
+                                    for update in split_repository_update(update) {
+                                        client.send(update)?;
                                     }
-                                    DownstreamUpdate::RemoveRepository(id) => {
-                                        client.send(proto::RemoveRepository {
-                                            project_id,
-                                            id: id.to_proto(),
-                                        })?;
+                                } else {
+                                    let update = snapshot.initial_update(project_id);
+                                    for update in split_repository_update(update) {
+                                        client.send(update)?;
                                     }
+                                    snapshots.insert(snapshot.id, snapshot);
                                 }
                             }
-                            anyhow::Ok(())
-                        })
-                        .await
-                        .ok();
-                        this.update(cx, |this, _| {
-                            if let GitStoreState::Local {
-                                downstream: downstream_client,
-                                ..
-                            } = &mut this.state
-                            {
-                                downstream_client.take();
-                            } else {
-                                unreachable!("unshared called on remote store");
+                            DownstreamUpdate::RemoveRepository(id) => {
+                                client.send(proto::RemoveRepository {
+                                    project_id,
+                                    id: id.to_proto(),
+                                })?;
                             }
-                        })
-                    }),
-                });
-            }
-        }
-    }
-
-    pub fn unshared(&mut self, _cx: &mut Context<Self>) {
-        match &mut self.state {
-            GitStoreState::Local {
-                downstream: downstream_client,
-                ..
-            } => {
-                downstream_client.take();
-            }
-            GitStoreState::Remote {
-                downstream: downstream_client,
-                ..
-            } => {
-                downstream_client.take();
-            }
-        }
-        self.shared_diffs.clear();
-    }
-
-    pub(crate) fn forget_shared_diffs_for(&mut self, peer_id: &proto::PeerId) {
-        self.shared_diffs.remove(peer_id);
+                        }
+                    }
+                    anyhow::Ok(())
+                })
+                .await
+                .ok();
+                this.update(cx, |this, _| {
+                    if let GitStoreState::Local {
+                        downstream: downstream_client,
+                        ..
+                    } = &mut this.state
+                    {
+                        downstream_client.take();
+                    }
+                })
+            }),
+        });
     }
 
     pub fn active_repository(&self) -> Option<Entity<Repository>> {
@@ -2646,10 +2607,7 @@ impl GitStore {
             } => downstream_client
                 .as_ref()
                 .map(|state| (state.client.clone(), state.project_id)),
-            GitStoreState::Remote {
-                downstream: downstream_client,
-                ..
-            } => downstream_client.clone(),
+            GitStoreState::Remote { .. } => None,
         }
     }
 
@@ -3557,11 +3515,6 @@ impl GitStore {
                 upstream_project_id,
                 ..
             } => {
-                if upstream_client.is_via_collab() {
-                    return Task::ready(Err(anyhow!(
-                        "Git Clone isn't supported for project guests"
-                    )));
-                }
                 let request = upstream_client.request(proto::GitClone {
                     project_id: *upstream_project_id,
                     abs_path: path.to_string_lossy().into_owned(),
@@ -3587,16 +3540,7 @@ impl GitStore {
                 cx.background_executor()
                     .spawn(async move { fs.git_config(&path, args).await })
             }
-            GitStoreState::Remote {
-                upstream_client, ..
-            } => {
-                // Prevent running git config commands for collab.
-                if upstream_client.is_via_collab() {
-                    return Task::ready(Err(anyhow!(
-                        "Git Config isn't support for project guests"
-                    )));
-                }
-
+            GitStoreState::Remote { .. } => {
                 // TODO: Implement this for remote repositories.
                 Task::ready(Err(anyhow!(
                     "Git Config isn't yet supported for remote projects"
@@ -3612,7 +3556,7 @@ impl GitStore {
     ) -> Result<()> {
         this.update(&mut cx, |this, cx| {
             let path_style = this.worktree_store.read(cx).path_style();
-            let mut update = envelope.payload;
+            let update = envelope.payload;
 
             let id = RepositoryId::from_proto(update.id);
             let client = this.upstream_client().context("no upstream client")?;
@@ -3651,10 +3595,7 @@ impl GitStore {
             });
             this._subscriptions.extend(repo_subscription);
 
-            repo.update(cx, {
-                let update = update.clone();
-                |repo, cx| repo.apply_remote_update(update, cx)
-            })?;
+            repo.update(cx, |repo, cx| repo.apply_remote_update(update, cx))?;
 
             if is_new {
                 this.refresh_diff_base_for_repo(id, cx);
@@ -3665,10 +3606,6 @@ impl GitStore {
                 id
             });
 
-            if let Some((client, project_id)) = this.downstream_client() {
-                update.project_id = project_id.to_proto();
-                client.send(update).log_err();
-            }
             Ok(())
         })
     }
@@ -3679,14 +3616,10 @@ impl GitStore {
         mut cx: AsyncApp,
     ) -> Result<()> {
         this.update(&mut cx, |this, cx| {
-            let mut update = envelope.payload;
+            let update = envelope.payload;
             let id = RepositoryId::from_proto(update.id);
             this.display_diffs.remove(&id);
             this.repositories.remove(&id);
-            if let Some((client, project_id)) = this.downstream_client() {
-                update.project_id = project_id.to_proto();
-                client.send(update).log_err();
-            }
             if this.active_repo_id == Some(id) {
                 this.active_repo_id = this.repositories.keys().next().copied();
                 cx.emit(GitStoreEvent::ActiveRepositoryChanged(this.active_repo_id));

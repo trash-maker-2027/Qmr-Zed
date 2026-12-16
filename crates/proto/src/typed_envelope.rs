@@ -21,7 +21,6 @@ pub trait EnvelopedMessage: Clone + Debug + Serialize + Sized + Send + Sync + 's
 }
 
 pub trait EntityMessage: EnvelopedMessage {
-    type Entity;
     fn remote_entity_id(&self) -> u64;
 }
 
