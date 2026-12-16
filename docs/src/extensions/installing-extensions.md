@@ -53,10 +53,17 @@ program can make its own network requests. See
 In a remote workspace, choose **Sync to Remote** to send installed language
 extensions and their dependencies to that host. This includes development
 extensions. Review local sources before sharing them with the remote host.
-Repeat the sync after changing local extensions. A sync also removes previously
-synced extensions from the active remote session and its extension cache when
-they're no longer in the local list. Connecting, reconnecting, or editing an
-extension doesn't start a sync.
+Connecting, reconnecting, or editing an extension doesn't start a sync.
+
+Sync again after changing local extensions, including when you replace a
+development extension with a marketplace version. If an extension changes
+during a sync and the upload fails, wait for the change to finish and choose
+**Sync to Remote** again.
+
+Each remote workspace has its own extension cache. The next sync removes
+extensions you uninstalled locally from that workspace, even after the remote
+server restarts. It leaves other workspaces, older shared caches, modified
+folders, and files created by extensions in their work folders alone.
 
 ## Installation location
 

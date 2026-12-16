@@ -157,7 +157,16 @@ impl HeadlessProject {
         })
     }
 
-    pub fn new(
+    pub fn new(state: HeadlessAppState, init_worktree_trust: bool, cx: &mut Context<Self>) -> Self {
+        Self::new_with_extension_dir(
+            state,
+            paths::remote_extensions_dir().clone(),
+            init_worktree_trust,
+            cx,
+        )
+    }
+
+    pub(super) fn new_with_extension_dir(
         HeadlessAppState {
             session,
             fs,
@@ -167,6 +176,7 @@ impl HeadlessProject {
             extension_host_proxy: proxy,
             startup_time,
         }: HeadlessAppState,
+        extension_dir: PathBuf,
         init_worktree_trust: bool,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -289,7 +299,7 @@ impl HeadlessProject {
         let extensions = HeadlessExtensionStore::new(
             fs.clone(),
             http_client.clone(),
-            paths::remote_extensions_dir().to_path_buf(),
+            extension_dir,
             proxy,
             managed_resources.clone(),
             cx,

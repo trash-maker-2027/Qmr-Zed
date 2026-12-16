@@ -1512,6 +1512,167 @@ fn init_test(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn manual_sync_waits_for_the_first_index_rebuild(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let mut old = ExtensionIndex::default();
+    old.extensions.insert(
+        "previous".into(),
+        remote_sync_entry(
+            "previous",
+            "[language_servers.previous]\nlanguage = \"Previous\"",
+        ),
+    );
+    fs.insert_tree(
+        "/extensions",
+        json!({"index.json": serde_json::to_string(&old).unwrap()}),
+    )
+    .await;
+    insert_remote_relevant_extension(&fs, "current").await;
+
+    let (options, counter, sync_count, install_count) =
+        setup_mock_remote_tracking_fingerprints(cx, server_cx);
+    let client = RemoteClient::connect_mock(options, cx).await;
+    let http = FakeHttpClient::with_200_response();
+    let store = cx.new(|cx| {
+        ExtensionStore::new(
+            "/extensions".into(),
+            None,
+            Arc::new(ExtensionHostProxy::new()),
+            fs,
+            http.clone(),
+            http,
+            managed_resources(cx),
+            cx,
+        )
+    });
+    let sync = store.update(cx, |store, cx| {
+        assert_eq!(
+            remote_sync_extension_ids(&store.extension_index),
+            ["previous"]
+        );
+        store.sync_to_remote(&client, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        0,
+        "cached index is stale"
+    );
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+    sync.await.expect("sync rebuilt index");
+    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
+    assert_eq!(install_count.load(Ordering::SeqCst), 1);
+    counter.read_with(server_cx, |counter, _| {
+        assert!(counter.installed_fingerprints.contains_key("current"));
+    });
+}
+
+#[gpui::test]
+async fn reload_queued_during_a_scan_waits_for_its_own_scan(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    let (resume, pause) = futures::channel::oneshot::channel::<()>();
+    fs.before_read_dir(
+        "/extensions/installed",
+        async move { pause.await.unwrap() }.boxed(),
+    );
+    let first = store.update(cx, |store, cx| store.reload(None, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+    let second = store.update(cx, |store, cx| store.reload(None, cx));
+    futures::pin_mut!(second);
+    resume.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(first.now_or_never().is_some());
+    assert!(second.as_mut().now_or_never().is_none());
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+    assert!(second.now_or_never().is_some());
+}
+
+#[gpui::test]
+async fn manual_sync_rejects_a_replaced_extension_before_upload(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    insert_remote_sync_index_entry(&store, cx);
+    insert_remote_relevant_extension(&fs, "foo-lsp").await;
+    fs.create_dir(Path::new("/staging")).await.unwrap();
+    let offered = proto::Extension {
+        id: "foo-lsp".into(),
+        version: "1.0.0".into(),
+        dev: false,
+        content_fingerprint: None,
+    };
+    let prepare = |cx: &mut TestAppContext| {
+        store.update(cx, |store, cx| {
+            store.prepare_remote_extension(&offered, "/staging".into(), cx)
+        })
+    };
+    prepare(cx).await.expect("matching version");
+
+    // The filesystem may have changed while waiting for the peer's reply,
+    // before the file watcher has even updated the in-memory index.
+    let manifest = Path::new("/extensions/installed/foo-lsp/extension.toml");
+    let original = fs.load(manifest).await.unwrap();
+    for changed in [
+        original.replace("1.0.0", "2.0.0"),
+        original.replace("foo-lsp", "other-lsp"),
+    ] {
+        fs.remove_file(Path::new("/staging/extension.toml"), Default::default())
+            .await
+            .unwrap();
+        fs.insert_file(manifest, changed.into_bytes()).await;
+        prepare(cx)
+            .await
+            .expect_err("do not upload the replacement");
+    }
+    fs.insert_file(manifest, original.into_bytes()).await;
+    store.update(cx, |store, _| {
+        store
+            .extension_index
+            .extensions
+            .get_mut("foo-lsp")
+            .unwrap()
+            .dev = true;
+    });
+    let error = prepare(cx)
+        .await
+        .expect_err("do not upload a development override");
+    assert!(error.to_string().contains("changed"));
+}
+
+#[gpui::test]
+async fn failed_dev_snapshot_does_not_offer_a_live_directory(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, _fs) = create_extension_store(cx);
+    insert_remote_sync_index_entry(&store, cx);
+    store.update(cx, |store, _| {
+        store
+            .extension_index
+            .extensions
+            .get_mut("foo-lsp")
+            .unwrap()
+            .dev = true;
+    });
+    let (options, _counter, requests) = setup_mock_remote(cx, server_cx);
+    let client = RemoteClient::connect_mock(options, cx).await;
+    store
+        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
+        .await
+        .expect_err("the development source was removed");
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
 async fn extension_sync_only_runs_for_the_selected_connection(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
@@ -1621,6 +1782,303 @@ async fn reconnect_does_not_resend_extensions(
 }
 
 #[gpui::test]
+async fn manual_sync_replaces_a_dev_dependency_with_the_same_published_version(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let store = remote_extension_store(&fs, cx);
+    let mut extension = install_remote_language_dependency(&store, &fs, "foo", true, cx).await;
+    extension.dev = false;
+    for store in [store, remote_extension_store(&fs, cx)] {
+        let missing = store
+            .update(cx, |store, cx| {
+                store.sync_extensions(vec![extension.clone()], cx)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            missing.len(),
+            1,
+            "need the marketplace copy even after a restart"
+        );
+        assert_eq!(missing[0].id, "foo");
+        assert!(!missing[0].dev);
+    }
+    let store = remote_extension_store(&fs, cx);
+    install_remote_language_dependency(&store, &fs, "foo", false, cx).await;
+    let config = fs
+        .load(Path::new("/remote/foo/languages/lang/config.toml"))
+        .await
+        .unwrap();
+    assert!(config.contains("published"));
+    let missing = store
+        .update(cx, |store, cx| store.sync_extensions(vec![extension], cx))
+        .await
+        .unwrap();
+    assert!(missing.is_empty());
+}
+
+#[gpui::test]
+async fn manual_sync_prunes_only_its_own_cache_after_restart(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let first = remote_extension_store(&fs, cx);
+    install_remote_language_dependency(&first, &fs, "removed", true, cx).await;
+    install_remote_language_dependency(&first, &fs, "modified", false, cx).await;
+    install_remote_language_dependency(&first, &fs, "moved", false, cx).await;
+    let keep = install_remote_language_dependency(&first, &fs, "keep", false, cx).await;
+    drop(first);
+    cx.run_until_parked();
+    fs.insert_file(
+        "/remote/modified/extra",
+        b"not installed by the editor".to_vec(),
+    )
+    .await;
+    fs.rename(
+        Path::new("/remote/moved"),
+        Path::new("/elsewhere"),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    fs.insert_symlink("/remote/moved", PathBuf::from("/elsewhere"))
+        .await;
+    fs.insert_tree(
+        "/remote",
+        json!({
+            "unmanaged": {"extension.toml": "id = \"unmanaged\""},
+            "work": {"state": "data"},
+            "uploads": {"pending": "data"},
+        }),
+    )
+    .await;
+    let restarted = remote_extension_store(&fs, cx);
+    cx.run_until_parked();
+    assert!(
+        fs.is_dir(Path::new("/remote/removed")).await,
+        "connecting is not a sync"
+    );
+    let mut invalid = keep.clone();
+    invalid.id = "work".into();
+    restarted
+        .update(cx, |store, cx| store.sync_extensions(vec![invalid], cx))
+        .await
+        .expect_err("reject an invalid list before removing cached extensions");
+    assert!(fs.is_dir(Path::new("/remote/removed")).await);
+    let missing = restarted
+        .update(cx, |store, cx| store.sync_extensions(vec![keep], cx))
+        .await
+        .unwrap();
+    assert!(
+        missing.is_empty(),
+        "the unchanged published dependency was cached"
+    );
+    assert!(!fs.is_dir(Path::new("/remote/removed")).await);
+    for path in [
+        "keep/extension.toml",
+        "modified/extra",
+        "moved/extension.toml",
+        "unmanaged/extension.toml",
+        "work/state",
+        "uploads/pending",
+    ] {
+        assert!(fs.is_file(&Path::new("/remote").join(path)).await, "{path}");
+    }
+}
+
+#[gpui::test]
+async fn remote_sync_rpc_keeps_workspace_uploads_and_caches_separate(cx: &mut TestAppContext) {
+    fn request<T>(payload: T) -> TypedEnvelope<T> {
+        TypedEnvelope {
+            sender_id: Default::default(),
+            original_sender_id: None,
+            message_id: 1,
+            received_at: std::time::Instant::now(),
+            payload,
+        }
+    }
+    init_test(cx);
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().unwrap();
+    let fs = RealFs::new(None, cx.executor());
+    let open = |workspace: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            HeadlessExtensionStore::new(
+                fs.clone(),
+                FakeHttpClient::with_200_response(),
+                directory.path().join(workspace).join("extensions"),
+                Arc::new(ExtensionHostProxy::new()),
+                managed_resources(cx),
+                cx,
+            )
+        })
+    };
+    let first = open("workspace-a", cx);
+    let second = open("workspace-b", cx);
+    let extension = proto::Extension {
+        id: "foo".into(),
+        version: "1.0.0".into(),
+        dev: false,
+        content_fingerprint: None,
+    };
+    let offer = || {
+        request(proto::SyncExtensions {
+            extensions: vec![extension.clone()],
+        })
+    };
+    for (workspace, other) in [(&first, &second), (&second, &first)] {
+        let reply = HeadlessExtensionStore::handle_sync_extensions(
+            workspace.clone(),
+            offer(),
+            cx.to_async(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.missing_extensions, std::slice::from_ref(&extension));
+        let upload = Path::new(&reply.tmp_dir).join("foo-1-2-3");
+        std::fs::create_dir_all(upload.join("languages/foo")).unwrap();
+        std::fs::write(
+            upload.join("extension.toml"),
+            r#"id = "foo"
+name = "foo"
+version = "1.0.0"
+schema_version = 1
+languages = ["languages/foo"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(upload.join("languages/foo/config.toml"), "name = \"Foo\"\n").unwrap();
+        let install = || {
+            request(proto::InstallExtension {
+                extension: Some(extension.clone()),
+                tmp_dir: upload.to_string_lossy().into_owned(),
+            })
+        };
+        HeadlessExtensionStore::handle_install_extension(other.clone(), install(), cx.to_async())
+            .await
+            .expect_err("an upload belongs to only one workspace");
+        HeadlessExtensionStore::handle_install_extension(
+            workspace.clone(),
+            install(),
+            cx.to_async(),
+        )
+        .await
+        .expect("install in the originating workspace");
+    }
+    drop(first);
+    let restarted = open("workspace-a", cx);
+    HeadlessExtensionStore::handle_sync_extensions(
+        restarted,
+        request(proto::SyncExtensions::default()),
+        cx.to_async(),
+    )
+    .await
+    .unwrap();
+    assert!(!directory.path().join("workspace-a/extensions/foo").exists());
+    assert!(
+        directory
+            .path()
+            .join("workspace-b/extensions/foo/extension.toml")
+            .is_file()
+    );
+}
+
+#[gpui::test]
+async fn manual_sync_does_not_adopt_or_overwrite_unowned_cache_entries(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let store = remote_extension_store(&fs, cx);
+    fs.insert_tree("/remote/foo", json!({
+        "extension.toml": "id = \"foo\"\nname = \"foo\"\nversion = \"1.0.0\"\nschema_version = 1\n",
+        "private": "retain me",
+    })).await;
+    insert_language_extension(&fs, "foo", "foo", "foo").await;
+    let published = ExtensionVersion {
+        id: "foo".into(),
+        version: "1.0.0".into(),
+        dev: false,
+        content_fingerprint: None,
+    };
+    let missing = store
+        .update(cx, |store, cx| {
+            store.sync_extensions(vec![published.clone()], cx)
+        })
+        .await
+        .unwrap();
+    assert_eq!(missing.len(), 1);
+    store
+        .update(cx, |store, cx| {
+            store.install_extension(published, "/extensions/installed/foo".into(), cx)
+        })
+        .await
+        .expect_err("do not replace an unmanaged folder");
+    assert_eq!(
+        fs.load(Path::new("/remote/foo/private")).await.unwrap(),
+        "retain me"
+    );
+}
+
+fn remote_extension_store(
+    fs: &Arc<FakeFs>,
+    cx: &mut TestAppContext,
+) -> Entity<HeadlessExtensionStore> {
+    cx.update(|cx| {
+        HeadlessExtensionStore::new(
+            fs.clone(),
+            FakeHttpClient::with_200_response(),
+            "/remote".into(),
+            Arc::new(ExtensionHostProxy::new()),
+            managed_resources(cx),
+            cx,
+        )
+    })
+}
+
+async fn install_remote_language_dependency(
+    store: &Entity<HeadlessExtensionStore>,
+    fs: &Arc<FakeFs>,
+    id: &str,
+    dev: bool,
+    cx: &mut TestAppContext,
+) -> ExtensionVersion {
+    fs.create_dir(Path::new("/remote")).await.unwrap();
+    insert_language_extension(fs, id, id, if dev { "dev" } else { "published" }).await;
+    let extension = ExtensionVersion {
+        id: id.to_owned(),
+        version: "1.0.0".into(),
+        dev,
+        content_fingerprint: None,
+    };
+    let staged = Path::new("/extensions/installed").join(id);
+    store
+        .update(cx, |store, cx| {
+            store.install_extension(extension.clone(), staged, cx)
+        })
+        .await
+        .expect("install language dependency");
+    extension
+}
+
+async fn mark_cached_extension(fs: &Arc<FakeFs>, id: &str, dev: bool) {
+    let path = Path::new("/extensions").join(id);
+    let fs: Arc<dyn Fs> = fs.clone();
+    let fingerprint = hash_directory_contents(&fs, &path).await.unwrap();
+    let receipt = ExtensionVersion {
+        id: id.into(),
+        version: "1.0.0".into(),
+        dev,
+        content_fingerprint: Some(fingerprint),
+    };
+    fs.write(
+        &path.join(crate::headless_host::INSTALL_RECEIPT),
+        &serde_json::to_vec(&receipt).unwrap(),
+    )
+    .await
+    .unwrap();
+}
+
+#[gpui::test]
 async fn test_headless_sync_extensions_notifications(cx: &mut TestAppContext) {
     init_test(cx);
 
@@ -1648,6 +2106,7 @@ path_suffixes = ["foo"]
     )
     .await;
 
+    mark_cached_extension(&fs, "foo-dev", true).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -1764,6 +2223,7 @@ languages = ["languages/foo"]
     )
     .await;
 
+    mark_cached_extension(&fs, "foo-dev", true).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -1922,6 +2382,8 @@ async fn test_headless_sync_uninstall_failure_does_not_block_other_extensions(
     )
     .await;
 
+    mark_cached_extension(&fs, "ext-a", false).await;
+    mark_cached_extension(&fs, "ext-b", false).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -1947,6 +2409,7 @@ async fn test_headless_sync_uninstall_failure_does_not_block_other_extensions(
         .await
         .unwrap();
 
+    mark_cached_extension(&fs, "ext-c", false).await;
     fs.set_remove_dir_error("/extensions/ext-a", "simulated removal failure".to_string());
 
     let missing = store
@@ -1978,7 +2441,10 @@ async fn failed_install_can_be_retried_manually(
     server_cx: &mut TestAppContext,
 ) {
     init_test(cx);
-    let (store, _fs) = create_extension_store(cx);
+    let (store, fs) = create_extension_store(cx);
+    for id in ["bar-lsp", "foo-lsp"] {
+        insert_dev_source(&fs, id).await;
+    }
 
     store.update(cx, |store, _cx| {
         for id in ["bar-lsp", "foo-lsp"] {
@@ -2047,7 +2513,8 @@ async fn test_unchanged_dev_extension_is_not_reuploaded_on_resync(
     server_cx: &mut TestAppContext,
 ) {
     init_test(cx);
-    let (store, _fs) = create_extension_store(cx);
+    let (store, fs) = create_extension_store(cx);
+    insert_dev_source(&fs, "foo-lsp").await;
 
     let insert_dev_entry = |store: &Entity<ExtensionStore>, cx: &mut TestAppContext, body: &str| {
         let mut entry = remote_sync_entry("foo-lsp", body);
@@ -2182,6 +2649,8 @@ languages = ["languages/foo"]
     let proxy = Arc::new(ExtensionHostProxy::new());
     language_extension::init(LspAccess::Noop, proxy.clone(), language_registry.clone());
 
+    mark_cached_extension(&fs, "ext-a", false).await;
+    mark_cached_extension(&fs, "ext-b", true).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -2299,6 +2768,7 @@ languages = ["languages/foo", "languages/bar"]
     let proxy = Arc::new(ExtensionHostProxy::new());
     language_extension::init(LspAccess::Noop, proxy.clone(), language_registry.clone());
 
+    mark_cached_extension(&fs, "foo-dev", true).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -2400,6 +2870,8 @@ async fn test_headless_uninstall_restores_surviving_extensions_language_config(
     let proxy = Arc::new(ExtensionHostProxy::new());
     language_extension::init(LspAccess::Noop, proxy.clone(), language_registry.clone());
 
+    mark_cached_extension(&fs, "ext-a", false).await;
+    mark_cached_extension(&fs, "ext-c", false).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -2471,6 +2943,7 @@ languages = ["languages/foo"]
     let proxy = Arc::new(ExtensionHostProxy::new());
     language_extension::init(LspAccess::Noop, proxy.clone(), language_registry.clone());
 
+    mark_cached_extension(&fs, "foo-dev", true).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -2608,6 +3081,7 @@ languages = ["languages/foo"]
     let proxy = Arc::new(ExtensionHostProxy::new());
     language_extension::init(LspAccess::Noop, proxy.clone(), language_registry.clone());
 
+    mark_cached_extension(&fs, "foo-dev", true).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -2683,6 +3157,8 @@ languages = ["languages/foo"]
 #[gpui::test]
 async fn test_remove_stale_uploads_removes_only_stale_entries(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/unrelated", json!({"private": "keep"}))
+        .await;
     fs.insert_tree(
         "/uploads/stale-upload",
         json!({
@@ -2690,6 +3166,8 @@ async fn test_remove_stale_uploads_removes_only_stale_entries(cx: &mut TestAppCo
         }),
     )
     .await;
+    fs.insert_symlink("/uploads/alias", "/unrelated".into())
+        .await;
     fs.set_next_mtime(SystemTime::now() + STALE_UPLOAD_TTL * 2);
     fs.insert_tree(
         "/uploads/far-future-upload",
@@ -2709,6 +3187,8 @@ async fn test_remove_stale_uploads_removes_only_stale_entries(cx: &mut TestAppCo
 
     let fs_trait_object = fs.clone() as Arc<dyn Fs>;
     remove_stale_uploads(&fs_trait_object, Path::new("/uploads")).await;
+    assert!(fs.is_symlink(Path::new("/uploads/alias")).await.unwrap());
+    assert!(fs.is_file(Path::new("/unrelated/private")).await);
 
     assert!(
         !fs.is_dir(Path::new("/uploads/stale-upload")).await,
@@ -2748,6 +3228,7 @@ async fn test_headless_dev_reload_replaces_registrations(cx: &mut TestAppContext
 
     let loaded_extension = || LoadedExtension {
         version: "1.0.0".into(),
+        dev: false,
         languages: vec![(
             LanguageName::new("Foo"),
             LanguageConfig {
@@ -2851,6 +3332,7 @@ languages = ["languages/foo"]
         .await;
     fs.insert_tree("/staged/foo", extension_files("foo2")).await;
 
+    mark_cached_extension(&fs, "foo", false).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -2954,6 +3436,7 @@ languages = ["languages/foo"]
         .await;
     fs.insert_tree("/staged/foo", extension_files("foo2")).await;
 
+    mark_cached_extension(&fs, "foo", false).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -3037,6 +3520,7 @@ languages = ["languages/foo"]
     fs.insert_tree("/staged/foo-dev", extension_files("foo"))
         .await;
 
+    mark_cached_extension(&fs, "foo-dev", true).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -3154,6 +3638,9 @@ async fn test_headless_failed_uninstall_is_retried_on_later_syncs(cx: &mut TestA
     )
     .await;
 
+    mark_cached_extension(&fs, "ext-a", false).await;
+    mark_cached_extension(&fs, "ext-b", false).await;
+    mark_cached_extension(&fs, "ext-c", false).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -3432,6 +3919,7 @@ languages = ["languages/shared"]
         ..LanguageConfig::default()
     });
 
+    mark_cached_extension(&fs, "ext-a", false).await;
     let store = cx.update(|cx| {
         HeadlessExtensionStore::new(
             fs.clone(),
@@ -3823,6 +4311,18 @@ async fn insert_remote_relevant_extension(fs: &Arc<FakeFs>, id: &str) {
         }),
     )
     .await;
+}
+
+async fn insert_dev_source(fs: &Arc<FakeFs>, id: &str) {
+    let source = Path::new("/dev").join(id);
+    fs.insert_tree(
+        &source,
+        json!({"extension.toml": format!(
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\nschema_version = 1\n\n[language_servers.foo]\nlanguage = \"Foo\"\n"
+        )}),
+    ).await;
+    fs.insert_symlink(Path::new("/extensions/installed").join(id), source)
+        .await;
 }
 
 async fn insert_language_extension(fs: &Arc<FakeFs>, id: &str, language: &str, suffix: &str) {

@@ -184,14 +184,18 @@ pub fn is_version_compatible(
 
 pub type RemoteSyncTask = Shared<Task<Result<(), Arc<anyhow::Error>>>>;
 
+struct ReloadRequest {
+    modified: Option<Arc<str>>,
+    completion: Option<oneshot::Sender<()>>,
+}
+
 pub struct ExtensionStore {
     pub proxy: Arc<ExtensionHostProxy>,
     pub builder: Arc<ExtensionBuilder>,
     pub extension_index: ExtensionIndex,
     pub fs: Arc<dyn Fs>,
     http_client: Arc<dyn HttpClient>,
-    pub reload_tx: UnboundedSender<Option<Arc<str>>>,
-    pub reload_complete_senders: Vec<oneshot::Sender<()>>,
+    reload_tx: UnboundedSender<ReloadRequest>,
     pub installed_dir: PathBuf,
     pub staging_dir: PathBuf,
     pub outstanding_operations: BTreeMap<Arc<str>, ExtensionOperation>,
@@ -201,7 +205,7 @@ pub struct ExtensionStore {
     pub wasm_extensions: Vec<(Arc<ExtensionManifest>, WasmExtension)>,
     pub tasks: Vec<Task<()>>,
     remote_syncs: HashMap<EntityId, RemoteSyncTask>,
-    pub(crate) initial_index_load: Shared<Task<()>>,
+    pending_reload: Shared<Task<()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -394,7 +398,6 @@ impl ExtensionStore {
             builder: Arc::new(ExtensionBuilder::new(builder_client, build_dir)),
             outstanding_operations: Default::default(),
             modified_extensions: Default::default(),
-            reload_complete_senders: Vec::new(),
             wasm_host: WasmHost::new(
                 fs.clone(),
                 http_client.clone(),
@@ -410,7 +413,7 @@ impl ExtensionStore {
             tasks: Vec::new(),
 
             remote_syncs: HashMap::default(),
-            initial_index_load: Task::ready(()).shared(),
+            pending_reload: Task::ready(()).shared(),
         };
 
         // The extensions store maintains an index file, which contains a complete
@@ -444,21 +447,12 @@ impl ExtensionStore {
             }
         }
 
-        // Immediately load all of the extensions in the initial manifest. If the
-        // index needs to be rebuild, then enqueue
+        // The cached index can be displayed immediately, but it must not
+        // satisfy a sync waiting for a fresh scan.
         let load_initial_extensions = this.extensions_updated(extension_index, cx);
-        let mut reload_future = None;
         if extension_index_needs_rebuild {
-            reload_future = Some(this.reload(None, cx));
+            drop(this.reload(None, cx));
         }
-
-        this.initial_index_load = cx
-            .spawn(async move |_, _| {
-                if let Some(future) = reload_future {
-                    future.await;
-                }
-            })
-            .shared();
 
         // Perform all extension loading in a single task to ensure that we
         // never attempt to simultaneously load/unload extensions from multiple
@@ -468,6 +462,9 @@ impl ExtensionStore {
                 load_initial_extensions.await;
 
                 let mut index_changed = false;
+                // Only acknowledge requests consumed before this scan. A reload
+                // queued during I/O belongs to the next batch.
+                let mut completions = Vec::<oneshot::Sender<()>>::new();
                 let mut debounce_timer = cx.background_spawn(futures::future::pending()).fuse();
 
                 loop {
@@ -479,13 +476,17 @@ impl ExtensionStore {
                                     .await;
                                 this.update(cx, |this, cx| this.extensions_updated(index, cx))?
                                     .await;
+                                for completion in completions.drain(..) {
+                                    completion.send(()).ok();
+                                }
                                 index_changed = false;
                             }
                         }
-                        extension_id = reload_rx.next() => {
-                            let Some(extension_id) = extension_id else { break; };
+                        request = reload_rx.next() => {
+                            let Some(request) = request else { break; };
+                            completions.extend(request.completion);
                             this.update(cx, |this, _cx| {
-                                this.modified_extensions.extend(extension_id);
+                                this.modified_extensions.extend(request.modified);
                             })?;
                             index_changed = true;
                             debounce_timer = cx.background_executor().timer(RELOAD_DEBOUNCE_DURATION).fuse()
@@ -525,7 +526,12 @@ impl ExtensionStore {
                                 && event.kind == Some(fs::PathEventKind::Changed)
                                 && components.next().is_none();
                             let modified = (!metadata_only).then(|| extension_id.into());
-                            reload_tx.unbounded_send(modified).ok();
+                            reload_tx
+                                .unbounded_send(ReloadRequest {
+                                    modified,
+                                    completion: None,
+                                })
+                                .ok();
                         }
                     }
                 }
@@ -541,15 +547,19 @@ impl ExtensionStore {
         cx: &mut Context<Self>,
     ) -> impl Future<Output = ()> + use<> {
         let (tx, rx) = oneshot::channel();
-        self.reload_complete_senders.push(tx);
         self.reload_tx
-            .unbounded_send(modified_extension)
+            .unbounded_send(ReloadRequest {
+                modified: modified_extension,
+                completion: Some(tx),
+            })
             .expect("reload task exited");
+        self.pending_reload = cx
+            .spawn(async move |_, _| {
+                rx.await.ok();
+            })
+            .shared();
         cx.emit(Event::StartedReloading);
-
-        async move {
-            rx.await.ok();
-        }
+        self.pending_reload.clone()
     }
 
     fn extensions_dir(&self) -> PathBuf {
@@ -1201,7 +1211,6 @@ impl ExtensionStore {
         }
 
         if extensions_to_load.is_empty() && extensions_to_unload.is_empty() {
-            self.reload_complete_senders.clear();
             return Task::ready(());
         }
 
@@ -1518,8 +1527,6 @@ impl ExtensionStore {
             }
 
             this.update(cx, |this, cx| {
-                this.reload_complete_senders.clear();
-
                 for (manifest, wasm_extension) in &wasm_extensions {
                     let extension = Arc::new(wasm_extension.clone());
 
@@ -1750,39 +1757,64 @@ impl ExtensionStore {
     }
 
     fn prepare_remote_extension(
-        &mut self,
-        extension_id: Arc<str>,
-        is_dev: bool,
+        &self,
+        offered: &proto::Extension,
         tmp_dir: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let src_dir = self.extensions_dir().join(extension_id.as_ref());
-        let Some(loaded_extension) = self.extension_index.extensions.get(&extension_id).cloned()
-        else {
-            return Task::ready(Err(anyhow!("extension no longer installed")));
+        let id = offered.id.as_str();
+        let Some(entry) = self.extension_index.extensions.get(id).filter(|entry| {
+            entry.dev == offered.dev
+                && entry.manifest.id.as_ref() == id
+                && entry.manifest.version.as_ref() == offered.version
+                && !self.outstanding_operations.contains_key(id)
+        }) else {
+            return Task::ready(Err(anyhow!("extension {id} changed; sync again")));
         };
+        let src_dir = self.extensions_dir().join(id);
+        let entry = entry.clone();
         let fs = self.fs.clone();
         cx.background_spawn(async move {
             const EXTENSION_TOML: &str = "extension.toml";
             const EXTENSION_WASM: &str = "extension.wasm";
             const CONFIG_TOML: &str = LanguageConfig::FILE_NAME;
 
-            if is_dev {
-                let manifest_toml = toml::to_string(&loaded_extension.manifest)?;
+            let id = &entry.manifest.id;
+            let source = fs
+                .metadata(&src_dir)
+                .await?
+                .with_context(|| format!("extension {id} no longer installed"))?;
+            anyhow::ensure!(
+                source.is_dir && source.is_symlink == entry.dev,
+                "extension {id} changed source; sync again"
+            );
+
+            // The file watcher can lag behind an upgrade. Verify the copy that
+            // will actually be sent, not just the entry in the index.
+            let manifest = if entry.dev {
+                let manifest = ExtensionManifest::load(fs.clone(), &src_dir).await?;
+                let manifest_toml = toml::to_string(&entry.manifest)?;
                 fs.save(
                     &tmp_dir.join(EXTENSION_TOML),
                     &Rope::from(manifest_toml),
                     language::LineEnding::Unix,
                 )
                 .await?;
+                manifest
             } else {
+                fs.create_dir(&tmp_dir).await?;
                 fs.copy_file(
                     &src_dir.join(EXTENSION_TOML),
                     &tmp_dir.join(EXTENSION_TOML),
                     fs::CopyOptions::default(),
                 )
-                .await?
-            }
+                .await?;
+                ExtensionManifest::load(fs.clone(), &tmp_dir).await?
+            };
+            anyhow::ensure!(
+                manifest.id == entry.manifest.id && manifest.version == entry.manifest.version,
+                "extension {id} no longer matches the offered version; sync again"
+            );
 
             if fs.is_file(&src_dir.join(EXTENSION_WASM)).await {
                 fs.copy_file(
@@ -1793,7 +1825,7 @@ impl ExtensionStore {
                 .await?
             }
 
-            for language_path in loaded_extension.manifest.languages.iter() {
+            for language_path in &entry.manifest.languages {
                 if fs
                     .is_file(&src_dir.join(language_path).join(CONFIG_TOML))
                     .await
@@ -1808,6 +1840,15 @@ impl ExtensionStore {
                 }
             }
 
+            anyhow::ensure!(
+                fs.metadata(&src_dir).await?.is_some_and(|current| {
+                    current.is_dir
+                        && current.is_symlink == entry.dev
+                        && current.inode == source.inode
+                        && current.mtime == source.mtime
+                }),
+                "extension {id} was replaced during sync; sync again"
+            );
             Ok(())
         })
     }
@@ -1828,10 +1869,10 @@ impl ExtensionStore {
             return task.clone();
         }
         let client = client.downgrade();
-        let initial_index_load = self.initial_index_load.clone();
+        let pending_reload = self.pending_reload.clone();
         let task = cx
             .spawn(async move |this, cx| {
-                initial_index_load.await;
+                pending_reload.await;
                 let result = Self::sync_extensions_to_remote(&this, client, cx).await;
                 this.update(cx, |store, cx| {
                     store.remote_syncs.remove(&id);
@@ -1865,26 +1906,19 @@ impl ExtensionStore {
         let mut prepared_dev_payloads = HashMap::default();
         let mut extensions = Vec::new();
         for (id, entry) in entries {
-            let mut content_fingerprint = None;
-            if entry.dev {
-                match Self::prepare_dev_extension_payload(this, &id, cx).await {
-                    Ok((payload_dir, fingerprint)) => {
-                        content_fingerprint = Some(fingerprint);
-                        prepared_dev_payloads.insert(id.to_string(), payload_dir);
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "failed to prepare dev extension {id} for a remote sync: {error:#}"
-                        );
-                    }
-                }
-            }
-            extensions.push(proto::Extension {
+            let mut extension = proto::Extension {
                 id: id.to_string(),
                 version: entry.manifest.version.to_string(),
                 dev: entry.dev,
-                content_fingerprint,
-            });
+                content_fingerprint: None,
+            };
+            if entry.dev {
+                let (payload_dir, fingerprint) =
+                    Self::prepare_dev_extension_payload(this, &extension, cx).await?;
+                extension.content_fingerprint = Some(fingerprint);
+                prepared_dev_payloads.insert(extension.id.clone(), payload_dir);
+            }
+            extensions.push(extension);
         }
 
         let request = client.update(cx, |client, _cx| {
@@ -1920,7 +1954,7 @@ impl ExtensionStore {
                     "Failed to install extension {} on the remote: {error:#}",
                     missing_extension.id
                 );
-                failed_installs.push(missing_extension.id);
+                failed_installs.push(format!("{}: {error:#}", missing_extension.id));
             }
         }
         if !prepared_dev_payloads.is_empty() {
@@ -1931,14 +1965,15 @@ impl ExtensionStore {
 
         anyhow::ensure!(
             failed_installs.is_empty(),
-            "failed to install extensions on the remote: {failed_installs:?}"
+            "failed to install extensions on the remote: {}",
+            failed_installs.join("; ")
         );
         anyhow::Ok(())
     }
 
     async fn prepare_dev_extension_payload(
         this: &WeakEntity<Self>,
-        id: &Arc<str>,
+        extension: &proto::Extension,
         cx: &mut AsyncApp,
     ) -> Result<(tempfile::TempDir, u64)> {
         let payload_dir = cx
@@ -1946,7 +1981,7 @@ impl ExtensionStore {
             .spawn(async move { tempfile::tempdir() })
             .await?;
         this.update(cx, |this, cx| {
-            this.prepare_remote_extension(id.clone(), true, payload_dir.path().to_owned(), cx)
+            this.prepare_remote_extension(extension, payload_dir.path().to_owned(), cx)
         })?
         .await?;
         let fs = this.read_with(cx, |this, _cx| this.fs.clone())?;
@@ -2009,12 +2044,7 @@ impl ExtensionStore {
 
         if !already_prepared {
             this.update(cx, |this, cx| {
-                this.prepare_remote_extension(
-                    missing_extension.id.clone().into(),
-                    missing_extension.dev,
-                    local_dir.clone(),
-                    cx,
-                )
+                this.prepare_remote_extension(missing_extension, local_dir.clone(), cx)
             })?
             .await?;
         }
