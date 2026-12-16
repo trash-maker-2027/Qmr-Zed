@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=$(<"$(dirname "$0")/../crates/install_cli/src/install_link.sh")
+folder=$(mktemp -d)
+link="$folder/bin/qmrzed"
+target="$folder/Sam's Apps/QMR Zed.app/Contents/MacOS/cli"
+previous="$folder/Downloads/QMR Zed.app/Contents/MacOS/cli"
+foreign="$folder/Applications/Zed.app/Contents/MacOS/cli"
+trap 'rm -f "$link"; rmdir "$folder/bin" "$folder"' EXIT
+
+expect_status() {
+    local expected="$1" installer="$2" old_target="$3" status=0
+    /bin/sh -c "$installer" qmrzed-install-cli "$target" "$link" "$old_target" || status=$?
+    if [[ $status != "$expected" ]]; then
+        echo "Expected exit status $expected, got $status" >&2
+        exit 1
+    fi
+}
+
+# Simulate a non-writable bin folder without requiring an administrator.
+expect_status 77 "${script/\/bin\/ln/false}" ""
+expect_status 0 "$script" ""
+expect_status 0 "$script" ""
+[[ $(readlink "$link") == "$target" ]]
+rm "$link"
+ln -s "$previous" "$link"
+expect_status 77 "${script/\/bin\/rm/false}" "$previous"
+[[ $(readlink "$link") == "$previous" ]]
+expect_status 0 "$script" "$previous"
+[[ $(readlink "$link") == "$target" ]]
+
+# Simulate a different application claiming the name during authorization.
+rm "$link"
+ln -s "$foreign" "$link"
+expect_status 1 "$script" "$previous"
+expect_status 1 "$script" ""
+[[ $(readlink "$link") == "$foreign" ]]
+rm "$link"
+printf 'preserve' > "$link"
+expect_status 1 "$script" "$previous"
+[[ $(<"$link") == preserve ]]
+echo 'PASS: CLI creation, stale links, permission retry and changed ownership'

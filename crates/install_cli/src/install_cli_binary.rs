@@ -27,7 +27,7 @@ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
     let link = bin_dir_path.join(release_channel::RELEASE_CHANNEL.url_scheme());
     let link_path = link.as_path();
 
-    match smol::fs::read_link(link_path).await {
+    let previous = match smol::fs::read_link(link_path).await {
         Ok(target) if target == cli_path => return Ok(Some(link)),
         Ok(target) => {
             let bundle = format!("{}.app", release_channel::RELEASE_CHANNEL.display_name());
@@ -37,32 +37,46 @@ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
                 link_path.display(),
                 target.display()
             );
-            smol::fs::remove_file(link_path).await?;
+            target
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => PathBuf::new(),
         Err(error) => return Err(error.into()),
-    }
-    if smol::fs::unix::symlink(&cli_path, link_path)
-        .await
-        .log_err()
-        .is_some()
-    {
-        return Ok(Some(link_path.into()));
-    }
+    };
 
-    // The symlink could not be created without escalating, so use osascript
-    // with admin privileges to create it.
+    const INSTALL_LINK: &str = include_str!("install_link.sh");
+    let attempt = smol::process::Command::new("/bin/sh")
+        .args(["-c", INSTALL_LINK, "qmrzed-install-cli"])
+        .arg(&cli_path)
+        .arg(link_path)
+        .arg(&previous)
+        .output()
+        .await?;
+    if attempt.status.success() {
+        return Ok(Some(link));
+    }
+    anyhow::ensure!(
+        attempt.status.code() == Some(77),
+        "cannot install CLI: {}",
+        String::from_utf8_lossy(&attempt.stderr).trim()
+    );
+
+    // Either removing the old link or creating the new one can require
+    // authorization. Pass paths as data and recheck the target after prompting.
     let output = smol::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
-            "on run argv",
-            "-e",
-            r#"do shell script "mkdir -p /usr/local/bin && ln -s " & quoted form of item 1 of argv & " " & quoted form of item 2 of argv with administrator privileges"#,
-            "-e",
-            "end run",
+            r#"on run argv
+                set cmd to "/bin/sh -c " & quoted form of (item 1 of argv) & " qmrzed-install-cli"
+                repeat with i from 2 to 4
+                    set cmd to cmd & " " & quoted form of (item i of argv)
+                end repeat
+                do shell script cmd with administrator privileges
+            end run"#,
         ])
+        .arg(INSTALL_LINK)
         .arg(&cli_path)
         .arg(link_path)
+        .arg(&previous)
         .output()
         .await?;
 

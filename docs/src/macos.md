@@ -14,7 +14,9 @@ A package for upstream Zed does not install QMR Zed.
 In the app, open the command palette and choose **CLI: Install CLI Binary**.
 The link under `/usr/local/bin` uses the channel name, such as `qmrzed`
 for stable or `qmrzed-dev` for a development build. The app requests
-administrator authorization if needed to create a link in that directory.
+administrator authorization if needed to create or update a link in that
+directory. If you move the app, run the command again. It won't replace a
+file or a link to another channel.
 
 ### Can't install CLI {#cant-install-cli}
 

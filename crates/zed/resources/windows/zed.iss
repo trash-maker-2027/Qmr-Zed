@@ -1303,7 +1303,7 @@ function AddToPath(path: string): string;
 var
   OrigPath: string;
 begin
-  RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath)
+  RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath);
 
   if (Length(OrigPath) > 0) and (OrigPath[Length(OrigPath)] = ';') then
     Result := OrigPath + path
@@ -1319,7 +1319,7 @@ var
   NewPath: string;
   i: Integer;
 begin
-  if not CurUninstallStep = usUninstall then begin
+  if CurUninstallStep <> usUninstall then begin
     exit;
   end;
   if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path)
@@ -1327,7 +1327,7 @@ begin
     exit;
   end;
   NewPath := '';
-  InstalledPath := ExpandConstant('{app}\bin')
+  InstalledPath := ExpandConstant('{app}\bin');
   Explode(Parts, Path, ';');
   for i:=0 to GetArrayLength(Parts)-1 do begin
     if CompareText(Parts[i], InstalledPath) <> 0 then begin
@@ -1400,12 +1400,46 @@ begin
   end;
 end;
 
+function DeleteMatchingValue(Key, ValueName, Expected: String): Boolean;
+var
+  Actual: String;
+begin
+  Result := RegQueryStringValue(HKCU, Key, ValueName, Actual) and
+            (CompareText(Actual, Expected) = 0);
+  if Result then begin
+    Result := RegDeleteValue(HKCU, Key, ValueName);
+    if not Result then
+      Log('Could not remove legacy protocol value: ' + Key + '\' + ValueName);
+  end;
+end;
+
+procedure RemoveLegacyProtocol();
+var
+  Key: String;
+begin
+  // Older QMR installers claimed zed://. Only retire our exact command,
+  // never another installation, another channel, or a customized handler.
+  Key := 'Software\Classes\zed';
+  if not DeleteMatchingValue(Key + '\shell\open\command', '', ExpandConstant('"{app}\{#AppExeName}.exe" "%1"')) then
+    Exit;
+
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open\command');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell');
+  DeleteMatchingValue(Key + '\DefaultIcon', '', ExpandConstant('{app}\{#AppExeName}.exe,1'));
+  RegDeleteKeyIfEmpty(HKCU, Key + '\DefaultIcon');
+  DeleteMatchingValue(Key, '', 'URL:zed Protocol');
+  DeleteMatchingValue(Key, 'URL Protocol', '');
+  RegDeleteKeyIfEmpty(HKCU, Key);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssInstall) and IsWindows11OrLater() then
     RemoveAppxPackage();
   if CurStep = ssPostInstall then
   begin
+    RemoveLegacyProtocol();
     RemoveDeselectedContextMenus();
     if IsWindows11OrLater() then
       AddAppxPackage();

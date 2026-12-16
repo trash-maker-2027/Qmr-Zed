@@ -99,6 +99,26 @@ function Test-InstallerMessages {
     Write-Host 'PASS: Inno Setup translations and uninstall entries'
 }
 
+function Test-LegacyProtocolMigration([string]$Installer, $Definitions) {
+    $entries, $code = $Installer -split '(?m)^\[Code\]', 2
+    Assert-Equal $entries.Contains('Software\Classes\zed') $false 'Never register or blindly delete the upstream protocol'
+    Assert-Equal $code.Contains("Key := 'Software\Classes\zed';") $true 'Check the previous user registration'
+    Assert-Equal $code.Contains('CompareText(Actual, Expected) = 0') $true 'Only remove exact legacy values'
+    Assert-Equal $code.Contains('RegDeleteKeyIfEmpty(HKCU, Key);') $true 'Preserve unrelated handler data'
+    Assert-Equal ($code -match 'ssPostInstall then\s+begin\s+RemoveLegacyProtocol\(\);') $true 'Migrate after a successful installation'
+
+    # Expand the installer guard for this channel, without touching the host registry.
+    $guard = [regex]::Match($code, "if not DeleteMatchingValue\(Key \+ '\\shell\\open\\command', '', ExpandConstant\('([^']+)'\)\) then\s+Exit;")
+    Assert-Equal $guard.Success $true 'Stop migration if the command is not ours'
+    $app = "C:\Program Files\$($Definitions.AppName)"
+    $owned = $guard.Groups[1].Value.Replace('{app}', $app).Replace('{#AppExeName}', $Definitions.AppExeName)
+    $previous = '"{0}\QMRZed.exe" "%1"' -f $app
+    Assert-Equal ($owned -ieq $previous) $true 'Release the previous zed:// association for this channel'
+    foreach ($foreign in @('', '"C:\Program Files\Zed\Zed.exe" "%1"', '"C:\Other\QMRZed.exe" "%1"', "$previous --custom")) {
+        Assert-Equal ($owned -ieq $foreign) $false "Do not remove a foreign or customized command: $foreign"
+    }
+}
+
 try {
     New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
     Push-Location $repository
@@ -179,7 +199,7 @@ try {
             Assert-Equal $compilerDefinitions['UrlScheme'] $scheme 'Fork URL protocol'
             $installer = Get-Content -LiteralPath "$innoDir/zed.iss" -Raw
             Assert-Equal $installer.Contains('Software\Classes\{#UrlScheme}\shell\open\command') $true 'Register the selected protocol'
-            Assert-Equal $installer.Contains('Software\Classes\zed') $false 'Leave the upstream protocol alone'
+            Test-LegacyProtocolMigration $installer $compilerDefinitions
             Assert-Equal $installer.Contains('script\terms') $false 'Do not present upstream service terms'
             Assert-Equal $installer.Contains('Source: "LICENSE-GPL"') $true 'Keep the editor license'
             Assert-Equal $installer.Contains('Source: "LICENSE-APACHE"') $true 'Keep the Apache license'
