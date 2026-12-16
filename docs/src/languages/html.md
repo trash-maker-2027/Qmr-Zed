@@ -5,12 +5,10 @@ description: Configure the HTML extension, language server, and formatting in QM
 
 # HTML
 
-HTML support is available through the [HTML extension](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/extensions/html).
+Open {#action zed::Extensions}, select **Zed Marketplace**, search for `HTML`, and choose **Install**. See [installing extensions](../extensions/installing-extensions.md) for the network and approval steps.
 
 - Tree-sitter: [tree-sitter/tree-sitter-html](https://github.com/tree-sitter/tree-sitter-html)
 - Language Server: [microsoft/vscode-html-languageservice](https://github.com/microsoft/vscode-html-languageservice)
-
-Open {#action zed::Extensions}, select **Zed Marketplace**, search for `HTML`, and choose **Install**. See [installing extensions](../extensions/installing-extensions.md) for the network and approval steps.
 
 ## Formatting
 
