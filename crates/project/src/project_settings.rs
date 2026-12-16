@@ -15,8 +15,9 @@ pub use settings::BinarySettings;
 pub use settings::DirenvSettings;
 pub use settings::LspSettings;
 use settings::{
-    EditorconfigEvent, InvalidSettingsError, LocalSettingsKind, LocalSettingsPath, RegisterSetting,
-    ResourcePermissionsContent, SemanticTokenRules, Settings, SettingsStore,
+    EditorconfigEvent, ExtensionCapabilityContent, InvalidSettingsError, LocalSettingsKind,
+    LocalSettingsPath, RegisterSetting, ResourcePermissionsContent, SemanticTokenRules, Settings,
+    SettingsStore,
 };
 use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use util::{ResultExt, rel_path::RelPath};
@@ -735,14 +736,17 @@ impl SettingsObserver {
             let mut previous_settings = None;
             let mut previous_unavailable = None;
             let mut previous_permissions = None;
+            let mut previous_capabilities = None;
             let mut sync = move |store: &SettingsStore| {
                 let settings = store.raw_user_settings();
                 let unavailable = store.resource_policy_unavailable();
                 // Switching profiles changes the effective policy without touching the user file.
                 let permissions = Self::effective_resource_permissions(store);
+                let capabilities = Self::effective_extension_capabilities(store);
                 if previous_settings.as_ref() == settings
                     && previous_unavailable == Some(unavailable)
                     && previous_permissions.as_ref() == Some(&permissions)
+                    && previous_capabilities.as_deref() == Some(capabilities)
                 {
                     return;
                 }
@@ -753,6 +757,7 @@ impl SettingsObserver {
                     previous_settings = settings.cloned();
                     previous_unavailable = Some(unavailable);
                     previous_permissions = Some(permissions);
+                    previous_capabilities = Some(capabilities.to_vec());
                 }
             };
             sync(settings);
@@ -788,7 +793,19 @@ impl SettingsObserver {
             contents,
             resource_policy_unavailable: store.resource_policy_unavailable(),
             effective_resource_permissions: Some(effective_resource_permissions),
+            effective_extension_capabilities: Some(serde_json::to_string(
+                Self::effective_extension_capabilities(store),
+            )?),
         })
+    }
+
+    fn effective_extension_capabilities(store: &SettingsStore) -> &[ExtensionCapabilityContent] {
+        store
+            .merged_settings()
+            .extension
+            .granted_extension_capabilities
+            .as_deref()
+            .unwrap_or_default()
     }
 
     fn effective_resource_permissions(store: &SettingsStore) -> ResourcePermissionsContent {
@@ -901,6 +918,13 @@ impl SettingsObserver {
             },
             None => (None, true),
         };
+        let extension_capabilities = payload.effective_extension_capabilities.map(|json| {
+            serde_json::from_str::<Vec<ExtensionCapabilityContent>>(&json).unwrap_or_else(|error| {
+                // An invalid snapshot cannot grant more access than a valid one.
+                log::error!("invalid desktop extension capabilities: {error}");
+                Vec::new()
+            })
+        });
         cx.update_global(|settings_store: &mut SettingsStore, cx| {
             // An unreadable desktop policy suspends managed operations instead of
             // falling back to the synced user file.
@@ -908,7 +932,7 @@ impl SettingsObserver {
                 payload.resource_policy_unavailable || !permissions_valid,
                 cx,
             );
-            settings_store.set_client_resource_permissions(permissions, cx);
+            settings_store.set_client_permissions(permissions, extension_capabilities, cx);
             settings_store
                 .set_user_settings(&payload.contents, cx)
                 .result()

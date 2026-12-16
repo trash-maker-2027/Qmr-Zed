@@ -1155,6 +1155,96 @@ async fn switching_desktop_profile_updates_remote_resource_policy(
 }
 
 #[gpui::test]
+async fn desktop_profile_extension_capabilities_reach_the_remote(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    use settings::ActiveSettingsProfileName;
+
+    let fs = FakeFs::new(server_cx.executor());
+    let (_project, _headless) = init_test_with_connection_config(&fs, cx, server_cx, |_, cx| {
+        cx.set_global(ActiveSettingsProfileName("restricted".into()));
+        let mut settings = SettingsStore::test(cx);
+        settings
+            .set_user_settings(
+                r#"{"profiles":{"restricted":{"settings":{"granted_extension_capabilities":[]}}}}"#,
+                cx,
+            )
+            .expect("desktop profiles");
+        cx.set_global(settings);
+    })
+    .await;
+    let _profile_subscription = cx.update(SettingsStore::observe_active_settings_profile_name);
+    let capabilities = |context: &TestAppContext| {
+        context.read(|cx| {
+            cx.global::<SettingsStore>()
+                .merged_settings()
+                .extension
+                .granted_extension_capabilities
+                .clone()
+                .unwrap_or_default()
+        })
+    };
+    cx.run_until_parked();
+    assert!(capabilities(cx).is_empty());
+    assert_eq!(capabilities(server_cx), capabilities(cx));
+
+    for profile in ["", "restricted", ""] {
+        cx.update(|cx| cx.set_global(ActiveSettingsProfileName(profile.into())));
+        cx.run_until_parked();
+        assert_eq!(capabilities(cx).is_empty(), !profile.is_empty());
+        assert_eq!(capabilities(server_cx), capabilities(cx));
+    }
+
+    server_cx.update_global(|store: &mut SettingsStore, cx| {
+        store
+            .set_server_settings(r#"{"granted_extension_capabilities":[]}"#, cx)
+            .expect("restrict extensions on the host");
+    });
+    for profile in ["restricted", ""] {
+        cx.update(|cx| cx.set_global(ActiveSettingsProfileName(profile.into())));
+        cx.run_until_parked();
+        assert!(capabilities(server_cx).is_empty());
+    }
+}
+
+#[gpui::test]
+async fn remote_extension_capabilities_distinguish_missing_and_invalid_snapshots(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let client = project.read_with(cx, |project, cx| {
+        project.remote_client().unwrap().read(cx).proto_client()
+    });
+    cx.run_until_parked();
+    for (snapshot, expected_count) in [(Some("[]"), 0), (None, 1), (Some("invalid"), 0)] {
+        client
+            .send(proto::UpdateUserSettings {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                contents:
+                    r#"{"granted_extension_capabilities":[{"kind":"npm:install","package":"foo"}]}"#
+                        .into(),
+                effective_extension_capabilities: snapshot.map(str::to_owned),
+                ..Default::default()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        server_cx.read(|cx| {
+            let settings = cx.global::<SettingsStore>();
+            let capabilities = settings
+                .merged_settings()
+                .extension
+                .granted_extension_capabilities
+                .as_ref()
+                .unwrap();
+            assert_eq!(capabilities.len(), expected_count, "snapshot {snapshot:?}");
+        });
+    }
+}
+
+#[gpui::test]
 async fn test_remote_settings(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
     let fs = FakeFs::new(server_cx.executor());
     fs.insert_tree(

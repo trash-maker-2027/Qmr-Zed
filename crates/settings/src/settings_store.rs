@@ -14,8 +14,8 @@ use paths::local_settings_file_relative_path;
 use schemars::{JsonSchema, json_schema};
 use serde_json::Value;
 use settings_content::{
-    CommandAliasTarget, ParseStatus, ResourceManagement, ResourcePermission,
-    ResourcePermissionsContent,
+    CommandAliasTarget, ExtensionCapabilityContent, ParseStatus, ResourceManagement,
+    ResourcePermission, ResourcePermissionsContent,
 };
 use std::{
     any::{Any, TypeId, type_name},
@@ -246,6 +246,7 @@ pub struct SettingsStore {
     // policy derived from the synced user file, which cannot see the desktop's active
     // profile or its OS and release-channel overrides. Host settings still apply on top.
     client_resource_permissions: Option<ResourcePermissionsContent>,
+    client_extension_capabilities: Option<Vec<ExtensionCapabilityContent>>,
 
     language_semantic_token_rules: HashMap<SharedString, SemanticTokenRules>,
 
@@ -410,6 +411,7 @@ impl SettingsStore {
             resource_policy_loaded: BTreeMap::default(),
             client_resource_policy_unavailable: false,
             client_resource_permissions: None,
+            client_extension_capabilities: None,
             user_settings: None,
             extension_settings: None,
             language_semantic_token_rules: HashMap::default(),
@@ -645,13 +647,17 @@ impl SettingsStore {
         }
     }
 
-    pub fn set_client_resource_permissions(
+    pub fn set_client_permissions(
         &mut self,
         permissions: Option<ResourcePermissionsContent>,
+        extension_capabilities: Option<Vec<ExtensionCapabilityContent>>,
         cx: &mut App,
     ) {
-        if self.client_resource_permissions != permissions {
+        if self.client_resource_permissions != permissions
+            || self.client_extension_capabilities != extension_capabilities
+        {
             self.client_resource_permissions = permissions;
+            self.client_extension_capabilities = extension_capabilities;
             self.recompute_values(None, cx);
         }
     }
@@ -1587,6 +1593,9 @@ impl SettingsStore {
             }
             if let Some(permissions) = &self.client_resource_permissions {
                 merged.experimental.permissions = Some(permissions.clone());
+            }
+            if let Some(capabilities) = &self.client_extension_capabilities {
+                merged.extension.granted_extension_capabilities = Some(capabilities.clone());
             }
             merged.merge_from_option(self.server_settings.as_deref());
             if self.resource_policy_unavailable() {

@@ -34,6 +34,10 @@ Restrictions apply to the next API call, including calls from extensions
 that are already running. They don't terminate programs that were started
 earlier.
 
+For remote projects, the editor includes the active profile's capabilities
+in the settings it sends to the host. Explicit settings on the host take
+precedence. Switching profiles doesn't upload extensions.
+
 For example, to restrict downloads to files from GitHub, set `host` for the `download_file` capability:
 
 ```diff
