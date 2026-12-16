@@ -101,11 +101,20 @@ function Test-InstallerMessages {
 
 function Test-LegacyProtocolMigration([string]$Installer, $Definitions) {
     $entries, $code = $Installer -split '(?m)^\[Code\]', 2
+    # An earlier QMR install logged an unconditional delete of the entire zed key.
+    # A foreign handler installed after our upgrade must outlive the uninstaller.
+    $mode = [regex]::Match($entries, '(?m)^UninstallLogMode=(\w+)').Groups[1].Value
+    Assert-Equal ($entries -match '(?m)^UsePreviousTasks=yes') $true 'Keep earlier component choices when replacing the log'
+    Assert-Equal ($entries -match '(?im)^Root:.*\\\{#UrlScheme\}.*uninsdelete') $false 'Do not unconditionally delete a reassigned handler'
     Assert-Equal $entries.Contains('Software\Classes\zed') $false 'Never register or blindly delete the upstream protocol'
-    Assert-Equal $code.Contains("Key := 'Software\Classes\zed';") $true 'Check the previous user registration'
+    Assert-Equal $code.Contains("Key := 'Software\Classes\' + Scheme;") $true 'Check the user registration for the selected scheme'
     Assert-Equal $code.Contains('CompareText(Actual, Expected) = 0') $true 'Only remove exact legacy values'
     Assert-Equal $code.Contains('RegDeleteKeyIfEmpty(HKCU, Key);') $true 'Preserve unrelated handler data'
-    Assert-Equal ($code -match 'ssPostInstall then\s+begin\s+RemoveLegacyProtocol\(\);') $true 'Migrate after a successful installation'
+    $upgradeScheme = [regex]::Match($code, "ssPostInstall then\s+begin\s+RemoveOwnedProtocol\('([^']+)'\);").Groups[1].Value
+    $removeScheme = [regex]::Match($code, "CurUninstallStep <> usUninstall then begin\s+exit;\s+end;\s+RemoveOwnedProtocol\('([^']+)'\);").Groups[1].Value
+    $removeScheme = $removeScheme.Replace('{#UrlScheme}', $Definitions.UrlScheme)
+    Assert-Equal $upgradeScheme 'zed' 'Migrate after a successful installation'
+    Assert-Equal $removeScheme $Definitions.UrlScheme 'Release only the matching channel when uninstalling'
 
     # Expand the installer guard for this channel, without touching the host registry.
     $guard = [regex]::Match($code, "if not DeleteMatchingValue\(Key \+ '\\shell\\open\\command', '', ExpandConstant\('([^']+)'\)\) then\s+Exit;")
@@ -116,6 +125,17 @@ function Test-LegacyProtocolMigration([string]$Installer, $Definitions) {
     Assert-Equal ($owned -ieq $previous) $true 'Release the previous zed:// association for this channel'
     foreach ($foreign in @('', '"C:\Program Files\Zed\Zed.exe" "%1"', '"C:\Other\QMRZed.exe" "%1"', "$previous --custom")) {
         Assert-Equal ($owned -ieq $foreign) $false "Do not remove a foreign or customized command: $foreign"
+        $handlers = @{ zed = $previous; $Definitions.UrlScheme = $owned }
+        if ($handlers[$upgradeScheme] -ieq $owned) { $handlers.Remove($upgradeScheme) }
+        Assert-Equal $handlers.ContainsKey('zed') $false 'Upgrade releases an owned zed:// handler'
+        $handlers['zed'] = $foreign
+        foreach ($current in @($owned, $foreign)) {
+            $handlers[$Definitions.UrlScheme] = $current
+            if ($handlers[$removeScheme] -ieq $owned) { $handlers.Remove($removeScheme) }
+            if ($mode -ne 'overwrite') { $handlers.Remove('zed') }
+            Assert-Equal $handlers['zed'] $foreign 'Do not replay the old delete during uninstall'
+            Assert-Equal $handlers.ContainsKey($Definitions.UrlScheme) ($current -ne $owned) 'Keep a reassigned fork protocol'
+        }
     }
 }
 
