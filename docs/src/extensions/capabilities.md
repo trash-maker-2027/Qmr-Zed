@@ -30,7 +30,9 @@ As a user, you have the option of restricting the capabilities that are granted 
 
 This is controlled via the `granted_extension_capabilities` setting.
 
-Restricting or removing a capability will cause an error to be returned when an extension attempts to call the corresponding extension API without sufficient capabilities.
+Restrictions apply to the next API call, including calls from extensions
+that are already running. They don't terminate programs that were started
+earlier.
 
 For example, to restrict downloads to files from GitHub, set `host` for the `download_file` capability:
 

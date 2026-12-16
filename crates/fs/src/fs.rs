@@ -142,6 +142,9 @@ pub trait Fs: Send + Sync {
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()>;
     async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()>;
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()>;
+    /// Create a file and write through the same handle. Never follow or
+    /// replace an existing entry, including a dangling symlink.
+    async fn write_new(&self, path: &Path, content: &[u8]) -> Result<()>;
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
     async fn is_file(&self, path: &Path) -> bool;
     async fn is_dir(&self, path: &Path) -> bool;
@@ -1060,6 +1063,18 @@ impl Fs for RealFs {
                 Ok(())
             })
             .await
+    }
+
+    async fn write_new(&self, path: &Path, content: &[u8]) -> Result<()> {
+        let mut file = smol::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .await
+            .with_context(|| format!("Failed to create file at {path:?}"))?;
+        file.write_all(content).await?;
+        file.flush().await?;
+        Ok(())
     }
 
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
@@ -3343,6 +3358,11 @@ impl Fs for FakeFs {
         }
         self.write_file_internal(path, content.to_vec(), false)?;
         Ok(())
+    }
+
+    async fn write_new(&self, path: &Path, content: &[u8]) -> Result<()> {
+        self.create_file(path, CreateOptions::default()).await?;
+        self.write_file_internal(path, content.to_vec(), false)
     }
 
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {

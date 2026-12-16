@@ -60,10 +60,16 @@ development extension with a marketplace version. If an extension changes
 during a sync and the upload fails, wait for the change to finish and choose
 **Sync to Remote** again.
 
-Each remote workspace has its own extension cache. The next sync removes
-extensions you uninstalled locally from that workspace, even after the remote
-server restarts. It leaves other workspaces, older shared caches, modified
-folders, and files created by extensions in their work folders alone.
+The first sync creates a random cache key for this workspace in your local
+workspace database. The remote server uses the same cache when you reopen
+the workspace from **Recent Projects**. If the server is too old to support
+separate workspace caches, update it before syncing.
+
+The next sync removes extensions you uninstalled locally from this workspace,
+even after the remote server restarts. It leaves other workspaces, older
+shared caches, modified folders, and extension work files alone. Deleting
+the local workspace record also discards its key. Reopening it then starts
+a new cache without deleting the old one.
 
 ## Installation location
 

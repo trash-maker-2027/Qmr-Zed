@@ -1,13 +1,13 @@
 pub mod wit;
 
-use crate::capability_granter::CapabilityGranter;
+use crate::capability_granter::{CapabilityGranter, GrantedCapabilities};
 use crate::{ExtensionManifest, ExtensionSettings};
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use extension::{
-    CodeLabel, Command, Completion, ContextServerConfiguration, ExtensionCapability,
-    ExtensionHostProxy, KeyValueStoreDelegate, ProjectDelegate, SlashCommand,
-    SlashCommandArgumentCompletion, SlashCommandOutput, Symbol, WorktreeDelegate,
+    CodeLabel, Command, Completion, ContextServerConfiguration, ExtensionHostProxy,
+    KeyValueStoreDelegate, ProjectDelegate, SlashCommand, SlashCommandArgumentCompletion,
+    SlashCommandOutput, Symbol, WorktreeDelegate,
 };
 use fs::Fs;
 use futures::future::LocalBoxFuture;
@@ -27,7 +27,7 @@ use managed_resources::{ExtensionOperation, ManagedResourceStore, ResourcePermis
 use moka::sync::Cache;
 use release_channel::ReleaseChannel;
 use semver::Version;
-use settings::Settings;
+use settings::{Settings, SettingsStore};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -51,7 +51,7 @@ pub struct WasmHost {
     fs: Arc<dyn Fs>,
     pub work_dir: PathBuf,
     /// The capabilities granted to extensions running on the host.
-    pub(crate) granted_capabilities: Vec<ExtensionCapability>,
+    pub(crate) granted_capabilities: GrantedCapabilities,
     _main_thread_message_task: Task<()>,
     main_thread_message_tx: mpsc::UnboundedSender<MainThreadCall>,
 }
@@ -536,14 +536,24 @@ impl WasmHost {
         work_dir: PathBuf,
         cx: &mut App,
     ) -> Arc<Self> {
+        // The first desktop settings snapshot can arrive after remote startup.
+        // Running WASM instances must also see subsequent revocations.
+        let granted_capabilities = GrantedCapabilities::from(
+            ExtensionSettings::get_global(cx)
+                .granted_capabilities
+                .clone(),
+        );
+        let settings_subscription = cx.observe_global::<SettingsStore>({
+            let grants = granted_capabilities.clone();
+            move |cx| grants.update(&ExtensionSettings::get_global(cx).granted_capabilities)
+        });
         let (tx, mut rx) = mpsc::unbounded::<MainThreadCall>();
         let task = cx.spawn(async move |cx| {
+            let _settings_subscription = settings_subscription;
             while let Some(message) = rx.next().await {
                 message(cx).await;
             }
         });
-
-        let extension_settings = ExtensionSettings::get_global(cx);
 
         Arc::new(Self {
             engine: wasm_engine(cx.background_executor()),
@@ -553,7 +563,7 @@ impl WasmHost {
             managed_resources,
             proxy,
             release_channel: ReleaseChannel::global(cx),
-            granted_capabilities: extension_settings.granted_capabilities.clone(),
+            granted_capabilities,
             _main_thread_message_task: task,
             main_thread_message_tx: tx,
         })

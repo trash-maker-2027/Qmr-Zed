@@ -184,9 +184,12 @@ pub fn is_version_compatible(
 
 pub type RemoteSyncTask = Shared<Task<Result<(), Arc<anyhow::Error>>>>;
 
-struct ReloadRequest {
-    modified: Option<Arc<str>>,
-    completion: Option<oneshot::Sender<()>>,
+enum ReloadRequest {
+    Reload {
+        modified: Option<Arc<str>>,
+        completion: Option<oneshot::Sender<()>>,
+    },
+    WaitForIndex(oneshot::Sender<()>),
 }
 
 pub struct ExtensionStore {
@@ -205,7 +208,6 @@ pub struct ExtensionStore {
     pub wasm_extensions: Vec<(Arc<ExtensionManifest>, WasmExtension)>,
     pub tasks: Vec<Task<()>>,
     remote_syncs: HashMap<EntityId, RemoteSyncTask>,
-    pending_reload: Shared<Task<()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -413,7 +415,6 @@ impl ExtensionStore {
             tasks: Vec::new(),
 
             remote_syncs: HashMap::default(),
-            pending_reload: Task::ready(()).shared(),
         };
 
         // The extensions store maintains an index file, which contains a complete
@@ -484,9 +485,20 @@ impl ExtensionStore {
                         }
                         request = reload_rx.next() => {
                             let Some(request) = request else { break; };
-                            completions.extend(request.completion);
+                            let (modified, completion) = match request {
+                                ReloadRequest::WaitForIndex(completion) => {
+                                    if index_changed {
+                                        completions.push(completion);
+                                    } else {
+                                        completion.send(()).ok();
+                                    }
+                                    continue;
+                                }
+                                ReloadRequest::Reload { modified, completion } => (modified, completion),
+                            };
+                            completions.extend(completion);
                             this.update(cx, |this, _cx| {
-                                this.modified_extensions.extend(request.modified);
+                                this.modified_extensions.extend(modified);
                             })?;
                             index_changed = true;
                             debounce_timer = cx.background_executor().timer(RELOAD_DEBOUNCE_DURATION).fuse()
@@ -527,7 +539,7 @@ impl ExtensionStore {
                                 && components.next().is_none();
                             let modified = (!metadata_only).then(|| extension_id.into());
                             reload_tx
-                                .unbounded_send(ReloadRequest {
+                                .unbounded_send(ReloadRequest::Reload {
                                     modified,
                                     completion: None,
                                 })
@@ -548,18 +560,15 @@ impl ExtensionStore {
     ) -> impl Future<Output = ()> + use<> {
         let (tx, rx) = oneshot::channel();
         self.reload_tx
-            .unbounded_send(ReloadRequest {
+            .unbounded_send(ReloadRequest::Reload {
                 modified: modified_extension,
                 completion: Some(tx),
             })
             .expect("reload task exited");
-        self.pending_reload = cx
-            .spawn(async move |_, _| {
-                rx.await.ok();
-            })
-            .shared();
         cx.emit(Event::StartedReloading);
-        self.pending_reload.clone()
+        async move {
+            rx.await.ok();
+        }
     }
 
     fn extensions_dir(&self) -> PathBuf {
@@ -1859,9 +1868,10 @@ impl ExtensionStore {
 
     /// Sync exactly once, and only to the host selected by the user. Neither
     /// reconnecting nor changing the local index authorizes a new upload.
-    pub fn sync_to_remote(
+    pub fn sync_to_remote_workspace(
         &mut self,
         client: &Entity<RemoteClient>,
+        workspace_cache_id: impl Future<Output = Result<[u8; 16]>> + 'static,
         cx: &mut Context<Self>,
     ) -> RemoteSyncTask {
         let id = client.entity_id();
@@ -1869,11 +1879,19 @@ impl ExtensionStore {
             return task.clone();
         }
         let client = client.downgrade();
-        let pending_reload = self.pending_reload.clone();
+        // Join the same queue as the watcher, including changes still in
+        // the debounce interval. An idle index doesn't need a new scan.
+        let (completion, ready) = oneshot::channel();
+        self.reload_tx
+            .unbounded_send(ReloadRequest::WaitForIndex(completion))
+            .log_err();
         let task = cx
             .spawn(async move |this, cx| {
-                pending_reload.await;
-                let result = Self::sync_extensions_to_remote(&this, client, cx).await;
+                let result = async {
+                    ready.await.context("extension index unavailable")?;
+                    Self::sync_extensions_to_remote(&this, client, workspace_cache_id, cx).await
+                }
+                .await;
                 this.update(cx, |store, cx| {
                     store.remote_syncs.remove(&id);
                     cx.notify();
@@ -1890,6 +1908,7 @@ impl ExtensionStore {
     async fn sync_extensions_to_remote(
         this: &WeakEntity<Self>,
         client: WeakEntity<RemoteClient>,
+        workspace_cache_id: impl Future<Output = Result<[u8; 16]>>,
         cx: &mut AsyncApp,
     ) -> Result<()> {
         anyhow::ensure!(
@@ -1897,6 +1916,12 @@ impl ExtensionStore {
                 == ConnectionState::Connected,
             "the remote project is not connected"
         );
+        // An older server would ignore the key and reconcile a shared directory.
+        anyhow::ensure!(
+            client.read_with(cx, |client, _| client.supports_workspace_extension_sync())?,
+            "update the remote server before syncing extensions to this workspace"
+        );
+        let workspace_cache_id = workspace_cache_id.await?;
         let entries = this.update(cx, |this, _cx| {
             this.extension_index
                 .extensions_to_sync_to_remote()
@@ -1924,6 +1949,7 @@ impl ExtensionStore {
         let request = client.update(cx, |client, _cx| {
             client.proto_client().request(proto::SyncExtensions {
                 extensions: extensions.clone(),
+                workspace_cache_id: workspace_cache_id.to_vec(),
             })
         })?;
         let response = with_remote_sync_timeout(

@@ -6435,6 +6435,22 @@ impl Workspace {
         self.database_id
     }
 
+    pub fn remote_extension_cache_id(
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Result<[u8; 16]>> + use<> {
+        let db = WorkspaceDb::global(cx);
+        let workspace_id = self.database_id;
+        async move {
+            let id = workspace_id.context("remote workspace is not saved")?;
+            let cache_id = db
+                .remote_extension_cache_id(id)
+                .await?
+                .context("remote workspace is no longer saved")?;
+            Ok(cache_id.into_bytes())
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_database_id(&mut self, id: WorkspaceId) {
         self.database_id = Some(id);

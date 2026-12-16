@@ -27,6 +27,8 @@ message Extension {
 
 message SyncExtensions {
   repeated Extension extensions = 1;
+  // A per-workspace key, independent of the temporary connection identifier.
+  bytes workspace_cache_id = 2;
 }
 
 message SyncExtensionsResponse {

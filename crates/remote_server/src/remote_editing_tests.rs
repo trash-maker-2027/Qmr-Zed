@@ -69,6 +69,65 @@ use util::{
 };
 
 #[gpui::test]
+async fn test_remote_extension_sync_requires_a_workspace_cache(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let client = project.read_with(cx, |project, cx| {
+        project.remote_client().unwrap().read(cx).proto_client()
+    });
+    client
+        .request(proto::SyncExtensions::default())
+        .await
+        .expect_err("a temporary setup connection cannot own a persistent cache");
+    let sync = |id: u8| proto::SyncExtensions {
+        workspace_cache_id: vec![id; 16],
+        ..Default::default()
+    };
+    assert!(client.request(sync(0)).await.is_err());
+    assert!(!fs.is_dir(paths::remote_extension_caches_dir()).await);
+    let first = client.request(sync(1)).await.unwrap();
+    assert!(fs.is_dir(Path::new(&first.tmp_dir)).await);
+    client
+        .request(sync(2))
+        .await
+        .expect_err("one server cannot switch workspaces during a sync");
+    assert_eq!(
+        client.request(sync(1)).await.unwrap().tmp_dir,
+        first.tmp_dir
+    );
+}
+
+#[gpui::test]
+async fn test_remote_extension_sync_does_not_use_the_connection_number(
+    cx: &mut TestAppContext,
+    first_server: &mut TestAppContext,
+    second_server: &mut TestAppContext,
+    reopened_server: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(first_server.executor());
+    let mut cache_paths = Vec::new();
+    for (server, id) in [(first_server, 1), (second_server, 2), (reopened_server, 1)] {
+        let (project, _headless) = init_test(&fs, cx, server).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let response = client
+            .request(proto::SyncExtensions {
+                workspace_cache_id: vec![id; 16],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        cache_paths.push(response.tmp_dir);
+    }
+    assert_ne!(cache_paths[0], cache_paths[1]);
+    assert_eq!(cache_paths[0], cache_paths[2]);
+}
+
+#[gpui::test]
 async fn test_basic_remote_editing(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
     let fs = FakeFs::new(server_cx.executor());
     fs.insert_tree(

@@ -420,7 +420,8 @@ impl HeadlessExtensionStore {
                 removal.log_err();
             }
 
-            remove_cached_extension(&fs, &path, cx).await
+            verify_cache_removal(&fs, &path, cx).await?;
+            remove_cached_extension(&fs, &path).await
         })
     }
 
@@ -485,13 +486,16 @@ impl HeadlessExtensionStore {
                 )
                 .await?;
 
-                fs.atomic_write(
-                    tmp_path.join(INSTALL_RECEIPT),
-                    serde_json::to_string(&receipt)?,
+                // The directory rename publishes the receipt with the payload.
+                // No receipt may already exist in a client upload.
+                fs.write_new(
+                    &tmp_path.join(INSTALL_RECEIPT),
+                    &serde_json::to_vec(&receipt)?,
                 )
                 .await?;
+                verify_cache_removal(&fs, &path, cx).await?;
                 installed_dir_touched = true;
-                remove_cached_extension(&fs, &path, cx).await?;
+                remove_cached_extension(&fs, &path).await?;
                 fs.rename(
                     &tmp_path,
                     &path,
@@ -740,7 +744,7 @@ async fn cached_extensions(
     Ok(cached)
 }
 
-async fn remove_cached_extension(fs: &Arc<dyn Fs>, path: &Path, cx: &AsyncApp) -> Result<()> {
+async fn verify_cache_removal(fs: &Arc<dyn Fs>, path: &Path, cx: &AsyncApp) -> Result<()> {
     if fs.metadata(path).await?.is_none() {
         return Ok(());
     }
@@ -752,6 +756,10 @@ async fn remove_cached_extension(fs: &Arc<dyn Fs>, path: &Path, cx: &AsyncApp) -
         receipt.content_fingerprint == Some(fingerprint_directory(fs, path, cx).await?),
         "not removing a modified extension folder: {path:?}"
     );
+    Ok(())
+}
+
+async fn remove_cached_extension(fs: &Arc<dyn Fs>, path: &Path) -> Result<()> {
     fs.remove_dir(
         path,
         RemoveOptions {

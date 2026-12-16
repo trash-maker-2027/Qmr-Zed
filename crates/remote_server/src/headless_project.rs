@@ -63,7 +63,9 @@ pub struct HeadlessProject {
     pub settings_observer: Entity<SettingsObserver>,
     pub next_entry_id: Arc<AtomicUsize>,
     pub languages: Arc<LanguageRegistry>,
-    pub extensions: Entity<HeadlessExtensionStore>,
+    extensions: Option<Entity<HeadlessExtensionStore>>,
+    extension_host_proxy: Arc<ExtensionHostProxy>,
+    http_client: Arc<dyn HttpClient>,
     pub git_store: Entity<GitStore>,
     pub environment: Entity<ProjectEnvironment>,
     pub profiling_collector: gpui::ProfilingCollector,
@@ -157,16 +159,7 @@ impl HeadlessProject {
         })
     }
 
-    pub fn new(state: HeadlessAppState, init_worktree_trust: bool, cx: &mut Context<Self>) -> Self {
-        Self::new_with_extension_dir(
-            state,
-            paths::remote_extensions_dir().clone(),
-            init_worktree_trust,
-            cx,
-        )
-    }
-
-    pub(super) fn new_with_extension_dir(
+    pub fn new(
         HeadlessAppState {
             session,
             fs,
@@ -176,7 +169,6 @@ impl HeadlessProject {
             extension_host_proxy: proxy,
             startup_time,
         }: HeadlessAppState,
-        extension_dir: PathBuf,
         init_worktree_trust: bool,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -296,15 +288,6 @@ impl HeadlessProject {
         })
         .detach();
 
-        let extensions = HeadlessExtensionStore::new(
-            fs.clone(),
-            http_client.clone(),
-            extension_dir,
-            proxy,
-            managed_resources.clone(),
-            cx,
-        );
-
         // local_machine -> ssh handlers
         session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &worktree_store);
         session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &buffer_store);
@@ -340,14 +323,8 @@ impl HeadlessProject {
         session.add_entity_request_handler(BufferStore::handle_update_buffer);
         session.add_entity_message_handler(BufferStore::handle_close_buffer);
 
-        session.add_request_handler(
-            extensions.downgrade(),
-            HeadlessExtensionStore::handle_sync_extensions,
-        );
-        session.add_request_handler(
-            extensions.downgrade(),
-            HeadlessExtensionStore::handle_install_extension,
-        );
+        session.add_request_handler(cx.weak_entity(), Self::handle_sync_extensions);
+        session.add_request_handler(cx.weak_entity(), Self::handle_install_extension);
 
         session.add_request_handler(cx.weak_entity(), Self::handle_spawn_kernel);
         session.add_request_handler(cx.weak_entity(), Self::handle_kill_kernel);
@@ -424,7 +401,9 @@ impl HeadlessProject {
             lsp_store,
 
             languages,
-            extensions,
+            extensions: None,
+            extension_host_proxy: proxy,
+            http_client,
             git_store,
             environment,
             profiling_collector: gpui::ProfilingCollector::new(startup_time),
@@ -605,6 +584,58 @@ impl HeadlessProject {
             }
             _ => {}
         }
+    }
+
+    async fn handle_sync_extensions(
+        this: Entity<Self>,
+        message: TypedEnvelope<proto::SyncExtensions>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::SyncExtensionsResponse> {
+        // The folder picker can keep a setup-N session after it opens a
+        // workspace. Bind the store on the first explicit sync, not at startup.
+        let cache_id = uuid::Uuid::from_slice(&message.payload.workspace_cache_id)
+            .context("missing or invalid extension workspace cache ID")?;
+        anyhow::ensure!(!cache_id.is_nil(), "invalid extension workspace cache ID");
+        let root = paths::remote_extension_caches_dir();
+        let fs = this.read_with(&cx, |this, _| this.fs.clone());
+        if let Some(metadata) = fs.metadata(root).await? {
+            anyhow::ensure!(
+                metadata.is_dir && !metadata.is_symlink,
+                "invalid extension cache root"
+            );
+        }
+        let extension_dir = root.join(cache_id.simple().to_string());
+        let extensions = this.update(&mut cx, |this, cx| {
+            if let Some(store) = &this.extensions {
+                anyhow::ensure!(
+                    store.read(cx).extension_dir == extension_dir,
+                    "extension sync is already bound to another workspace"
+                );
+                return Ok(store.clone());
+            }
+            let store = HeadlessExtensionStore::new(
+                fs,
+                this.http_client.clone(),
+                extension_dir,
+                this.extension_host_proxy.clone(),
+                this.managed_resources.clone(),
+                cx,
+            );
+            this.extensions = Some(store.clone());
+            Ok(store)
+        })?;
+        HeadlessExtensionStore::handle_sync_extensions(extensions, message, cx).await
+    }
+
+    async fn handle_install_extension(
+        this: Entity<Self>,
+        message: TypedEnvelope<proto::InstallExtension>,
+        cx: AsyncApp,
+    ) -> Result<proto::Ack> {
+        let extensions = this
+            .read_with(&cx, |this, _| this.extensions.clone())
+            .context("sync extensions before uploading to this workspace")?;
+        HeadlessExtensionStore::handle_install_extension(extensions, message, cx).await
     }
 
     pub async fn handle_add_worktree(

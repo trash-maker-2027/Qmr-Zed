@@ -1055,6 +1055,14 @@ impl RemoteClient {
         self.client.clone().into()
     }
 
+    pub fn supports_workspace_extension_sync(&self) -> bool {
+        self.client
+            .wait_for_remote_started()
+            .peek()
+            .and_then(Option::as_ref)
+            .is_some_and(|started| started.supports_workspace_extension_sync)
+    }
+
     pub fn connection_options(&self) -> RemoteConnectionOptions {
         self.connection_options.clone()
     }
@@ -1603,6 +1611,7 @@ impl ChannelClient {
         let handshake_id = self.next_message_id.fetch_add(1, SeqCst);
         let envelope = proto::RemoteStarted {
             supports_resource_policy_status: true,
+            supports_workspace_extension_sync: true,
         }
         .into_envelope(handshake_id, None, None);
         self.outgoing_tx.lock().unbounded_send(envelope)?;

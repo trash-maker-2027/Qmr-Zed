@@ -628,9 +628,6 @@ pub fn execute_run(
     write_pid_file(&pid_file, pid)
         .with_context(|| format!("failed to write pid file: {pid_file:?}"))?;
 
-    // A workspace keeps its server state across restarts. Do not reconcile
-    // its extension list against another workspace's files on the same host.
-    let extension_dir = pid_file.with_file_name("extensions");
     let listeners = ServerListeners::new(stdin_socket, stdout_socket, stderr_socket)?;
 
     rayon::ThreadPoolBuilder::new()
@@ -721,7 +718,7 @@ pub fn execute_run(
             languages.set_language_server_download_dir(paths::languages_dir().clone());
             let languages = Arc::new(languages);
 
-            HeadlessProject::new_with_extension_dir(
+            HeadlessProject::new(
                 HeadlessAppState {
                     session: session.clone(),
                     fs,
@@ -731,7 +728,6 @@ pub fn execute_run(
                     extension_host_proxy,
                     startup_time,
                 },
-                extension_dir,
                 true,
                 cx,
             )

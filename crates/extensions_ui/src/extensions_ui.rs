@@ -1166,7 +1166,11 @@ impl ExtensionsPage {
                 .disabled(syncing)
                 .tooltip(Tooltip::localized_text("Send the installed language extensions, including development extensions, to this remote project."))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let sync = this.extension_store.update(cx, |store, cx| store.sync_to_remote(&client, cx));
+                    let Some(workspace) = this.workspace.upgrade() else { return };
+                    let cache_id = workspace.read(cx).remote_extension_cache_id(cx);
+                    let sync = this.extension_store.update(cx, |store, cx| {
+                        store.sync_to_remote_workspace(&client, cache_id, cx)
+                    });
                     let workspace = this.workspace.clone();
                     cx.spawn(async move |_, cx| {
                         let result = sync.await;

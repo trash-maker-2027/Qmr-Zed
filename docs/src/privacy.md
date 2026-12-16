@@ -39,9 +39,11 @@ its own network requests. Even `node --version` can trigger a download if you
 use a version manager, so extensions need permission to run that check. Only
 run tools you trust.
 
-In a remote workspace, **Sync to Remote** sends language extensions and
-their dependencies, including development extensions, to that remote host.
-Connecting or reconnecting does not start a sync.
+In a remote workspace, **Sync to Remote** sends a workspace-specific cache
+key, the list of language extensions and their dependencies, and any missing
+packages to that remote host. This includes development extensions. The
+key isn't shared with the marketplace. Connecting or reconnecting doesn't
+start a sync.
 
 ## Other connections
 
