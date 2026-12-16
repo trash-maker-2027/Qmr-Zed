@@ -5580,10 +5580,14 @@ impl BackgroundScanner {
         }
 
         let mut state = self.state.lock().await;
-        // Ids are only reused from removed entries and from children loaded
-        // earlier. The initial scan has neither, so it skips the lookups.
-        let may_reuse_entry_ids = !state.removed_entries.is_empty()
-            || state.snapshot.child_entries(&job.path).next().is_some();
+        let has_loaded_children = state.snapshot.child_entries(&job.path).next().is_some();
+        // A scanner restart also enters InitialScan, but may already have a
+        // full tree. Only compare preloaded files on the first pass.
+        if has_loaded_children && state.snapshot.completed_scan_id == 0 && !job.is_external {
+            self.reconcile_early_renames(&mut state, &job.path, &new_entries)
+                .await;
+        }
+        let may_reuse_entry_ids = !state.removed_entries.is_empty() || has_loaded_children;
         // Identify any subdirectories that should not be scanned.
         let mut job_ix = 0;
         for entry in &mut new_entries {
@@ -5619,6 +5623,52 @@ impl BackgroundScanner {
         }
 
         Ok(())
+    }
+
+    // A foreground open can load a file before read_dir finishes. If it was
+    // renamed meanwhile, publishing both paths would give the destination a
+    // second ID, and the queued watcher events would keep that ID instead.
+    async fn reconcile_early_renames(
+        &self,
+        state: &mut BackgroundScannerState,
+        parent: &RelPath,
+        entries: &[Entry],
+    ) {
+        let mut by_inode = HashMap::<u64, SmallVec<[&Entry; 2]>>::default();
+        for old in state.snapshot.child_entries(parent) {
+            by_inode.entry(old.inode).or_default().push(old);
+        }
+        for entry in entries {
+            if let Some(matches) = by_inode.get_mut(&entry.inode) {
+                matches.push(entry);
+            }
+        }
+        let mut sources = Vec::new();
+        for matches in by_inode.into_values() {
+            // A symlink or a second hard link is not a rename.
+            let [old, new] = matches.as_slice() else {
+                continue;
+            };
+            if old.is_file()
+                && new.is_file()
+                && !old.is_fifo
+                && !new.is_fifo
+                && old.canonical_path.is_none()
+                && new.canonical_path.is_none()
+                && old.mtime.is_some()
+                && old.mtime == new.mtime
+                && old.path != new.path
+                && state.snapshot.entry_for_path(&new.path).is_none()
+            {
+                sources.push(old.path.clone());
+            }
+        }
+        for path in sources {
+            let source = state.snapshot.absolutize(&path);
+            if matches!(self.fs.metadata(&source).await, Ok(None)) {
+                state.remove_path_from_snapshot_and_unwatch(&path, self.watcher.as_ref(), true);
+            }
+        }
     }
 
     /// All list arguments should be sorted before calling this function
