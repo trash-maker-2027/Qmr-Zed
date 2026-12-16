@@ -345,7 +345,12 @@ pub fn migrate_terminal_keymap(value: &mut Value) -> Result<()> {
                 !name.contains("EditPrediction")
                     && !matches!(
                         name,
-                        "git::GenerateCommitMessage"
+                        "editor::AcceptPartialCopilotSuggestion"
+                            | "feedback::EmailZed"
+                            | "zed::GetMerch"
+                            | "zed::OpenStatusPage"
+                            | "zed::AcpRegistry"
+                            | "git::GenerateCommitMessage"
                             | "git::ReviewDiff"
                             | "workspace::UseAgenticLayout"
                             | "workspace::UseClassicLayout"
@@ -381,6 +386,30 @@ pub fn migrate_terminal_keymap(value: &mut Value) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn removed_actions_cannot_apply_diffs_or_shadow_existing_bindings() {
+        let input = r#"[{"bindings": {
+            "ctrl-a": "editor::AcceptPartialCopilotSuggestion",
+            "ctrl-b": ["editor::AcceptPartialCopilotSuggestion", {}],
+            "ctrl-c": "editor::ApplyAllDiffHunks",
+            "ctrl-d": "feedback::EmailZed",
+            "ctrl-e": "zed::GetMerch",
+            "ctrl-f": "zed::OpenStatusPage",
+            "ctrl-g": "zed::AcpRegistry",
+            "ctrl-h": "feedback::FileBugReport"
+        }}]"#;
+        let migrated = crate::migrate_keymap(input).unwrap().unwrap();
+        let value: Value = settings_json::parse_json_with_comments(&migrated).unwrap();
+        assert_eq!(
+            value[0]["bindings"],
+            json!({
+                "ctrl-c": "editor::ApplyAllDiffHunks",
+                "ctrl-h": "feedback::FileBugReport"
+            })
+        );
+        assert_eq!(crate::migrate_keymap(&migrated).unwrap(), None);
+    }
 
     #[test]
     fn complete_settings_migration_preserves_comments_and_terminal_layout() {

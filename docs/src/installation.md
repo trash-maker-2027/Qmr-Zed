@@ -1,130 +1,64 @@
 ---
-title: Install Zed - macOS, Linux, Windows
-description: Download and install Zed on macOS, Linux, or Windows. Includes Homebrew, direct download, and package manager options.
+title: Installing QMR Zed
+description: Install QMR Zed on Windows or Linux and locate its CLI, settings, and application data.
 ---
 
-# Installing Zed
+# Installing QMR Zed
 
-## Download Zed
+Download a stable or preview build from [QMR Zed releases](https://github.com/trash-maker-2027/Qmr-Zed/releases).
+The installer, packages, and remote servers published by the upstream Zed
+project are for a different application.
 
-### macOS
+## Windows
 
-Get the latest stable builds via [the download page](https://zed.dev/download). If you want to download our preview build, you can find it on its [releases page](https://zed.dev/releases/preview). After the first manual installation, Zed will periodically check for install updates.
+Run `QMRZed-x86_64.exe`. The installer adds `QMRZed.exe`, a `qmrzed` command
+in its `bin` directory, and Explorer integration. Reopen your terminal after
+installation. If the command isn't found, check the installation directory's
+`bin` entry in your PATH.
 
-You can also install Zed stable via Homebrew:
+See [Windows](./windows.md) for graphics, shell, and SSH troubleshooting.
 
-```sh
-brew install --cask zed
-```
+## Linux
 
-As well as Zed preview:
+The x86_64 client archive is named `zed-linux-x86_64.tar.gz` for compatibility
+with the fork's release workflow. The stable bundle extracts to `qmrzed.app`
+and the preview to `qmrzed-preview.app`. The CLI and editor must stay together
+inside that bundle.
 
-```sh
-brew install --cask zed@preview
-```
-
-### Windows
-
-Get the latest stable builds via [the download page](https://zed.dev/download). If you want to download our preview build, you can find it on its [releases page](https://zed.dev/releases/preview). After the first manual installation, Zed will periodically check for install updates.
-
-Additionally, you can install Zed using winget:
-
-```sh
-winget install -e --id ZedIndustries.Zed
-```
-
-### Linux
-
-For most Linux users, the easiest way to install Zed is through our installation script:
+From a checkout of the matching QMR Zed version, use the installer with your
+downloaded archive:
 
 ```sh
-curl -f https://zed.dev/install.sh | sh
+QMR_ZED_BUNDLE_PATH="$HOME/Downloads/zed-linux-x86_64.tar.gz" sh script/install.sh
 ```
 
-You can now optionally specify a **version** of Zed to install using the `ZED_VERSION` environment variable:
+For a preview, set `QMR_ZED_CHANNEL=preview` as well. Without a local archive,
+`sh script/install.sh` downloads the latest stable release from the fork and
+compares its SHA-256 checksum with `SHA256SUMS.txt`. For a tagged preview,
+set both `QMR_ZED_CHANNEL=preview` and `QMR_ZED_VERSION` to the desired version.
 
-```sh
-# Install the latest stable version (default)
-curl -f https://zed.dev/install.sh | sh
+Add `~/.local/bin` to your PATH. Run `qmrzed` for stable or `qmrzed-preview`
+for preview. See [Linux](./linux.md) for troubleshooting.
 
-# Install a specific version
-curl -f https://zed.dev/install.sh | ZED_VERSION=0.216.0 sh
-```
+## Other platforms
 
-To install the preview build, which receives updates about a week ahead of stable:
+The fork's release workflow publishes x86_64 builds for Windows and Linux.
+For other platforms, see [Building from source](./development.md).
 
-```sh
-curl -f https://zed.dev/install.sh | ZED_CHANNEL=preview sh
-```
+## Data directories
 
-This script supports `x86_64` and `AArch64`, as well as common Linux distributions: Ubuntu, Arch, Debian, RedHat, CentOS, Fedora, and more.
+| Platform | Settings directory        | Application data                       |
+| -------- | ------------------------- | -------------------------------------- |
+| Windows  | `%APPDATA%\QMRZed`        | `%LOCALAPPDATA%\QMRZed`                |
+| Linux    | `$XDG_CONFIG_HOME/qmrzed` | `$XDG_DATA_HOME/qmrzed`                |
+| macOS    | `~/.config/qmrzed`        | `~/Library/Application Support/QMRZed` |
 
-If Zed is installed using this installation script, it can be uninstalled at any time by running the shell command `zed --uninstall`. The shell will then prompt you whether you'd like to keep your preferences or delete them. After making a choice, you should see a message that Zed was successfully uninstalled.
+The usual Linux defaults are `~/.config/qmrzed` and `~/.local/share/qmrzed`.
+Use {#action zed::OpenSettingsFile} to find your active settings file.
+The default log file is `logs/QMRZed.log` under application data, or
+`~/Library/Logs/QMRZed/QMRZed.log` on macOS.
 
-If this script is insufficient for your use case, you run into problems running Zed, or there are errors in uninstalling Zed, please see our [Linux-specific documentation](./linux.md).
-
-## System Requirements
-
-### macOS
-
-Zed supports the following macOS releases:
-
-| Version       | Codename | Apple Status   | Zed Status          |
-| ------------- | -------- | -------------- | ------------------- |
-| macOS 26.x    | Tahoe    | Supported      | Supported           |
-| macOS 15.x    | Sequoia  | Supported      | Supported           |
-| macOS 14.x    | Sonoma   | Supported      | Supported           |
-| macOS 13.x    | Ventura  | Supported      | Supported           |
-| macOS 12.x    | Monterey | EOL 2024-09-16 | Supported           |
-| macOS 11.x    | Big Sur  | EOL 2023-09-26 | Partially Supported |
-| macOS 10.15.x | Catalina | EOL 2022-09-12 | Partially Supported |
-
-The macOS releases labelled "Partially Supported" (Big Sur and Catalina) do not support screen sharing via Zed Collaboration. These features use the [LiveKit SDK](https://livekit.io) which relies upon [ScreenCaptureKit.framework](https://developer.apple.com/documentation/screencapturekit/) only available on macOS 12 (Monterey) and newer.
-
-#### Mac Hardware
-
-Zed supports machines with Intel (x86_64) or Apple (aarch64) processors that meet the above macOS requirements:
-
-- MacBook Pro (Early 2015 and newer)
-- MacBook Air (Early 2015 and newer)
-- MacBook (Early 2016 and newer)
-- Mac Mini (Late 2014 and newer)
-- Mac Pro (Late 2013 or newer)
-- iMac (Late 2015 and newer)
-- iMac Pro (all models)
-- Mac Studio (all models)
-
-### Linux
-
-Zed supports 64-bit Intel/AMD (x86_64) and 64-bit Arm (aarch64) processors.
-
-Zed requires a Vulkan 1.3 driver and the following desktop portals:
-
-- `org.freedesktop.portal.FileChooser`
-- `org.freedesktop.portal.OpenURI`
-- `org.freedesktop.portal.Secret` or `org.freedesktop.Secrets`
-
-### Windows
-
-Zed supports the following Windows releases:
-| Version | Zed Status |
-| ------------------------- | ------------------- |
-| Windows 11, version 22H2 and later | Supported |
-| Windows 10, version 1903 and later | Supported |
-
-A 64-bit operating system is required to run Zed.
-
-#### Windows Hardware
-
-Zed supports machines with x64 (Intel, AMD) or Arm64 (Qualcomm) processors that meet the following requirements:
-
-- Graphics: A GPU that supports DirectX 11 (most PCs from 2012+).
-- Driver: Current NVIDIA/AMD/Intel/Qualcomm driver (not the Microsoft Basic Display Adapter).
-
-### FreeBSD
-
-Not yet available as an official download. Can be built [from source](./development/freebsd.md).
-
-### Web
-
-Not supported at this time. See our [Platform Support issue](https://github.com/zed-industries/zed/issues/5391).
+Stable and preview use the same user directories by default. To try a build
+with separate settings, extensions, and workspace history, supply a different
+directory with [`--user-data-dir`](./reference/cli.md#--user-data-dir-dir).
+Project settings remain in `.zed/settings.json`.

@@ -40,14 +40,14 @@ The docs use a custom preprocessor (`docs_preprocessor`) that expands special co
 
 | Syntax                      | Purpose                               | Example                       |
 | --------------------------- | ------------------------------------- | ----------------------------- |
-| {#kb action::ActionName}    | Keybinding for action                 | {#kb agent::ToggleFocus}      |
-| {#action agent::ActionName} | Action reference (renders as command) | {#action agent::OpenSettings} |
+| {#kb namespace::Name} | Keybinding for action | {#kb editor::Format} |
+| {#action namespace::Name} | Action reference (renders as command) | {#action zed::OpenSettings} |
 
 **Rules:**
 
 - Always use preprocessor syntax for keybindings instead of hardcoding
 - Action names use `snake_case` in the namespace, `PascalCase` for the action
-- Common namespaces: `agent::`, `editor::`, `assistant::`, `vim::`
+- Common namespaces: `zed::`, `editor::`, `workspace::`, `vim::`
 
 ### Formatting Requirements
 
@@ -71,14 +71,14 @@ Use `{#anchor-id}` syntax for linkable section headers:
 ```markdown
 ## Getting Started {#getting-started}
 
-### Custom Models {#anthropic-custom-models}
+### Changing Kernels {#changing-kernels}
 ```
 
 Anchor IDs should be:
 
 - Lowercase with hyphens
 - Unique within the page
-- Descriptive (can include parent context like `anthropic-custom-models`)
+- Descriptive (can include parent context like `terminal-line-height`)
 
 ### Code Block Annotations
 
@@ -87,7 +87,7 @@ Use annotations after the language identifier to indicate file context:
 ```markdown
 \`\`\`json [settings]
 {
-"agent": { ... }
+"display_language": "en"
 }
 \`\`\`
 
@@ -114,27 +114,27 @@ Use bold labels for callouts:
 
 ### Image References
 
-Images are hosted externally. Reference format:
+Use an explicit link for externally hosted examples:
 
 ```markdown
-![Alt text description](https://zed.dev/img/path/to/image.webp)
+[Upstream example](https://example.org/image.webp)
 ```
 
 ### Cross-Linking
 
-- Relative links for same-directory: `[Agent Panel](./agent-panel.md)`
-- With anchors: `[Custom Models](./llm-providers.md#anthropic-custom-models)`
-- Parent directory: `[Telemetry](../telemetry.md)`
+- Relative links for same-directory: `[Project Panel](./project-panel.md)`
+- With anchors: `[Settings files](./configuring-zed.md#settings-files)`
+- Parent directory: `[Privacy and network access](../privacy.md)`
 
 ## Voice and Tone
 
 ### Core Principles
 
-- **Practical over promotional**: Focus on what users can do, not on selling Zed. Avoid marketing language like "powerful," "revolutionary," or "best-in-class."
-- **Honest about limitations**: When Zed lacks a feature or doesn't match another tool's depth, say so directly. Pair limitations with workarounds or alternative workflows.
+- **Practical over promotional**: Focus on what users can do, not on selling QMR Zed. Avoid marketing language like "powerful," "revolutionary," or "best-in-class."
+- **Honest about limitations**: When QMR Zed lacks a feature or doesn't match another tool's depth, say so directly. Pair limitations with workarounds or alternative workflows.
 - **Direct and concise**: Use short sentences. Get to the point. Developers are scanning, not reading novels.
 - **Second person**: Address the reader as "you." Avoid "the user" or "one."
-- **Present tense**: "Zed opens the file" not "Zed will open the file."
+- **Present tense**: "QMR Zed opens the file" not "QMR Zed will open the file."
 
 ### What to Avoid
 
@@ -160,13 +160,13 @@ Or add this to your settings.json:
 ### Bad: Wordy and promotional
 
 ```
-Zed provides a powerful and seamless formatting experience. Simply navigate to the settings and you'll find the format_on_save option which enables Zed's incredible auto-formatting capabilities.
+QMR Zed provides a powerful and seamless formatting experience. Simply navigate to the settings and you'll find the format_on_save option which enables QMR Zed's incredible auto-formatting capabilities.
 ```
 
 ### Good: Honest about limitations
 
 ```
-Zed doesn't index your project like IntelliJ does. You open a folder and start working immediately—no waiting. The trade-off: cross-project analysis relies on language servers, which may not go as deep.
+QMR Zed doesn't index your project like IntelliJ does. You open a folder and start working immediately—no waiting. The trade-off: cross-project analysis relies on language servers, which may not go as deep.
 
 **How to adapt:**
 - Use `Cmd+Shift+F` for project-wide text search
@@ -176,7 +176,7 @@ Zed doesn't index your project like IntelliJ does. You open a folder and start w
 ### Bad: Defensive or dismissive
 
 ```
-While some users might miss indexing, Zed's approach is actually better because it's faster.
+While some users might miss indexing, QMR Zed's approach is actually better because it's faster.
 ```
 
 ## Scope
@@ -219,11 +219,8 @@ When documenting settings:
 
 ```json [settings]
 {
-  "agent": {
-    "default_model": {
-      "provider": "anthropic",
-      "model": "claude-sonnet-4"
-    }
+  "title_bar": {
+    "font_size": 14
   }
 }
 ```
@@ -236,7 +233,7 @@ For each provider or distinct feature:
 2. Brief description (1-2 sentences)
 3. Setup steps (numbered list)
 4. Configuration example (JSON code block)
-5. Custom models section if applicable: `#### Custom Models {#provider-custom-models}`
+5. Optional detailed configuration section, if applicable
 
 ## Style Rules
 
@@ -266,33 +263,23 @@ Inherit all conventions from `docs/.rules`. Key points:
 | panel           | tool window, sidebar (be specific: "Project Panel," "Terminal Panel") |
 | language server | LSP (spell out first use, then LSP is fine)                           |
 
-## Zed-Specific Conventions
+## QMR Zed conventions
 
-### Recognized Rules Files
-
-When documenting rules/instructions for AI, note that Zed recognizes these files (in priority order):
-
-- `.rules`
-- `.cursorrules`
-- `.windsurfrules`
-- `.clinerules`
-- `.github/copilot-instructions.md`
-- `AGENT.md`
-- `AGENTS.md`
-- `CLAUDE.md`
-- `GEMINI.md`
+The fork retains the `zed::` action namespace and `.zed/settings.json` project
+files. Use the fork's [data directories](src/installation.md#data-directories)
+and [extension workflow](src/extensions/installing-extensions.md) in examples.
 
 ### Settings File Locations
 
-- macOS: `~/.config/zed/settings.json`
-- Linux: `~/.config/zed/settings.json`
-- Windows: `%AppData%\Zed\settings.json`
+- macOS: `~/.config/qmrzed/settings.json`
+- Linux: `~/.config/qmrzed/settings.json`
+- Windows: `%APPDATA%\QMRZed\settings.json`
 
 ### Keymap File Locations
 
-- macOS: `~/.config/zed/keymap.json`
-- Linux: `~/.config/zed/keymap.json`
-- Windows: `%AppData%\Zed\keymap.json`
+- macOS: `~/.config/qmrzed/keymap.json`
+- Linux: `~/.config/qmrzed/keymap.json`
+- Windows: `%APPDATA%\QMRZed\keymap.json`
 
 ## Safety Constraints
 

@@ -12,12 +12,10 @@ use workspace::{Toast, Workspace};
 actions!(
     cli,
     [
-        /// Installs the Zed CLI tool to the system PATH.
+        /// Installs the QMR Zed CLI tool to the system PATH.
         InstallCliBinary,
     ]
 );
-
-const CANT_INSTALL_DOCS_URL: &str = "https://zed.dev/docs/macos#cant-install-cli";
 
 /// Attempts to install the CLI symlink. Returns the installed path on success,
 /// or `None` if the user dismissed the macOS administrator authentication
@@ -25,17 +23,25 @@ const CANT_INSTALL_DOCS_URL: &str = "https://zed.dev/docs/macos#cant-install-cli
 /// commonly because the user is not an admin.
 async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
     let cli_path = cx.update(|cx| cx.path_for_auxiliary_executable("cli"))?;
-    let link_path = Path::new("/usr/local/bin/zed");
-    let bin_dir_path = link_path.parent().unwrap();
+    let bin_dir_path = Path::new("/usr/local/bin");
+    let link = bin_dir_path.join(release_channel::RELEASE_CHANNEL.url_scheme());
+    let link_path = link.as_path();
 
-    // Don't re-create symlink if it points to the same CLI binary.
-    if smol::fs::read_link(link_path).await.ok().as_ref() == Some(&cli_path) {
-        return Ok(Some(link_path.into()));
+    match smol::fs::read_link(link_path).await {
+        Ok(target) if target == cli_path => return Ok(Some(link)),
+        Ok(target) => {
+            let bundle = format!("{}.app", release_channel::RELEASE_CHANNEL.display_name());
+            anyhow::ensure!(
+                target.ends_with(Path::new(&bundle).join("Contents/MacOS/cli")),
+                "{} already points to {}",
+                link_path.display(),
+                target.display()
+            );
+            smol::fs::remove_file(link_path).await?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
-
-    // If the symlink is not there or is outdated, first try replacing it
-    // without escalating.
-    smol::fs::remove_file(link_path).await.log_err();
     if smol::fs::unix::symlink(&cli_path, link_path)
         .await
         .log_err()
@@ -49,16 +55,14 @@ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
     let output = smol::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
-            &format!(
-                "do shell script \" \
-                    mkdir -p \'{}\' && \
-                    ln -sf \'{}\' \'{}\' \
-                \" with administrator privileges",
-                bin_dir_path.to_string_lossy(),
-                cli_path.to_string_lossy(),
-                link_path.to_string_lossy(),
-            ),
+            "on run argv",
+            "-e",
+            r#"do shell script "mkdir -p /usr/local/bin && ln -s " & quoted form of item 1 of argv & " " & quoted form of item 2 of argv with administrator privileges"#,
+            "-e",
+            "end run",
         ])
+        .arg(&cli_path)
+        .arg(link_path)
         .output()
         .await?;
 
@@ -80,7 +84,7 @@ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
 }
 
 pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
-    const LINUX_PROMPT_DETAIL: &str = "If you installed Zed from our official release add ~/.local/bin to your PATH.\n\nIf you installed Zed from a different source like your package manager, then you may need to create an alias/symlink manually.\n\nDepending on your package manager, the CLI might be named zeditor, zedit, zed-editor or something else.";
+    const LINUX_PROMPT_DETAIL: &str = "If you used the QMR Zed installer, add ~/.local/bin to your PATH. For a package manager installation, check the package's command name.";
 
     cx.spawn_in(window, async move |workspace, cx| {
         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
@@ -98,7 +102,7 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
             // The user dismissed the administrator prompt; nothing to do.
             Ok(None) => return Ok(()),
             Err(error) => {
-                log::error!("failed to install zed CLI: {error:#}");
+                log::error!("failed to install QMR Zed CLI: {error:#}");
                 workspace.update(cx, |workspace, cx| {
                     struct CliInstallFailed;
 
@@ -108,12 +112,12 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
                         |cx| {
                             cx.new(|cx| {
                                 MessageNotification::new(
-                                    "You can add `zed` to your PATH manually.",
+                                    "You can add the QMR Zed CLI to your PATH manually.",
                                     cx,
                                 )
-                                .with_title("Couldn't install the Zed CLI")
+                                .with_title("Couldn't install the QMR Zed CLI")
                                 .more_info_message("Show me how")
-                                .more_info_url(CANT_INSTALL_DOCS_URL)
+                                .more_info_url(release_channel::docs_url("installation.md"))
                             })
                         },
                     );
@@ -123,16 +127,20 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
         };
 
         workspace.update_in(cx, |workspace, _, cx| {
-            struct InstalledZedCli;
+            struct InstalledQmrZedCli;
 
             workspace.show_toast(
                 Toast::new(
-                    NotificationId::unique::<InstalledZedCli>(),
-                    format!(
-                        "Installed `zed` to {}. You can launch {} from your terminal.",
-                        path.to_string_lossy(),
-                        ReleaseChannel::global(cx).display_name()
-                    ),
+                    NotificationId::unique::<InstalledQmrZedCli>(),
+                    i18n::format(
+                        "Installed {path}. You can launch {app} from your terminal.",
+                        &[
+                            ("path", path.to_string_lossy().as_ref()),
+                            ("app", ReleaseChannel::global(cx).display_name()),
+                        ],
+                        cx,
+                    )
+                    .to_string(),
                 ),
                 cx,
             )
@@ -140,5 +148,5 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
         register_zed_scheme(cx).await.log_err();
         Ok(())
     })
-    .detach_and_prompt_err("Cannot install the Zed CLI", window, cx, |_, _, _| None);
+    .detach_and_prompt_err("Cannot install the QMR Zed CLI", window, cx, |_, _, _| None);
 }

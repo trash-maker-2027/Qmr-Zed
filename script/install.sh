@@ -1,171 +1,124 @@
-#!/usr/bin/env sh
+#!/bin/sh
+
+# Installs a QMR Zed release or a local bundle. Do not write into an upstream installation.
 set -eu
 
-# Downloads a tarball from https://zed.dev/releases and unpacks it
-# into ~/.local/. If you'd prefer to do this manually, instructions are at
-# https://zed.dev/docs/linux.
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
 
 main() {
-    platform="$(uname -s)"
-    arch="$(uname -m)"
-    channel="${ZED_CHANNEL:-stable}"
-    ZED_VERSION="${ZED_VERSION:-latest}"
-    # Use TMPDIR if available (for environments with non-standard temp directories)
-    if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR}" ]; then
-        temp="$(mktemp -d "$TMPDIR/zed-XXXXXX")"
-    else
-        temp="$(mktemp -d "/tmp/zed-XXXXXX")"
-    fi
-
-    if [ "$platform" = "Darwin" ]; then
-        platform="macos"
-    elif [ "$platform" = "Linux" ]; then
-        platform="linux"
-    else
-        echo "Unsupported platform $platform"
-        exit 1
-    fi
-
-    case "$platform-$arch" in
-        macos-arm64* | linux-arm64* | linux-aarch64)
-            arch="aarch64"
-            ;;
-        macos-x86* | linux-x86*)
-            arch="x86_64"
-            ;;
-        *)
-            echo "Unsupported platform or architecture"
-            exit 1
-            ;;
-    esac
-
-    if command -v curl >/dev/null 2>&1; then
-        curl () {
-            command curl -fL "$@"
-        }
-    elif command -v wget >/dev/null 2>&1; then
-        curl () {
-            wget -O- "$@"
-        }
-    else
-        echo "Could not find 'curl' or 'wget' in your path"
-        exit 1
-    fi
-
-    "$platform" "$@"
-
-    if [ "$(command -v zed)" = "$HOME/.local/bin/zed" ]; then
-        echo "Zed has been installed. Run with 'zed'"
-    else
-        echo "To run Zed from your terminal, you must add ~/.local/bin to your PATH"
-        echo "Run:"
-
-        case "$SHELL" in
-            *zsh)
-                echo "   echo 'export PATH=\$HOME/.local/bin:\$PATH' >> ~/.zshrc"
-                echo "   source ~/.zshrc"
-                ;;
-            *fish)
-                echo "   fish_add_path -U $HOME/.local/bin"
-                ;;
-            *)
-                echo "   echo 'export PATH=\$HOME/.local/bin:\$PATH' >> ~/.bashrc"
-                echo "   source ~/.bashrc"
-                ;;
-        esac
-
-        echo "To run Zed now, '~/.local/bin/zed'"
-    fi
-}
-
-linux() {
-    if [ -n "${ZED_BUNDLE_PATH:-}" ]; then
-        cp "$ZED_BUNDLE_PATH" "$temp/zed-linux-$arch.tar.gz"
-    else
-        echo "Downloading Zed version: $ZED_VERSION"
-        curl "https://cloud.zed.dev/releases/$channel/$ZED_VERSION/download?asset=zed&arch=$arch&os=linux&source=install.sh" > "$temp/zed-linux-$arch.tar.gz"
-    fi
-
-    suffix=""
-    if [ "$channel" != "stable" ]; then
-        suffix="-$channel"
-    fi
-
-    appid=""
+    case "${HOME:-}" in /*) ;; *) fail "HOME must be an absolute path." ;; esac
+    channel="${QMR_ZED_CHANNEL:-${ZED_CHANNEL:-stable}}"
     case "$channel" in
-      stable)
-        appid="dev.zed.Zed"
-        ;;
-      nightly)
-        appid="dev.zed.Zed-Nightly"
-        ;;
-      preview)
-        appid="dev.zed.Zed-Preview"
-        ;;
-      dev)
-        appid="dev.zed.Zed-Dev"
-        ;;
-      *)
-        echo "Unknown release channel: ${channel}. Using stable app ID."
-        appid="dev.zed.Zed"
-        ;;
+        stable) suffix=""; label="" ;;
+        preview) suffix=-preview; label=Preview ;;
+        nightly) suffix=-nightly; label=Nightly ;;
+        dev) suffix=-dev; label=Dev ;;
+        *) fail "Unknown QMR Zed release channel: $channel" ;;
     esac
-
-    # Unpack
-    rm -rf "$HOME/.local/zed$suffix.app"
-    mkdir -p "$HOME/.local/zed$suffix.app"
-    tar -xzf "$temp/zed-linux-$arch.tar.gz" -C "$HOME/.local/"
-
-    zed_editor="$HOME/.local/zed$suffix.app/libexec/zed-editor"
-    if [ -f "$zed_editor" ] && command -v ldd >/dev/null 2>&1; then
-        missing="$(ldd "$zed_editor" 2>/dev/null | sed -n 's/^[[:space:]]*\(.*\) => not found$/\1/p')"
-        if [ -n "$missing" ]; then
-            echo "Warning: your system is missing libraries that Zed needs:"
-            echo "$missing" | sed 's/^/    /'
-            echo "Install them with your package manager, or Zed will fail to start."
-        fi
+    command_name="qmrzed$suffix"
+    app_id="io.github.Sanstoolow0513.QMRZed${label:+-$label}"
+    local_dir="$HOME/.local"
+    shortcut="$local_dir/bin/$command_name"
+    archive="${QMR_ZED_BUNDLE_PATH:-${ZED_BUNDLE_PATH:-}}"
+    platform="$(uname -s)"
+    case "$platform" in
+        Linux)
+            app="$local_dir/$command_name.app"
+            cli="$app/bin/qmrzed"
+            ;;
+        Darwin)
+            app="/Applications/QMR Zed${label:+ $label}.app"
+            cli="$app/Contents/MacOS/cli"
+            [ -n "$archive" ] || fail "Set QMR_ZED_BUNDLE_PATH to a local QMR Zed DMG for macOS."
+            ;;
+        *) fail "Unsupported platform: $platform" ;;
+    esac
+    if [ -L "$shortcut" ] || [ -e "$shortcut" ]; then
+        [ "$(readlink "$shortcut")" = "$cli" ] || fail "Not replacing an unrelated file: $shortcut"
     fi
 
-    # Setup ~/.local directories
-    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
-
-    # Link the binary
-    if [ -f "$HOME/.local/zed$suffix.app/bin/zed" ]; then
-        ln -sf "$HOME/.local/zed$suffix.app/bin/zed" "$HOME/.local/bin/zed"
-    else
-        # support for versions before 0.139.x.
-        ln -sf "$HOME/.local/zed$suffix.app/bin/cli" "$HOME/.local/bin/zed"
+    mkdir -p "$local_dir/bin"
+    temp="$(mktemp -d "$local_dir/.qmrzed-install.XXXXXX")"
+    trap 'rm -rf "$temp"' EXIT
+    case "$platform" in
+        Linux) install_linux ;;
+        Darwin) install_macos ;;
+    esac
+    if [ ! -L "$shortcut" ]; then
+        ln -s "$cli" "$shortcut"
     fi
-
-    # Copy .desktop file
-    desktop_file_path="$HOME/.local/share/applications/${appid}.desktop"
-    src_dir="$HOME/.local/zed$suffix.app/share/applications"
-    if [ -f "$src_dir/${appid}.desktop" ]; then
-        cp "$src_dir/${appid}.desktop" "${desktop_file_path}"
-    else
-        # Fallback for older tarballs
-        cp "$src_dir/zed$suffix.desktop" "${desktop_file_path}"
-    fi
-    sed -i "s|Icon=zed|Icon=$HOME/.local/zed$suffix.app/share/icons/hicolor/512x512/apps/zed.png|g" "${desktop_file_path}"
-    sed -i "s|Exec=zed|Exec=$HOME/.local/zed$suffix.app/bin/zed|g" "${desktop_file_path}"
+    printf 'Installed QMR Zed. Run "%s" or add ~/.local/bin to your PATH.\n' "$shortcut"
 }
 
-macos() {
-    echo "Downloading Zed version: $ZED_VERSION"
-    curl "https://cloud.zed.dev/releases/$channel/$ZED_VERSION/download?asset=zed&os=macos&arch=$arch&source=install.sh" > "$temp/Zed-$arch.dmg"
-    hdiutil attach -quiet "$temp/Zed-$arch.dmg" -mountpoint "$temp/mount"
-    app="$(cd "$temp/mount/"; echo *.app)"
-    echo "Installing $app"
-    if [ -d "/Applications/$app" ]; then
-        echo "Removing existing $app"
-        rm -rf "/Applications/$app"
-    fi
-    ditto "$temp/mount/$app" "/Applications/$app"
-    hdiutil detach -quiet "$temp/mount"
+download_linux() {
+    version="${QMR_ZED_VERSION:-${ZED_VERSION:-latest}}"
+    releases="https://github.com/trash-maker-2027/Qmr-Zed/releases"
+    case "$version" in
+        latest)
+            [ "$channel" = stable ] || fail "Set QMR_ZED_VERSION to a tagged preview, or use a local bundle."
+            endpoint="$releases/latest/download"
+            ;;
+        *[!0-9a-zA-Z.-]*) fail "Invalid QMR Zed version: $version" ;;
+        *) endpoint="$releases/download/v${version#v}" ;;
+    esac
+    asset="zed-linux-$(uname -m).tar.gz"
+    archive="$temp/$asset"
+    curl -fsSL "$endpoint/$asset" -o "$archive"
+    curl -fsSL "$endpoint/SHA256SUMS.txt" -o "$temp/SHA256SUMS.txt"
+    expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1 }' "$temp/SHA256SUMS.txt")"
+    actual="$(sha256sum "$archive" | cut -d' ' -f1)"
+    [ -n "$expected" ] && [ "$actual" = "$expected" ] || fail "Checksum mismatch for $asset"
+}
 
-    mkdir -p "$HOME/.local/bin"
-    # Link the binary
-    ln -sf "/Applications/$app/Contents/MacOS/cli" "$HOME/.local/bin/zed"
+install_linux() {
+    [ -n "$archive" ] || download_linux
+    folder="$command_name.app"
+    desktop="share/applications/$app_id.desktop"
+    mkdir "$temp/unpack"
+    tar -xzf "$archive" -C "$temp/unpack" "$folder"
+    bundle="$temp/unpack/$folder"
+    [ ! -L "$bundle" ] && [ -x "$bundle/bin/qmrzed" ] && [ -x "$bundle/libexec/qmrzed-editor" ] &&
+        [ -f "$bundle/$desktop" ] || fail "Not a QMR Zed $channel bundle."
+    if [ -L "$app" ] || [ -e "$app" ]; then
+        [ ! -L "$app" ] && [ -f "$cli" ] && [ -f "$app/$desktop" ] ||
+            fail "Not replacing an unrelated installation: $app"
+    fi
+
+    # GUI launchers may not inherit ~/.local/bin in PATH. Use the absolute CLI path.
+    mkdir -p "$local_dir/share/applications"
+    QMR_APP_DIR="$app" awk '
+        BEGIN {
+            app = ENVIRON["QMR_APP_DIR"]
+            exec = app "/bin/qmrzed"
+            gsub(/%/, "%%", exec)
+            gsub(/["\x60$\\]/, "\\\\\\\\&", exec)
+        }
+        /^TryExec=/ { print "TryExec=" app "/bin/qmrzed"; next }
+        /^Exec=qmrzed / { print "Exec=\"" exec "\"" substr($0, 12); next }
+        /^Icon=/ { print "Icon=" app "/share/icons/hicolor/512x512/apps/qmrzed.png"; next }
+        { print }
+    ' "$bundle/$desktop" > "$temp/launcher.desktop"
+    if [ -d "$app" ]; then
+        mv "$app" "$temp/old"
+    fi
+    if ! mv "$bundle" "$app"; then
+        if [ -d "$temp/old" ]; then mv "$temp/old" "$app"; fi
+        fail "Could not install $app"
+    fi
+    mv -f "$temp/launcher.desktop" "$local_dir/$desktop"
+}
+
+install_macos() {
+    hdiutil attach -quiet -readonly "$archive" -mountpoint "$temp/mount"
+    trap 'hdiutil detach -quiet "$temp/mount" && rm -rf "$temp"' EXIT
+    bundle="$temp/mount/${app##*/}"
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = "$app_id" ] ||
+        fail "Not a QMR Zed $channel bundle."
+    [ ! -L "$app" ] && [ ! -e "$app" ] || fail "$app already exists. Replace it in Finder."
+    ditto "$bundle" "$app"
 }
 
 main "$@"

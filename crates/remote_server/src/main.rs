@@ -8,8 +8,7 @@ use std::path::PathBuf;
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
-    /// Used for SSH/Git password authentication, to remove the need for netcat as a dependency,
-    /// by having Zed act like netcat communicating over a Unix socket.
+    /// Relay SSH/Git password prompts over a Unix socket without requiring netcat.
     #[arg(long, hide = true)]
     askpass: Option<String>,
     /// Used for recording minidumps on crashes by having the server run a separate

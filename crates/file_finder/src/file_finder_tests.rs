@@ -492,7 +492,7 @@ async fn test_remote_unix_absolute_path_in_worktree(
             HeadlessAppState {
                 session,
                 fs: server_app_state.fs.clone(),
-                http_client: server_app_state.client.http_client(),
+                http_client: cx.http_client(),
                 managed_resources: server_app_state.managed_resources.clone(),
                 languages: server_app_state.languages.clone(),
                 extension_host_proxy: Arc::default(),
@@ -504,12 +504,9 @@ async fn test_remote_unix_absolute_path_in_worktree(
     });
     let remote = RemoteClient::connect_mock(options, cx).await;
     let project = cx.update(|cx| {
-        Project::init(&app_state.client, cx);
         Project::remote(
             remote,
-            app_state.client.clone(),
             app_state.managed_resources.clone(),
-            app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
             false,
@@ -3623,11 +3620,11 @@ async fn test_history_items_vs_very_good_external_match(cx: &mut gpui::TestAppCo
         .insert_tree(
             path!("/src"),
             json!({
-                "collab_ui": {
+                "sample_ui": {
                     "first.rs": "// First Rust file",
                     "second.rs": "// Second Rust file",
                     "third.rs": "// Third Rust file",
-                    "collab_ui.rs": "// Fourth Rust file",
+                    "sample_ui.rs": "// Fourth Rust file",
                 }
             }),
         )
@@ -3644,17 +3641,17 @@ async fn test_history_items_vs_very_good_external_match(cx: &mut gpui::TestAppCo
     open_close_queried_buffer("sec", 1, "second.rs", &workspace, cx).await;
 
     let finder = open_file_picker(&workspace, cx);
-    let query = "collab_ui";
+    let query = "sample_ui";
     simulate_input(cx, query);
     finder.update(cx, |picker, _| {
             let search_entries = collect_search_matches(picker).search_paths_only();
             assert_eq!(
                 search_entries,
                 vec![
-                    rel_path("collab_ui/collab_ui.rs").into(),
-                    rel_path("collab_ui/first.rs").into(),
-                    rel_path("collab_ui/third.rs").into(),
-                    rel_path("collab_ui/second.rs").into(),
+                    rel_path("sample_ui/sample_ui.rs").into(),
+                    rel_path("sample_ui/first.rs").into(),
+                    rel_path("sample_ui/third.rs").into(),
+                    rel_path("sample_ui/second.rs").into(),
                 ],
                 "Despite all search results having the same directory name, the most matching one should be on top"
             );
@@ -3755,7 +3752,7 @@ async fn test_deleted_remote_history_items_not_shown(
             HeadlessAppState {
                 session: session.clone(),
                 fs: server_app_state.fs.clone(),
-                http_client: server_app_state.client.http_client(),
+                http_client: cx.http_client(),
                 managed_resources: remote_server::HeadlessProject::create_managed_resources(
                     session, cx,
                 ),
@@ -3771,12 +3768,9 @@ async fn test_deleted_remote_history_items_not_shown(
     let remote = RemoteClient::connect_mock(options, cx).await;
 
     let project = cx.update(|cx| {
-        Project::init(&app_state.client, cx);
         Project::remote(
             remote,
-            app_state.client.clone(),
             app_state.managed_resources.clone(),
-            app_state.user_store.clone(),
             app_state.languages.clone(),
             app_state.fs.clone(),
             false,
@@ -5333,7 +5327,6 @@ fn collect_search_matches(picker: &Picker<FileFinderDelegate>) -> SearchEntries 
                 search_entries.search_matches.push(path_match.0.clone());
             }
             Match::CreateNew(_) => {}
-            Match::Channel { .. } => {}
         }
     }
     search_entries
@@ -5557,7 +5550,6 @@ fn assert_match_at_position(
         Match::History { path, .. } => path.absolute.file_name().and_then(|s| s.to_str()),
         Match::Search(path_match) => path_match.0.path.file_name(),
         Match::CreateNew(project_path) => project_path.path.file_name(),
-        Match::Channel { channel_name, .. } => Some(channel_name.as_str()),
     }
     .unwrap();
     assert_eq!(match_file_name, expected_file_name);
@@ -5875,9 +5867,9 @@ async fn test_start_of_word_preferred_over_scattered_match(cx: &mut TestAppConte
             "/src",
             json!({
                 "crates": {
-                    "livekit_client": {
+                    "livemap_client": {
                         "src": {
-                            "livekit_client": {
+                            "livemap_client": {
                                 "playback.rs": "",
                             }
                         }
@@ -5906,7 +5898,7 @@ async fn test_start_of_word_preferred_over_scattered_match(cx: &mut TestAppConte
         assert!(!matches.is_empty(),);
         assert_eq!(
             matches[0].path.as_unix_str(),
-            "crates/livekit_client/src/livekit_client/playback.rs",
+            "crates/livemap_client/src/livemap_client/playback.rs",
         );
     });
 }

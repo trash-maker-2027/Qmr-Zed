@@ -1,7 +1,6 @@
-// Zed keymap
+// QMR Zed keymap
 //
-// For information on binding keys, see the Zed
-// documentation: https://zed.dev/docs/key-bindings
+// Key bindings: https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/docs/src/key-bindings.md
 //
 // To see the default key bindings run `zed: open default keymap`
 // from the command palette.

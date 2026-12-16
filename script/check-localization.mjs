@@ -10,9 +10,9 @@ const [english, chinese] = catalogs;
 const missing = [];
 const verbatim = new Set([
   'const value = 42;', 'fn main() {}', 'git commit --no-verify',
-  'zed', 'zed-cloud, zed, edit-prediction-bench, zed.dev', '~/projects/my-project',
+  'zed', '~/projects/my-project',
   'zed/crates/ui/src/components/label/truncate/label/label.rs',
-  'ssh user@example -p 2222', 'zed://...',
+  'ssh user@example -p 2222', 'qmrzed://...',
 ]);
 
 function files(directory) {

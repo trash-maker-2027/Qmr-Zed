@@ -81,14 +81,14 @@ pub struct ThemeSettings {
     pub theme: ThemeSelection,
     /// Manual overrides for the active theme.
     ///
-    /// Note: This setting is still experimental. See [this tracking issue](https://github.com/zed-industries/zed/issues/18078)
+    /// This setting is experimental.
     pub experimental_theme_overrides: Option<settings::ThemeStyleContent>,
     /// Manual overrides per theme
     pub theme_overrides: HashMap<String, settings::ThemeStyleContent>,
     /// The current icon theme selection.
     pub icon_theme: IconThemeSelection,
     /// The density of the UI.
-    /// Note: This setting is still experimental. See [this tracking issue](
+    /// This setting is experimental.
     pub ui_density: UiDensity,
     /// The amount of fading applied to unnecessary code.
     pub unnecessary_code_fade: f32,

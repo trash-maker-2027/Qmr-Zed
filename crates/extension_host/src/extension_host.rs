@@ -9,8 +9,7 @@ mod extension_store_test;
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_compression::futures::bufread::GzipDecoder;
 use async_tar::Archive;
-use client::{Client, proto, telemetry::Telemetry};
-use cloud_api_types::{ExtensionMetadata, ExtensionProvides, GetExtensionsResponse};
+use client::proto;
 use collections::{BTreeMap, BTreeSet, FxHashSet, HashMap, HashSet, btree_map};
 pub use extension::ExtensionManifest;
 use extension::extension_builder::{CompileExtensionOptions, ExtensionBuilder};
@@ -18,32 +17,32 @@ use extension::{
     ExtensionEvents, ExtensionGrammarProxy, ExtensionHostProxy, ExtensionLanguageProxy,
     ExtensionLanguageServerProxy, ExtensionSnippetProxy, ExtensionThemeProxy,
 };
+use extension::{ExtensionMetadata, ExtensionProvides, GetExtensionsResponse};
 use fs::{Fs, RemoveOptions, RenameOptions};
 use futures::future::{Shared, join_all};
 use futures::{
     AsyncReadExt as _, Future, FutureExt as _, StreamExt as _,
     channel::{
-        mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+        mpsc::{UnboundedSender, unbounded},
         oneshot,
     },
     io::BufReader,
     select_biased,
 };
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, EntityId, EventEmitter, Global, Subscription,
-    Task, TaskExt, UpdateGlobal as _, WeakEntity, actions,
+    App, AppContext as _, AsyncApp, Context, Entity, EntityId, EventEmitter, Global, Task, TaskExt,
+    UpdateGlobal as _, WeakEntity, actions,
 };
-use http_client::{AsyncBody, HttpClient, HttpClientWithUrl};
+use http_client::{AsyncBody, HttpClient};
 use language::{
     LanguageConfig, LanguageMatcher, LanguageName, LanguageQueries, LoadedLanguage, QueryFile,
     QueryFileContents, QueryFiles, Rope,
 };
-use project::Project;
 use release_channel::ReleaseChannel;
-use remote::{ConnectionState, RemoteClient, RemoteClientEvent};
+use remote::{ConnectionState, RemoteClient};
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use settings::{SemanticTokenRules, Settings, SettingsStore};
+use settings::{SemanticTokenRules, SettingsStore};
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::LazyLock;
@@ -74,15 +73,7 @@ use crate::headless_host::hash_directory_contents;
 
 pub const RELOAD_DEBOUNCE_DURATION: Duration = Duration::from_millis(200);
 const FS_WATCH_LATENCY: Duration = Duration::from_millis(100);
-pub(crate) const REMOTE_SYNC_RETRY_DELAY: Duration = Duration::from_secs(1);
-pub(crate) const MAX_REMOTE_SYNC_RETRY_DELAY: Duration = Duration::from_secs(60);
-pub(crate) const MAX_REMOTE_SYNC_ATTEMPTS: usize = 10;
 pub(crate) const REMOTE_SYNC_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-
-pub(crate) fn remote_sync_retry_delay(attempts: usize) -> Duration {
-    let exponential = REMOTE_SYNC_RETRY_DELAY * 2u32.saturating_pow(attempts.min(30) as u32);
-    exponential.min(MAX_REMOTE_SYNC_RETRY_DELAY)
-}
 
 async fn with_remote_sync_timeout<T>(
     cx: &AsyncApp,
@@ -99,10 +90,25 @@ async fn with_remote_sync_timeout<T>(
     }
 }
 
-/// Extensions that should no longer be loaded or downloaded.
-///
-/// These snippets should no longer be downloaded or loaded, because their
-/// functionality has been integrated into the core editor.
+// Sync authorizes only the extensions and versions offered by this client, once each.
+fn validate_remote_uploads(
+    offered: &[proto::Extension],
+    missing: &[proto::Extension],
+) -> Result<()> {
+    let mut remaining = offered
+        .iter()
+        .map(|extension| (extension.id.as_str(), extension))
+        .collect::<HashMap<_, _>>();
+    for extension in missing {
+        anyhow::ensure!(
+            remaining.remove(extension.id.as_str()) == Some(extension),
+            "remote project requested an extension outside the current sync"
+        );
+    }
+    Ok(())
+}
+
+/// Built-in or unsupported extensions. Ignore old installs without deleting user files.
 static SUPPRESSED_EXTENSIONS: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
     FxHashSet::from_iter([
         "snippets",
@@ -123,12 +129,37 @@ static SUPPRESSED_EXTENSIONS: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
     ])
 });
 
-/// Returns the [`SchemaVersion`] range that is compatible with this version of Zed.
+// Only the public registry is needed. Never derive an extension endpoint from
+// account settings, an editor URL, or an extension's repository URL.
+fn marketplace_url(segments: &[&str], query: &[(&str, &str)]) -> Result<Url> {
+    let mut url = Url::parse("https://api.zed.dev/extensions")?;
+    for segment in segments {
+        anyhow::ensure!(
+            valid_marketplace_segment(segment),
+            "invalid extension ID or version"
+        );
+    }
+    url.path_segments_mut()
+        .expect("registry URL is hierarchical")
+        .extend(segments);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    Ok(url)
+}
+
+fn valid_marketplace_segment(value: &str) -> bool {
+    !matches!(value, "" | "." | "..")
+        && !value.contains(['/', '\\', ':'])
+        && !value.chars().any(char::is_control)
+}
+
+/// Returns the [`SchemaVersion`] range that is compatible with this version of QMR Zed.
 pub fn schema_version_range() -> RangeInclusive<SchemaVersion> {
     SchemaVersion::ZERO..=SchemaVersion::CURRENT
 }
 
-/// Returns whether the given extension version is compatible with this version of Zed.
+/// Returns whether the given extension version is compatible with this version of QMR Zed.
 pub fn is_version_compatible(
     release_channel: ReleaseChannel,
     extension_version: &ExtensionMetadata,
@@ -151,13 +182,14 @@ pub fn is_version_compatible(
     true
 }
 
+pub type RemoteSyncTask = Shared<Task<Result<(), Arc<anyhow::Error>>>>;
+
 pub struct ExtensionStore {
     pub proxy: Arc<ExtensionHostProxy>,
     pub builder: Arc<ExtensionBuilder>,
     pub extension_index: ExtensionIndex,
     pub fs: Arc<dyn Fs>,
-    pub http_client: Arc<HttpClientWithUrl>,
-    pub telemetry: Option<Arc<Telemetry>>,
+    http_client: Arc<dyn HttpClient>,
     pub reload_tx: UnboundedSender<Option<Arc<str>>>,
     pub reload_complete_senders: Vec<oneshot::Sender<()>>,
     pub installed_dir: PathBuf,
@@ -168,20 +200,8 @@ pub struct ExtensionStore {
     pub wasm_host: Arc<WasmHost>,
     pub wasm_extensions: Vec<(Arc<ExtensionManifest>, WasmExtension)>,
     pub tasks: Vec<Task<()>>,
-    pub(crate) remote_clients: HashMap<EntityId, RemoteClientState>,
+    remote_syncs: HashMap<EntityId, RemoteSyncTask>,
     pub(crate) initial_index_load: Shared<Task<()>>,
-}
-
-pub(crate) struct RemoteClientState {
-    dirty_tx: UnboundedSender<RemoteSyncSignal>,
-    _task: Task<()>,
-    _subscriptions: Subscription,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RemoteSyncSignal {
-    IndexChanged,
-    Reconnected,
 }
 
 #[derive(Clone, Copy)]
@@ -271,10 +291,6 @@ impl RemoteSyncExtensions {
     fn into_entries(self) -> impl Iterator<Item = (Arc<str>, ExtensionIndexEntry)> {
         self.0.into_iter()
     }
-
-    fn contains(&self, id: &str) -> bool {
-        self.0.contains_key(id)
-    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
@@ -317,19 +333,18 @@ actions!(
 pub fn init(
     extension_host_proxy: Arc<ExtensionHostProxy>,
     fs: Arc<dyn Fs>,
-    client: Arc<Client>,
     managed_resources: Entity<managed_resources::ManagedResourceStore>,
     cx: &mut App,
 ) {
     let store = cx.new(move |cx| {
+        let http = cx.http_client();
         ExtensionStore::new(
             paths::extensions_dir().clone(),
             None,
             extension_host_proxy,
             fs,
-            client.http_client(),
-            client.http_client(),
-            Some(client.telemetry().clone()),
+            http.clone(),
+            http,
             managed_resources,
             cx,
         )
@@ -341,16 +356,6 @@ pub fn init(
     });
 
     cx.set_global(GlobalExtensionStore(store));
-
-    cx.observe_new::<Project>(|project, _window, cx| {
-        let Some(client) = project.remote_client() else {
-            return;
-        };
-        if let Some(store) = ExtensionStore::try_global(cx) {
-            store.update(cx, |store, cx| store.register_remote_client(client, cx));
-        }
-    })
-    .detach();
 }
 
 impl ExtensionStore {
@@ -368,9 +373,8 @@ impl ExtensionStore {
         build_dir: Option<PathBuf>,
         extension_host_proxy: Arc<ExtensionHostProxy>,
         fs: Arc<dyn Fs>,
-        http_client: Arc<HttpClientWithUrl>,
+        http_client: Arc<dyn HttpClient>,
         builder_client: Arc<dyn HttpClient>,
-        telemetry: Option<Arc<Telemetry>>,
         managed_resources: Entity<managed_resources::ManagedResourceStore>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -402,11 +406,10 @@ impl ExtensionStore {
             wasm_extensions: Vec::new(),
             fs,
             http_client,
-            telemetry,
             reload_tx,
             tasks: Vec::new(),
 
-            remote_clients: HashMap::default(),
+            remote_syncs: HashMap::default(),
             initial_index_load: Task::ready(()).shared(),
         };
 
@@ -449,22 +452,13 @@ impl ExtensionStore {
             reload_future = Some(this.reload(None, cx));
         }
 
-        let initial_index_load = cx
+        this.initial_index_load = cx
             .spawn(async move |_, _| {
                 if let Some(future) = reload_future {
                     future.await;
                 }
             })
             .shared();
-        this.initial_index_load = initial_index_load.clone();
-
-        cx.spawn(async move |this, cx| {
-            initial_index_load.await;
-            this.update(cx, |this, cx| this.auto_install_extensions(cx))
-                .ok();
-            this.update(cx, |this, cx| this.check_for_updates(cx)).ok();
-        })
-        .detach();
 
         // Perform all extension loading in a single task to ensure that we
         // never attempt to simultaneously load/unload extensions from multiple
@@ -520,11 +514,18 @@ impl ExtensionStore {
                             continue;
                         };
 
-                        if let Some(path::Component::Normal(extension_dir_name)) =
-                            event_path.components().next()
+                        let mut components = event_path.components();
+                        if let Some(path::Component::Normal(extension_dir_name)) = components.next()
                             && let Some(extension_id) = extension_dir_name.to_str()
                         {
-                            reload_tx.unbounded_send(Some(extension_id.into())).ok();
+                            // On Windows, indexing can trigger a change on the directory
+                            // itself. Recheck its manifest without interrupting an extension
+                            // waiting for approval. File changes still force a reload.
+                            let metadata_only = cfg!(target_os = "windows")
+                                && event.kind == Some(fs::PathEventKind::Changed)
+                                && components.next().is_none();
+                            let modified = (!metadata_only).then(|| extension_id.into());
+                            reload_tx.unbounded_send(modified).ok();
                         }
                     }
                 }
@@ -678,54 +679,7 @@ impl ExtensionStore {
             query.push(("provides", provides_filter));
         }
 
-        self.fetch_extensions_from_api("/extensions", &query, cx)
-    }
-
-    pub fn fetch_extensions_with_update_available(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        let schema_versions = schema_version_range();
-        let wasm_api_versions = wasm_api_version_range(ReleaseChannel::global(cx));
-        let extension_settings = ExtensionSettings::get_global(cx);
-        let extension_ids = self
-            .extension_index
-            .extensions
-            .iter()
-            .filter(|(id, entry)| !entry.dev && extension_settings.should_auto_update(id))
-            .map(|(id, _)| id.as_ref())
-            .collect::<Vec<_>>()
-            .join(",");
-        let task = self.fetch_extensions_from_api(
-            "/extensions/updates",
-            &[
-                ("min_schema_version", &schema_versions.start().to_string()),
-                ("max_schema_version", &schema_versions.end().to_string()),
-                (
-                    "min_wasm_api_version",
-                    &wasm_api_versions.start().to_string(),
-                ),
-                ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
-                ("ids", &extension_ids),
-            ],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            let extensions = task.await?;
-            this.update(cx, |this, _cx| {
-                extensions
-                    .into_iter()
-                    .filter(|extension| {
-                        this.extension_index
-                            .extensions
-                            .get(&extension.id)
-                            .is_none_or(|installed_extension| {
-                                installed_extension.manifest.version != extension.manifest.version
-                            })
-                    })
-                    .collect()
-            })
-        })
+        self.fetch_extensions_from_api(&[], &query, cx)
     }
 
     pub fn fetch_extension_versions(
@@ -733,93 +687,28 @@ impl ExtensionStore {
         extension_id: &str,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        self.fetch_extensions_from_api(&format!("/extensions/{extension_id}"), &[], cx)
-    }
-
-    /// Installs any extensions that should be included with Zed by default.
-    ///
-    /// This can be used to make certain functionality provided by extensions
-    /// available out-of-the-box.
-    pub fn auto_install_extensions(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) {
-            return;
-        }
-
-        let extension_settings = ExtensionSettings::get_global(cx);
-
-        let extensions_to_install = extension_settings
-            .auto_install_extensions
-            .keys()
-            .filter(|extension_id| extension_settings.should_auto_install(extension_id))
-            .filter(|extension_id| {
-                let is_already_installed = self
-                    .extension_index
-                    .extensions
-                    .contains_key(extension_id.as_ref());
-                !is_already_installed && !SUPPRESSED_EXTENSIONS.contains(extension_id.as_ref())
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-
-        cx.spawn(async move |this, cx| {
-            for extension_id in extensions_to_install {
-                this.update(cx, |this, cx| {
-                    this.install_latest_extension(extension_id.clone(), cx);
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
-    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        let task = self.fetch_extensions_with_update_available(cx);
-        cx.spawn(async move |this, cx| Self::upgrade_extensions(this, task.await?, cx).await)
-            .detach();
-    }
-
-    async fn upgrade_extensions(
-        this: WeakEntity<Self>,
-        extensions: Vec<ExtensionMetadata>,
-        cx: &mut AsyncApp,
-    ) -> Result<()> {
-        for extension in extensions {
-            let task = this.update(cx, |this, cx| {
-                if let Some(installed_extension) =
-                    this.extension_index.extensions.get(&extension.id)
-                {
-                    let installed_version =
-                        Version::from_str(&installed_extension.manifest.version).ok()?;
-                    let latest_version = Version::from_str(&extension.manifest.version).ok()?;
-
-                    if installed_version >= latest_version {
-                        return None;
-                    }
-                }
-
-                Some(this.upgrade_extension(extension.id, extension.manifest.version, cx))
-            })?;
-
-            if let Some(task) = task {
-                task.await.log_err();
-            }
-        }
-        anyhow::Ok(())
+        self.fetch_extensions_from_api(&[extension_id], &[], cx)
     }
 
     fn fetch_extensions_from_api(
         &self,
-        path: &str,
+        path: &[&str],
         query: &[(&str, &str)],
         cx: &mut Context<ExtensionStore>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        let url = self.http_client.build_zed_api_url(path, query);
+        let url = marketplace_url(path, query);
+        let requested_id = path.first().map(|id| id.to_string());
         let http_client = self.http_client.clone();
         cx.spawn(async move |_, _| {
             let mut response = http_client
                 .get(url?.as_ref(), AsyncBody::empty(), true)
                 .await?;
 
+            anyhow::ensure!(
+                response.status().is_success(),
+                "extension registry returned {}",
+                response.status()
+            );
             let mut body = Vec::new();
             response
                 .body_mut()
@@ -827,19 +716,18 @@ impl ExtensionStore {
                 .await
                 .context("error reading extensions")?;
 
-            if response.status().is_client_error() {
-                let text = String::from_utf8_lossy(body.as_slice());
-                bail!(
-                    "status error {}, response: {text:?}",
-                    response.status().as_u16()
-                );
-            }
-
             let mut response: GetExtensionsResponse = serde_json::from_slice(&body)?;
 
-            response
-                .data
-                .retain(|extension| !SUPPRESSED_EXTENSIONS.contains(extension.id.as_ref()));
+            response.data.retain(|extension| {
+                let provides = &extension.manifest.provides;
+                requested_id
+                    .as_deref()
+                    .is_none_or(|id| id == extension.id.as_ref())
+                    && valid_marketplace_segment(&extension.id)
+                    && valid_marketplace_segment(&extension.manifest.version)
+                    && !SUPPRESSED_EXTENSIONS.contains(extension.id.as_ref())
+                    && (provides.is_empty() || provides.iter().any(ExtensionProvides::is_supported))
+            });
 
             Ok(response.data)
         })
@@ -887,6 +775,11 @@ impl ExtensionStore {
                     .get(url.as_ref(), Default::default(), true)
                     .await
                     .context("downloading extension")?;
+                anyhow::ensure!(
+                    response.status().is_success(),
+                    "extension download returned {}",
+                    response.status()
+                );
 
                 let content_length = response
                     .headers()
@@ -975,22 +868,19 @@ impl ExtensionStore {
         let schema_versions = schema_version_range();
         let wasm_api_versions = wasm_api_version_range(ReleaseChannel::global(cx));
 
-        let Some(url) = self
-            .http_client
-            .build_zed_api_url(
-                &format!("/extensions/{extension_id}/download"),
-                &[
-                    ("min_schema_version", &schema_versions.start().to_string()),
-                    ("max_schema_version", &schema_versions.end().to_string()),
-                    (
-                        "min_wasm_api_version",
-                        &wasm_api_versions.start().to_string(),
-                    ),
-                    ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
-                ],
-            )
-            .log_err()
-        else {
+        let Some(url) = marketplace_url(
+            &[&extension_id, "download"],
+            &[
+                ("min_schema_version", &schema_versions.start().to_string()),
+                ("max_schema_version", &schema_versions.end().to_string()),
+                (
+                    "min_wasm_api_version",
+                    &wasm_api_versions.start().to_string(),
+                ),
+                ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
+            ],
+        )
+        .log_err() else {
             return;
         };
 
@@ -1020,15 +910,9 @@ impl ExtensionStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         log::info!("installing extension {extension_id} {version}");
-        let Some(url) = self
-            .http_client
-            .build_zed_api_url(
-                &format!("/extensions/{extension_id}/{version}/download"),
-                &[],
-            )
-            .log_err()
-        else {
-            return Task::ready(Ok(()));
+        let url = match marketplace_url(&[&extension_id, &version, "download"], &[]) {
+            Ok(url) => url,
+            Err(error) => return Task::ready(Err(error)),
         };
 
         self.install_or_upgrade_extension_at_endpoint(extension_id, url, operation, cx)
@@ -1264,12 +1148,18 @@ impl ExtensionStore {
     ) -> Task<()> {
         let old_index = &self.extension_index;
 
-        let suppressed_extensions_to_remove = new_index
+        new_index
             .extensions
-            .extract_if(.., |extension_id, _| {
-                SUPPRESSED_EXTENSIONS.contains(extension_id.as_ref())
-            })
-            .collect::<Vec<_>>();
+            .retain(|id, _| !SUPPRESSED_EXTENSIONS.contains(id.as_ref()));
+        new_index
+            .themes
+            .retain(|_, entry| new_index.extensions.contains_key(&entry.extension));
+        new_index
+            .icon_themes
+            .retain(|_, entry| new_index.extensions.contains_key(&entry.extension));
+        new_index
+            .languages
+            .retain(|_, entry| new_index.extensions.contains_key(&entry.extension));
 
         // Determine which extensions need to be loaded and unloaded, based
         // on the changes to the manifest and the extensions that we know have been
@@ -1310,16 +1200,8 @@ impl ExtensionStore {
             self.modified_extensions.clear();
         }
 
-        let trigger_suppressed_extension_removal =
-            move |this: &mut ExtensionStore, cx: &mut Context<ExtensionStore>| {
-                for (id, _) in suppressed_extensions_to_remove {
-                    this.uninstall_extension(id, cx).detach_and_log_err(cx);
-                }
-            };
-
         if extensions_to_load.is_empty() && extensions_to_unload.is_empty() {
             self.reload_complete_senders.clear();
-            trigger_suppressed_extension_removal(self, cx);
             return Task::ready(());
         }
 
@@ -1334,27 +1216,6 @@ impl ExtensionStore {
             reload_count,
             extensions_to_unload.len() - reload_count
         );
-
-        let old_remote_sync_extensions = old_index.extensions_to_sync_to_remote();
-        let new_remote_sync_extensions = new_index.extensions_to_sync_to_remote();
-        let remote_sync_changed = extensions_to_unload
-            .iter()
-            .any(|id| old_remote_sync_extensions.contains(id.as_ref()))
-            || extensions_to_load
-                .iter()
-                .any(|id| new_remote_sync_extensions.contains(id.as_ref()));
-
-        let extension_ids = extensions_to_load
-            .iter()
-            .filter_map(|id| {
-                Some((
-                    id.clone(),
-                    new_index.extensions.get(id)?.manifest.version.clone(),
-                ))
-            })
-            .collect::<Vec<_>>();
-
-        telemetry::event!("Extensions Loaded", id_and_versions = extension_ids);
 
         let themes_to_remove = old_index
             .themes
@@ -1555,9 +1416,6 @@ impl ExtensionStore {
         self.extension_index = new_index;
         cx.notify();
         cx.emit(Event::ExtensionsUpdated);
-        if remote_sync_changed {
-            self.sync_remote_clients();
-        }
 
         cx.spawn(async move |this, cx| {
             let semantic_token_rules_to_add = cx
@@ -1680,7 +1538,6 @@ impl ExtensionStore {
                 this.proxy.set_extensions_loaded();
                 this.proxy.reload_current_theme(cx);
                 this.proxy.reload_current_icon_theme(cx);
-                trigger_suppressed_extension_removal(this, cx);
 
                 if let Some(events) = ExtensionEvents::try_global(cx) {
                     events.update(cx, |this, cx| {
@@ -1955,88 +1812,38 @@ impl ExtensionStore {
         })
     }
 
-    fn sync_remote_clients(&mut self) {
-        for state in self.remote_clients.values() {
-            state
-                .dirty_tx
-                .unbounded_send(RemoteSyncSignal::IndexChanged)
-                .ok();
-        }
+    pub fn is_syncing_to_remote(&self, client_id: EntityId) -> bool {
+        self.remote_syncs.contains_key(&client_id)
     }
 
-    async fn reconcile_remote_client(
-        this: WeakEntity<Self>,
-        client: WeakEntity<RemoteClient>,
-        mut dirty_rx: UnboundedReceiver<RemoteSyncSignal>,
-        cx: &mut AsyncApp,
-    ) {
-        let mut failed_attempts = 0_usize;
-        loop {
-            while let Ok(signal) = dirty_rx.try_recv() {
-                if signal == RemoteSyncSignal::Reconnected {
-                    failed_attempts = 0;
-                }
-            }
-
-            let Ok(connection_state) =
-                client.read_with(cx, |client, _cx| client.connection_state())
-            else {
-                return;
-            };
-            if connection_state == ConnectionState::Disconnected
-                || connection_state == ConnectionState::Reconnecting
-            {
-                failed_attempts = 0;
-                if dirty_rx.next().await.is_none() {
-                    return;
-                }
-                continue;
-            }
-
-            match Self::sync_extensions_to_remote(&this, client.clone(), cx).await {
-                Ok(()) => {
-                    failed_attempts = 0;
-                    if dirty_rx.next().await.is_none() {
-                        return;
-                    }
-                }
-                Err(error) => {
-                    failed_attempts += 1;
-                    if failed_attempts >= MAX_REMOTE_SYNC_ATTEMPTS {
-                        log::error!(
-                            "Failed to sync extensions to a remote client {failed_attempts} times, waiting for an extension or connection change before retrying: {error:#}"
-                        );
-                        match dirty_rx.next().await {
-                            None => return,
-                            Some(RemoteSyncSignal::Reconnected) => failed_attempts = 0,
-                            Some(RemoteSyncSignal::IndexChanged) => {}
-                        }
-                        continue;
-                    }
-                    let delay = remote_sync_retry_delay(failed_attempts - 1);
-                    log::error!(
-                        "Failed to sync extensions to a remote client (attempt {failed_attempts}), will retry in {delay:?}: {error:#}"
-                    );
-                    let timer = cx.background_executor().timer(delay).fuse();
-                    futures::pin_mut!(timer);
-                    loop {
-                        select_biased! {
-                            signal = dirty_rx.next() => {
-                                match signal {
-                                    None => return,
-                                    Some(RemoteSyncSignal::Reconnected) => {
-                                        failed_attempts = 0;
-                                        break;
-                                    }
-                                    Some(RemoteSyncSignal::IndexChanged) => {}
-                                }
-                            }
-                            _ = timer => break,
-                        }
-                    }
-                }
-            }
+    /// Sync exactly once, and only to the host selected by the user. Neither
+    /// reconnecting nor changing the local index authorizes a new upload.
+    pub fn sync_to_remote(
+        &mut self,
+        client: &Entity<RemoteClient>,
+        cx: &mut Context<Self>,
+    ) -> RemoteSyncTask {
+        let id = client.entity_id();
+        if let Some(task) = self.remote_syncs.get(&id) {
+            return task.clone();
         }
+        let client = client.downgrade();
+        let initial_index_load = self.initial_index_load.clone();
+        let task = cx
+            .spawn(async move |this, cx| {
+                initial_index_load.await;
+                let result = Self::sync_extensions_to_remote(&this, client, cx).await;
+                this.update(cx, |store, cx| {
+                    store.remote_syncs.remove(&id);
+                    cx.notify();
+                })
+                .ok();
+                result.map_err(Arc::new)
+            })
+            .shared();
+        self.remote_syncs.insert(id, task.clone());
+        cx.notify();
+        task
     }
 
     async fn sync_extensions_to_remote(
@@ -2044,6 +1851,11 @@ impl ExtensionStore {
         client: WeakEntity<RemoteClient>,
         cx: &mut AsyncApp,
     ) -> Result<()> {
+        anyhow::ensure!(
+            client.read_with(cx, |client, _| client.connection_state())?
+                == ConnectionState::Connected,
+            "the remote project is not connected"
+        );
         let entries = this.update(cx, |this, _cx| {
             this.extension_index
                 .extensions_to_sync_to_remote()
@@ -2076,9 +1888,9 @@ impl ExtensionStore {
         }
 
         let request = client.update(cx, |client, _cx| {
-            client
-                .proto_client()
-                .request(proto::SyncExtensions { extensions })
+            client.proto_client().request(proto::SyncExtensions {
+                extensions: extensions.clone(),
+            })
         })?;
         let response = with_remote_sync_timeout(
             cx,
@@ -2087,6 +1899,7 @@ impl ExtensionStore {
             request,
         )
         .await?;
+        validate_remote_uploads(&extensions, &response.missing_extensions)?;
         let path_style = client.read_with(cx, |client, _| client.path_style())?;
 
         let mut failed_installs = Vec::new();
@@ -2247,48 +2060,6 @@ impl ExtensionStore {
         with_remote_sync_timeout(cx, REMOTE_SYNC_TIMEOUT, "installing an extension", install)
             .await?;
         Ok(())
-    }
-
-    pub fn register_remote_client(&mut self, client: Entity<RemoteClient>, cx: &mut Context<Self>) {
-        let entity_id = client.entity_id();
-        if self.remote_clients.contains_key(&entity_id) {
-            return;
-        }
-
-        let (dirty_tx, dirty_rx) = unbounded();
-
-        let event_subscription = cx.subscribe(&client, |store, client, event, _cx| match event {
-            RemoteClientEvent::Reconnected => {
-                if let Some(state) = store.remote_clients.get(&client.entity_id()) {
-                    state
-                        .dirty_tx
-                        .unbounded_send(RemoteSyncSignal::Reconnected)
-                        .ok();
-                }
-            }
-            RemoteClientEvent::Disconnected { .. } => {}
-        });
-        let release_subscription = cx.observe_release(&client, move |store, _client, _cx| {
-            store.remote_clients.remove(&entity_id);
-        });
-
-        let task = cx.spawn({
-            let client = client.downgrade();
-            let initial_index_load = self.initial_index_load.clone();
-            async move |this, cx| {
-                initial_index_load.await;
-                Self::reconcile_remote_client(this, client, dirty_rx, cx).await;
-            }
-        });
-
-        self.remote_clients.insert(
-            entity_id,
-            RemoteClientState {
-                dirty_tx,
-                _task: task,
-                _subscriptions: Subscription::join(event_subscription, release_subscription),
-            },
-        );
     }
 }
 

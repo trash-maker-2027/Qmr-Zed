@@ -81,7 +81,8 @@ struct PendingResourceApproval {
 
 impl PendingResourceApproval {
     fn can_remember(&self, cx: &App) -> bool {
-        self.store.is_some()
+        self.request.can_remember()
+            && self.store.is_some()
             && cx
                 .global::<SettingsStore>()
                 .can_persist_user_resource_rule(cx)
@@ -387,6 +388,7 @@ impl Render for ResourceApprovalNotification {
                         })
                         .when(remember, |button| {
                             let tooltip = match request {
+                                managed_resources::ResourcePermissionRequest::Extension { .. } => return button,
                                 managed_resources::ResourcePermissionRequest::Manage { .. } => i18n::format(
                                     "{decision} this operation for this resource from any requester.", &[("decision", i18n::static_text(label, cx))], cx
                                 ),
@@ -1773,14 +1775,17 @@ pub mod simple_message_notification {
             });
 
             let with_primary_action = cx.new(|cx| {
-                MessageNotification::new("A new version of Zed is available for download.", cx)
-                    .with_title("Update Available")
-                    .primary_message("Restart Now")
-                    .primary_icon(IconName::ArrowCircle)
+                MessageNotification::new(
+                    "New settings will take effect after you restart QMR Zed.",
+                    cx,
+                )
+                .with_title("Restart Required")
+                .primary_message("Restart Now")
+                .primary_icon(IconName::ArrowCircle)
             });
 
             let with_end_icon_action = cx.new(|cx| {
-                MessageNotification::new("Release notes for this version are available online.", cx)
+                MessageNotification::new("Review the changes in this version of QMR Zed.", cx)
                     .with_title("What’s New")
                     .primary_message("Read Release Notes")
                     .primary_end_icon(IconName::ArrowUpRight)
@@ -1876,7 +1881,7 @@ pub mod simple_message_notification {
                     "Linux desktop portal initialization failed.".into()
                 }
                 fn secondary_message(&self) -> Option<SharedString> {
-                    Some("Zed needs an xdg-desktop-portal implementation to open files.".into())
+                    Some("QMR Zed needs an xdg-desktop-portal implementation to open files.".into())
                 }
                 fn severity(&self) -> ErrorSeverity {
                     ErrorSeverity::Critical
@@ -1884,7 +1889,7 @@ pub mod simple_message_notification {
                 fn primary_action(&self) -> ErrorAction {
                     ErrorAction::link(
                         "See Docs",
-                        "https://zed.dev/docs/linux#i-cant-open-any-files",
+                        release_channel::docs_url("linux.md#i-cant-open-any-files"),
                     )
                 }
             }
@@ -1894,13 +1899,16 @@ pub mod simple_message_notification {
             struct UpdateRequiredError;
             impl WorkspaceError for UpdateRequiredError {
                 fn primary_message(&self) -> SharedString {
-                    "An update is required to continue using Zed AI.".into()
+                    "A newer version of QMR Zed is required to open this project.".into()
                 }
                 fn severity(&self) -> ErrorSeverity {
                     ErrorSeverity::Critical
                 }
                 fn primary_action(&self) -> ErrorAction {
-                    ErrorAction::link("Update Zed", "https://zed.dev/releases")
+                    ErrorAction::link(
+                        "QMR Zed Releases",
+                        format!("{}/releases", release_channel::REPOSITORY_URL),
+                    )
                 }
                 fn secondary_action(&self) -> Option<ErrorAction> {
                     Some(ErrorAction::dismiss())

@@ -114,7 +114,7 @@ fn split_paths_and_urls(paths_or_urls: &[String]) -> (Vec<String>, Vec<String>) 
     let mut paths = vec![];
     let mut urls = vec![];
     for path in paths_or_urls {
-        if path.starts_with("zed://")
+        if release_channel::app_link_path(path).is_some()
             || path.starts_with("http://")
             || path.starts_with("https://")
             || path.starts_with("file://")
@@ -139,7 +139,7 @@ fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
     }
 
     let (server, server_name) =
-        IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Zed spawn")?;
+        IpcOneShotServer::<IpcHandshake>::new().context("Handshake before QMR Zed spawn")?;
     let url = format!("zed-cli://{server_name}");
 
     let request = {
@@ -177,7 +177,7 @@ fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
         .spawn({
             let exit_status = exit_status.clone();
             move || {
-                let (_, handshake) = server.accept().context("Handshake after Zed spawn")?;
+                let (_, handshake) = server.accept().context("Handshake after QMR Zed spawn")?;
                 if let Some(status) =
                     forward_cli_request(request, handshake.requests, handshake.responses)?
                 {
@@ -204,7 +204,7 @@ fn forward_cli_request(
     responses: IpcReceiver<CliResponse>,
 ) -> anyhow::Result<Option<i32>> {
     requests.send(request)?;
-    // Zed.exe has no terminal to ask the first-run open behavior question in.
+    // QMRZed.exe has no terminal to ask the first-run open behavior question in.
     // Closing the channel leaves it unanswered, so nothing is saved to settings.
     drop(requests);
 

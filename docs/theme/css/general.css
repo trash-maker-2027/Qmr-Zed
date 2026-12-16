@@ -46,17 +46,6 @@ main {
   overflow-wrap: break-word;
 }
 
-.noise-pattern {
-  pointer-events: none;
-  user-select: none;
-  z-index: 105;
-  position: absolute;
-  inset: 0;
-  background-size: 180px;
-  background-repeat: repeat;
-  opacity: var(--noise-opacity);
-}
-
 /* make wide tables scroll if they overflow */
 .table-wrapper {
   overflow-x: auto;

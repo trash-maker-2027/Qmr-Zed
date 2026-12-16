@@ -1,13 +1,13 @@
 ---
-description: Zed is a text editor that supports lots of Git features
-title: Zed Editor Git integration documentation
+description: QMR Zed is a text editor that supports lots of Git features
+title: Git Integration in QMR Zed
 ---
 
 # Git
 
-Zed has built-in Git support that lets you manage version control without leaving the editor. The Git Panel shows your working tree state, staging area, and branch information. Changes you make on the command line are reflected immediately in Zed.
+QMR Zed has built-in Git support that lets you manage version control without leaving the editor. The Git Panel shows your working tree state, staging area, and branch information. Changes you make on the command line are reflected immediately in QMR Zed.
 
-For operations that Zed doesn't support natively, you can use the integrated terminal.
+For operations that QMR Zed doesn't support natively, you can use the integrated terminal.
 
 ## Repository Activation
 
@@ -31,7 +31,7 @@ on the right side of the window title bar.
 
 In the panel you can see the state of your project at a glance: which repository and branch are active, what files have changed and the current staging state of each file.
 
-Zed monitors your repository so that changes you make on the command line are instantly reflected.
+QMR Zed monitors your repository so that changes you make on the command line are instantly reflected.
 
 ### Configuration
 
@@ -50,7 +50,7 @@ The Git Panel shows a flat list of changed files by default. To see files organi
 
 #### Inline Blame
 
-Zed shows Git blame information on the current line. To turn this off or add a delay before it appears, go to **Version Control > Inline Git Blame**.
+QMR Zed shows Git blame information on the current line. To turn this off or add a delay before it appears, go to **Version Control > Inline Git Blame**.
 
 #### Hiding the Gutter Indicators
 
@@ -58,11 +58,11 @@ The colored bars in the gutter that show added, modified, and deleted lines can 
 
 #### Commit Message Line Length
 
-Zed wraps commit messages at 72 characters (a Git convention). To change this, search for "Git Commit" in Settings and adjust **Preferred Line Length**.
+QMR Zed wraps commit messages at 72 characters (a Git convention). To change this, search for "Git Commit" in Settings and adjust **Preferred Line Length**.
 
 ## Project Diff
 
-You can see all of the changes captured by Git in Zed by opening the Project Diff ({#kb git::Diff}), accessible via the {#action git::Diff} action in the Command Palette or the Git Panel.
+You can see all of the changes captured by Git in QMR Zed by opening the Project Diff ({#kb git::Diff}), accessible via the {#action git::Diff} action in the Command Palette or the Git Panel.
 
 All of the changes displayed in the Project Diff behave exactly the same as any other multibuffer: they are all editable excerpts of files.
 
@@ -70,7 +70,7 @@ You can stage or unstage each hunk as well as a whole file by hitting the button
 
 ### Word Diff Highlighting
 
-By default, Zed highlights changed words within modified lines to make it easier to spot exactly what changed. To disable this globally, open the Settings Editor and go to **Languages & Tools > Miscellaneous**, then turn off **Word Diff Enabled**.
+By default, QMR Zed highlights changed words within modified lines to make it easier to spot exactly what changed. To disable this globally, open the Settings Editor and go to **Languages & Tools > Miscellaneous**, then turn off **Word Diff Enabled**.
 
 To disable word diff for specific languages only, add this to your settings.json:
 
@@ -86,7 +86,7 @@ To disable word diff for specific languages only, add this to your settings.json
 
 ### Diff View Styles
 
-Zed displays diffs in two modes: **split** (side-by-side comparison) or **unified** (inline changes). Split view is the default.
+QMR Zed displays diffs in two modes: **split** (side-by-side comparison) or **unified** (inline changes). Split view is the default.
 
 #### Changing the diff view
 
@@ -100,7 +100,7 @@ To change the default, add this to your `settings.json`:
 }
 ```
 
-See [Configuring Zed](./configuring-zed.md) for more about the Settings Editor.
+See [Configuring QMR Zed](./configuring-zed.md) for more about the Settings Editor.
 
 #### Split vs unified
 
@@ -126,25 +126,25 @@ To create a lightweight tag at `HEAD`, use {#action git::CreateTagAtHead} from t
 
 ## Fetch, Push, and Pull
 
-Fetch, push, or pull from your Git repository in Zed via the buttons available on the Git Panel or via the Command Palette by looking at the respective actions: {#action git::Fetch}, {#action git::Push}, and {#action git::Pull}.
+Fetch, push, or pull from your Git repository in QMR Zed via the buttons available on the Git Panel or via the Command Palette by looking at the respective actions: {#action git::Fetch}, {#action git::Push}, and {#action git::Pull}.
 
 ### Push Configuration
 
-Zed respects Git's push configuration. When pushing, Zed checks the following in order:
+QMR Zed respects Git's push configuration. When pushing, QMR Zed checks the following in order:
 
 1. `pushRemote` configured for the current branch
 2. `remote.pushDefault` in your Git config
 3. The branch's tracking remote
 
-This matches Git's standard behavior, so if you've configured `pushRemote` or `pushDefault` in your `.gitconfig` or via `git config`, Zed will use those settings.
+This matches Git's standard behavior, so if you've configured `pushRemote` or `pushDefault` in your `.gitconfig` or via `git config`, QMR Zed will use those settings.
 
 ## Remotes
 
-When your repository has multiple remotes, Zed shows a remote selector in the Git Panel. Click the remote button next to push/pull to choose which remote to use for that operation.
+When your repository has multiple remotes, QMR Zed shows a remote selector in the Git Panel. Click the remote button next to push/pull to choose which remote to use for that operation.
 
 ## Staging Workflow
 
-Zed has two primary staging workflows, using either the Project Diff or the panel directly.
+QMR Zed has two primary staging workflows, using either the Project Diff or the panel directly.
 
 ### Using the Project Diff
 
@@ -168,19 +168,19 @@ To open a changed file in the editor without a diff view, right-click on the fil
 
 ## Committing
 
-Zed offers two commit textareas:
+QMR Zed offers two commit textareas:
 
 1. The first one is available right at the bottom of the Git Panel. Hitting {#kb git::Commit} immediately commits all of your staged changes.
 2. The second is available via the action {#action git::ExpandCommitEditor} or via hitting the {#kb git::ExpandCommitEditor} while focused in the Git Panel commit textarea.
 
 ### Undoing a Commit
 
-As soon as you commit in Zed, in the Git Panel, you'll see a bar right under the commit textarea, which will show the recently submitted commit.
+As soon as you commit in QMR Zed, in the Git Panel, you'll see a bar right under the commit textarea, which will show the recently submitted commit.
 In there, you can use the "Uncommit" button, which performs the `git reset HEADˆ--soft` command.
 
 ### Configuring Commit Line Length
 
-By default, Zed sets the commit line length to `72` but it can be configured in your local `settings.json` file.
+By default, QMR Zed sets the commit line length to `72` but it can be configured in your local `settings.json` file.
 
 Find more information about setting the `preferred-line-length` in the [Configuration](#configuration) section.
 
@@ -192,7 +192,7 @@ Click the branch beside the project name in the workspace sidebar to open the br
 
 ### Deleting Branches
 
-To delete a branch, open the branch switcher with {#action git::Switch}, find the branch you want to delete, and use the delete option. Zed will confirm before deleting to prevent accidental data loss.
+To delete a branch, open the branch switcher with {#action git::Switch}, find the branch you want to delete, and use the delete option. QMR Zed will confirm before deleting to prevent accidental data loss.
 
 > **Note:** You cannot delete the branch you currently have checked out. Switch to a different branch first.
 
@@ -204,7 +204,7 @@ use Git in the workspace terminal.
 
 ## Merge Conflicts
 
-When you encounter merge conflicts after a merge, rebase, or pull, Zed highlights the conflicting regions in your files and displays resolution buttons above each conflict.
+When you encounter merge conflicts after a merge, rebase, or pull, QMR Zed highlights the conflicting regions in your files and displays resolution buttons above each conflict.
 
 ### Viewing Conflicts
 
@@ -241,7 +241,7 @@ Each of these actions first prompts for an optional stash name. Confirming with 
 
 ### Managing Stashes
 
-Zed provides a stash picker accessible via {#action git::ViewStash} or from the Git Panel's overflow menu. From the stash picker, you can:
+QMR Zed provides a stash picker accessible via {#action git::ViewStash} or from the Git Panel's overflow menu. From the stash picker, you can:
 
 - **View stash list**: Browse all your saved stashes with their descriptions and timestamps
 - **Open diffs**: See exactly what changes are stored in each stash
@@ -251,7 +251,7 @@ Zed provides a stash picker accessible via {#action git::ViewStash} or from the 
 
 ### Quick Stash Operations
 
-For faster workflows, Zed provides direct actions to work with the most recent stash:
+For faster workflows, QMR Zed provides direct actions to work with the most recent stash:
 
 - **Apply latest stash**: Use {#action git::StashApply} to apply the most recent stash without removing it
 - **Pop latest stash**: Use {#action git::StashPop} to apply and remove the most recent stash
@@ -266,50 +266,11 @@ To view a stash's contents, select it in the stash picker and press {#kb stash_p
 | Pop stash (apply and remove)         | {#kb git::PopCurrentStash}   |
 | Drop stash (remove without applying) | {#kb git::DropCurrentStash}  |
 
-## AI Support in Git
-
-Zed currently supports LLM-powered commit message generation.
-You can ask AI to generate a commit message by focusing on the message editor within the Git Panel and either clicking on the pencil icon in the bottom left, or reaching for the {#action git::GenerateCommitMessage}, or through the {#kb git::GenerateCommitMessage} keybinding.
-
-> Note that you need to have an LLM provider configured either via your own API keys or through Zed's hosted AI models.
-> Visit [AI Quick Start](./ai/quick-start.md) to learn how to configure AI.
-
-You can specify your preferred model for this task by adding a `commit_message_model` field to your agent settings.
-See [Feature-specific models](./ai/agent-settings.md#feature-specific-models) for more information.
-
-```json [settings]
-{
-  "agent": {
-    "commit_message_model": {
-      "provider": "anthropic",
-      "model": "claude-4-5-haiku"
-    }
-  }
-}
-```
-
-To add custom commit instructions for the model, use the global `AGENTS.md` file located at `~/.config/zed/AGENTS.md` on macOS and Linux, `%APPDATA%\Zed\AGENTS.md` on Windows.
-
-To add custom instructions that apply only to commit message generation, use the `commit_message_instructions` field in your agent settings:
-
-```json [settings]
-{
-  "agent": {
-    "commit_message_instructions": "Use the Conventional Commits format: <type>(<scope>): <description>."
-  }
-}
-```
-
-These instructions are sent to the model in addition to any instruction files, such as `.rules` or `AGENTS.md`. To add instructions that apply to both commit messages and the agent more broadly, use the global `AGENTS.md` file located at `~/.config/zed/AGENTS.md` on macOS and Linux, `%APPDATA%\Zed\AGENTS.md` on Windows.
-
-> Before Zed v1.4.0, this was done through the Rules Library, which has been removed.
-> See [Migrating from Rules](./ai/instructions.md#migrating-from-rules) for more information.
-
 ## Git Integrations
 
-Zed integrates with popular Git hosting services to ensure that Git commit hashes and references to Issues, Pull Requests, and Merge Requests become clickable links.
+QMR Zed integrates with popular Git hosting services to ensure that Git commit hashes and references to Issues, Pull Requests, and Merge Requests become clickable links.
 
-Zed currently supports links to the hosted versions of
+QMR Zed currently supports links to the hosted versions of
 [GitHub](https://github.com),
 [GitLab](https://gitlab.com),
 [Bitbucket](https://bitbucket.org),
@@ -319,9 +280,9 @@ Zed currently supports links to the hosted versions of
 
 ### Self-Hosted Instances
 
-Zed automatically identifies Git hosting providers by checking for keywords in your Git remote URL. For example, if your self-hosted URL contains `gitlab`, `gitea`, or other recognized provider names, Zed will automatically register that hosting provider without any configuration needed.
+QMR Zed automatically identifies Git hosting providers by checking for keywords in your Git remote URL. For example, if your self-hosted URL contains `gitlab`, `gitea`, or other recognized provider names, QMR Zed will automatically register that hosting provider without any configuration needed.
 
-However, if your self-hosted Git instance URL doesn't contain identifying keywords, you can manually configure Zed to create clickable links to your instance by adding a `git_hosting_providers` setting so commit hashes and permalinks resolve to your domain:
+However, if your self-hosted Git instance URL doesn't contain identifying keywords, you can manually configure QMR Zed to create clickable links to your instance by adding a `git_hosting_providers` setting so commit hashes and permalinks resolve to your domain:
 
 ```json [settings]
 {
@@ -341,12 +302,12 @@ You can configure multiple custom providers if you work with several self-hosted
 
 ### Permalinks
 
-Zed can open or copy a permanent link to a file or code selection on your Git hosting service.
+QMR Zed can open or copy a permanent link to a file or code selection on your Git hosting service.
 These links are useful for sharing a specific line or range of lines in a file at a specific commit.
 
 For the current selection in the editor, use {#action editor::CopyPermalinkToLine} or
-{#action editor::OpenPermalinkToLine} from the [Command Palette](./getting-started.md#command-palette)
-(search for `permalink`), via [custom key bindings](./key-bindings.md#custom-key-bindings),
+{#action editor::OpenPermalinkToLine} from the [Command Palette](./command-palette.md)
+(search for `permalink`), via [custom key bindings](./key-bindings.md#user-keymaps),
 or by right-clicking and selecting **Copy Permalink to Line**.
 
 From a file tab or the Project Panel, you can also **Open File Permalink** or **Copy File Permalink**
@@ -354,7 +315,7 @@ for the whole file (without a line selection).
 
 ## Diff Hunk Keyboard Shortcuts
 
-When viewing files with changes, Zed displays diff hunks that can be expanded or collapsed for detailed review:
+When viewing files with changes, QMR Zed displays diff hunks that can be expanded or collapsed for detailed review:
 
 - **Expand all diff hunks**: {#action editor::ExpandAllDiffHunks} ({#kb editor::ExpandAllDiffHunks})
 - **Collapse all diff hunks**: Press `Escape` (bound to {#action editor::Cancel})
@@ -403,14 +364,14 @@ When viewing files with changes, Zed displays diff hunks that can be expanded or
 
 ## Git CLI Configuration
 
-If you would like to also use Zed for your [git commit message editor](https://git-scm.com/book/en/v2/Customizing-Git-Git-Configuration#_core_editor) when committing from the command line you can use `zed --wait`:
+If you would like to also use QMR Zed for your [git commit message editor](https://git-scm.com/book/en/v2/Customizing-Git-Git-Configuration#_core_editor) when committing from the command line you can use `qmrzed --wait`:
 
 ```sh
-git config --global core.editor "zed --wait"
+git config --global core.editor "qmrzed --wait"
 ```
 
 Or add the following to your shell environment (in `~/.zshrc`, `~/.bashrc`, etc):
 
 ```sh
-export GIT_EDITOR="zed --wait"
+export GIT_EDITOR="qmrzed --wait"
 ```

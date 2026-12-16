@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ::fs::{CopyOptions, Fs, RealFs, RemoveOptions, copy_recursive};
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::Parser;
-use cloud_api_types::ExtensionProvides;
+use extension::ExtensionProvides;
 use extension::extension_builder::CompilationConcurrency;
 use extension::extension_builder::{CompileExtensionOptions, ExtensionBuilder};
 use extension::{ExtensionManifest, ExtensionSnippets};
@@ -92,7 +92,7 @@ async fn main() -> Result<()> {
     log::info!("compiling extension");
 
     let user_agent = format!(
-        "Zed Extension CLI/{} ({}; {})",
+        "QMRZed-Extension-CLI/{} ({}; {})",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH
@@ -150,7 +150,7 @@ async fn main() -> Result<()> {
         );
     }
 
-    let manifest_json = serde_json::to_string(&cloud_api_types::ExtensionApiManifest {
+    let manifest_json = serde_json::to_string(&extension::ExtensionApiManifest {
         name: manifest.name,
         version: manifest.version,
         description: manifest.description,
@@ -564,7 +564,7 @@ fn test_languages(
                         let query_source = fs::read_to_string(&file_path)?;
                         let _query = Query::new(grammar, &query_source)?;
                     } else if file_name.ends_with(".scm") {
-                        bail!("query {file_name} is not supported by Zed and should be removed")
+                        bail!("query {file_name} is not supported by QMR Zed and should be removed")
                     } else if !context.is_known_resource(&file_path) {
                         bail!(
                             "'{file_name}' is not a supported file in a language directory and should be removed"
@@ -649,7 +649,7 @@ async fn test_snippets(
 mod tests {
     use std::collections::BTreeMap;
 
-    use cloud_api_types::ExtensionProvides;
+    use extension::ExtensionProvides;
     use extension::{LanguageModelProviderManifestEntry, SchemaVersion};
 
     use super::*;

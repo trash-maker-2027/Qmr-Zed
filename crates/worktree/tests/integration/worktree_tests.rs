@@ -6989,15 +6989,9 @@ async fn test_remote_worktree_root_repo_metadata_cleared_only_by_completed_scan(
 }
 
 // Regression test: a remote worktree used to emit `UpdatedEntries` with an
-// empty changeset (`Arc::default()`), discarding the changed paths. Consumers
-// that key off those paths - notably the agent's `.agents/skills` refresh -
-// therefore never fired on remote projects, so skills pasted into an already
-// open project were never picked up. The changeset must carry the real paths.
-//
-// This drives the real host -> remote pipeline: a `FakeFs`-backed local
-// worktree scans the filesystem and produces `UpdateWorktree` messages via
-// `observe_updates`, which we relay into a remote worktree exactly as the
-// collab server does.
+// empty changeset (`Arc::default()`), discarding paths needed by file watchers.
+// Drive the remote development pipeline: the host scans a local worktree
+// and sends UpdateWorktree messages to the desktop's remote worktree.
 #[gpui::test]
 async fn test_remote_worktree_update_entries_carry_changed_paths(cx: &mut TestAppContext) {
     init_test(cx);
@@ -7047,9 +7041,7 @@ async fn test_remote_worktree_update_entries_carry_changed_paths(cx: &mut TestAp
         )
     });
 
-    // Relay every `UpdateWorktree` the host emits into the remote worktree,
-    // mirroring how the collab server forwards them. The callback only buffers
-    // the messages; we apply them on the foreground via `relay`.
+    // Buffer updates from the host and apply them on the foreground via relay.
     let pending: Arc<Mutex<Vec<proto::UpdateWorktree>>> = Arc::new(Mutex::new(Vec::new()));
     host.update(cx, |host, cx| {
         let pending = pending.clone();

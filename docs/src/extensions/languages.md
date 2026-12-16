@@ -1,11 +1,11 @@
 ---
 title: Language Extensions
-description: "Overview of programming language support in Zed, including built-in and extension-based languages."
+description: "Overview of programming language support in QMR Zed, including built-in and extension-based languages."
 ---
 
 # Language Extensions
 
-Language support in Zed has several components:
+Language support in QMR Zed has several components:
 
 - Language metadata and configuration
 - Grammar
@@ -14,7 +14,7 @@ Language support in Zed has several components:
 
 ## Language Metadata
 
-Each language supported by Zed must be defined in a subdirectory inside the `languages` directory of your extension.
+Each language supported by QMR Zed must be defined in a subdirectory inside the `languages` directory of your extension.
 
 This subdirectory must contain a file called `config.toml` file with the following structure:
 
@@ -31,8 +31,7 @@ line_comments = ["# "]
 - `line_comments` is an array of strings that are used to identify line comments in the language. This is used for the `editor::ToggleComments` keybind: {#kb editor::ToggleComments} for toggling lines of code.
 - `tab_size` defines the indentation/tab size used for this language (default is `4`).
 - `hard_tabs` whether to indent with tabs (`true`) or spaces (`false`, the default).
-- `first_line_pattern` is a regular expression that can be used alongside `path_suffixes` (above) or `file_types` in settings to match files that should use this language. For example, Zed uses this to identify Shell Scripts by matching [shebang lines](https://github.com/zed-industries/zed/blob/main/crates/languages/src/bash/config.toml) in the first line of a script.
-- `debuggers` is an array of strings that are used to identify debuggers in the language. When launching a debugger's `New Process Modal`, Zed will order available debuggers by the order of entries in this array.
+- `first_line_pattern` is a regular expression that can be used alongside `path_suffixes` (above) or `file_types` in settings to match files that should use this language. For example, QMR Zed uses this to identify Shell Scripts by matching [shebang lines](https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/crates/languages/src/bash/config.toml) in the first line of a script.
 
 <!--
 TBD: Document `language_name/config.toml` keys
@@ -51,7 +50,7 @@ TBD: Document `language_name/config.toml` keys
 
 ## Grammar
 
-Zed uses the [Tree-sitter](https://tree-sitter.github.io) parsing library to provide built-in language-specific features. There are grammars available for many languages, and you can also [develop your own grammar](https://tree-sitter.github.io/tree-sitter/creating-parsers/3-writing-the-grammar.html). A growing list of Zed features are built using pattern matching over syntax trees with Tree-sitter queries. As mentioned above, every language that is defined in an extension must specify the name of a Tree-sitter grammar that is used for parsing. These grammars are then registered separately in extensions' `extension.toml` file, like this:
+QMR Zed uses the [Tree-sitter](https://tree-sitter.github.io) parsing library to provide built-in language-specific features. There are grammars available for many languages, and you can also [develop your own grammar](https://tree-sitter.github.io/tree-sitter/creating-parsers/3-writing-the-grammar.html). A growing list of QMR Zed features are built using pattern matching over syntax trees with Tree-sitter queries. As mentioned above, every language that is defined in an extension must specify the name of a Tree-sitter grammar that is used for parsing. These grammars are then registered separately in extensions' `extension.toml` file, like this:
 
 ```toml
 [grammars.gleam]
@@ -63,7 +62,7 @@ The `repository` field must specify a repository where the Tree-sitter grammar s
 
 ## Tree-sitter Queries
 
-Zed uses the syntax tree produced by the [Tree-sitter](https://tree-sitter.github.io) query language to implement
+QMR Zed uses the syntax tree produced by the [Tree-sitter](https://tree-sitter.github.io) query language to implement
 several features:
 
 - Syntax highlighting
@@ -73,11 +72,10 @@ several features:
 - Code injections
 - Syntax overrides
 - Text redactions
-- Runnable code detection
 - Selecting classes, functions, etc.
 
 The following sections elaborate on how [Tree-sitter queries](https://tree-sitter.github.io/tree-sitter/using-parsers/queries/index.html) enable these
-features in Zed, using [JSON syntax](https://www.json.org/json-en.html) as a guiding example.
+features in QMR Zed, using [JSON syntax](https://www.json.org/json-en.html) as a guiding example.
 
 ### Syntax highlighting
 
@@ -145,7 +143,7 @@ This query marks strings, object keys, and numbers for highlighting. The followi
 #### Fallback captures
 
 A single Tree-sitter pattern can specify multiple captures on the same node to define fallback highlights.
-Zed resolves them right-to-left: It first tries the rightmost capture, and if the current theme has no style for it, falls back to the next capture to the left, and so on.
+QMR Zed resolves them right-to-left: It first tries the rightmost capture, and if the current theme has no style for it, falls back to the next capture to the left, and so on.
 
 For example:
 
@@ -153,7 +151,7 @@ For example:
 (type_identifier) @type @variable
 ```
 
-Here Zed will first try to resolve `@variable` from the theme. If the theme defines a style for `@variable`, that style is used. Otherwise, Zed falls back to `@type`.
+Here QMR Zed will first try to resolve `@variable` from the theme. If the theme defines a style for `@variable`, that style is used. Otherwise, QMR Zed falls back to `@type`.
 
 This is useful when a language wants to provide a preferred highlight that not all themes may support, while still falling back to a more common capture that most themes define.
 
@@ -176,7 +174,7 @@ This query identifies opening and closing brackets, braces, and quotation marks.
 | @open   | Captures opening brackets, braces, and quotes |
 | @close  | Captures closing brackets, braces, and quotes |
 
-Zed uses these to highlight matching brackets: painting each bracket pair with a different color ("rainbow brackets") and highlighting the brackets if the cursor is inside the bracket pair.
+QMR Zed uses these to highlight matching brackets: painting each bracket pair with a different color ("rainbow brackets") and highlighting the brackets if the cursor is inside the bracket pair.
 
 To opt out of rainbow brackets colorization, add the following to the corresponding `brackets.scm` entry:
 
@@ -197,15 +195,13 @@ Here's an example from an `outline.scm` file for JSON:
 
 This query captures object keys for the outline structure.
 
-| Capture        | Description                                                                          |
-| -------------- | ------------------------------------------------------------------------------------ |
-| @name          | Captures the content of object keys                                                  |
-| @item          | Captures the entire key-value pair                                                   |
-| @context       | Captures elements that provide context for the outline item                          |
-| @context.extra | Captures additional contextual information for the outline item                      |
-| @annotation    | Captures nodes that annotate outline item (doc comments, attributes, decorators)[^1] |
-
-[^1]: These annotations are used by Assistant when generating code modification steps.
+| Capture        | Description                                                                      |
+| -------------- | -------------------------------------------------------------------------------- |
+| @name          | Captures the content of object keys                                              |
+| @item          | Captures the entire key-value pair                                               |
+| @context       | Captures elements that provide context for the outline item                      |
+| @context.extra | Captures additional contextual information for the outline item                  |
+| @annotation    | Captures nodes that annotate outline item (doc comments, attributes, decorators) |
 
 ### Auto-indentation
 
@@ -293,13 +289,13 @@ decrease_indent_patterns = [
 ```
 
 A line beginning with `else` aligns with the most recent `@start.if` at the same
-or a lower indentation level. If Zed finds no matching block, it leaves the
+or a lower indentation level. If QMR Zed finds no matching block, it leaves the
 indentation unchanged.
 
 Named captures such as `@start.if` mark blocks for these rules. Unlike
 `@start`, they do not change an `@indent` range.
 
-Zed checks rules in order and stops after the first matching `pattern`. Put
+QMR Zed checks rules in order and stops after the first matching `pattern`. Put
 more specific patterns before overlapping general patterns.
 
 ### Code injections
@@ -372,15 +368,15 @@ For example, in JavaScript, we also disable auto-closing of single quotes within
 
 ### Text objects
 
-The `textobjects.scm` file defines rules for navigating by text objects. This was added in Zed v0.165 and is currently used only in [Vim mode](../vim.md).
+The `textobjects.scm` file defines rules for navigating by text objects in [Vim mode](../vim.md).
 
 Vim provides two levels of granularity for navigating around files. Section-by-section with `[]` etc., and method-by-method with `]m` etc. Even languages that don't support functions and classes can work well by defining similar concepts. For example CSS defines a rule-set as a method, and a media-query as a class.
 
-For languages with closures, these typically should not count as functions in Zed. This is best-effort, however, because languages like JavaScript do not syntactically differentiate between closures and top-level function declarations.
+For languages with closures, these typically should not count as functions in QMR Zed. This is best-effort, however, because languages like JavaScript do not syntactically differentiate between closures and top-level function declarations.
 
 For languages with declarations like C, provide queries that match `@class.around` or `@function.around`. The `if` and `ic` text objects will default to these if there is no inside.
 
-If you are not sure what to put in textobjects.scm, both [nvim-treesitter-textobjects](https://github.com/nvim-treesitter/nvim-treesitter-textobjects), and the [Helix editor](https://github.com/helix-editor/helix) have queries for many languages. You can refer to the Zed [built-in languages](https://github.com/zed-industries/zed/tree/main/crates/languages/src) to see how to adapt these.
+If you are not sure what to put in textobjects.scm, both [nvim-treesitter-textobjects](https://github.com/nvim-treesitter/nvim-treesitter-textobjects), and the [Helix editor](https://github.com/helix-editor/helix) have queries for many languages. You can refer to the QMR Zed [built-in languages](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/languages/src) to see how to adapt these.
 
 | Capture          | Description                                                             | Vim mode                                         |
 | ---------------- | ----------------------------------------------------------------------- | ------------------------------------------------ |
@@ -410,9 +406,10 @@ For example:
 
 ### Text redactions
 
-The `redactions.scm` file defines text redaction rules. When collaborating and sharing your screen, it makes sure that certain syntax nodes are rendered in a redacted mode to avoid them from leaking.
-
-Here's an example from a `redactions.scm` file for JSON:
+Use `redactions.scm` to mark values the editor should obscure when
+[private value redaction](../reference/all-settings.md#redact-private-values)
+is enabled for a private file. This changes the display, not the contents
+of the file. For example, in JSON:
 
 ```scheme
 (pair value: (number) @redact)
@@ -421,57 +418,12 @@ Here's an example from a `redactions.scm` file for JSON:
 (array (string) @redact)
 ```
 
-This query marks number and string values in key-value pairs and arrays for redaction.
-
-| Capture | Description                    |
-| ------- | ------------------------------ |
-| @redact | Captures values to be redacted |
-
-### Runnable code detection
-
-The `runnables.scm` file defines rules for detecting runnable code.
-
-Here's an example from a `runnables.scm` file for JSON:
-
-```scheme
-(
-    (document
-        (object
-            (pair
-                key: (string
-                    (string_content) @_name
-                    (#eq? @_name "scripts")
-                )
-                value: (object
-                    (pair
-                        key: (string (string_content) @run @script)
-                    )
-                )
-            )
-        )
-    )
-    (#set! tag package-script)
-    (#set! tag composer-script)
-)
-```
-
-This query detects runnable scripts in package.json and composer.json files.
-
-The `@run` capture specifies where the run button should appear in the editor. Other captures, except those prefixed with an underscore, are exposed as environment variables with a prefix of `ZED_CUSTOM_$(capture_name)` when running the code.
-
-| Capture | Description                                            |
-| ------- | ------------------------------------------------------ |
-| @\_name | Captures the "scripts" key                             |
-| @run    | Captures the script name                               |
-| @script | Also captures the script name (for different purposes) |
-
-<!--
-TBD: `#set! tag`
--->
+The `@redact` capture matches number and string values in key-value pairs
+and arrays.
 
 ## Language Servers
 
-Zed uses the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) to provide advanced language support.
+QMR Zed uses the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) to provide advanced language support.
 
 An extension may provide any number of language servers. To provide a language server from your extension, add an entry to your `extension.toml` with the name of your language server and the language(s) it applies to. The entry in the list of `languages` has to match the `name` field from the `config.toml` file for that language:
 
@@ -522,13 +474,13 @@ For the languages listed in `opt_in_languages`, the language server is not cover
 }
 ```
 
-> **Note:** Versions of Zed that do not support `opt_in_languages` ignore it and start the language server for all of its `languages`.
+> **Note:** Versions of QMR Zed that do not support `opt_in_languages` ignore it and start the language server for all of its `languages`.
 
 You can customize the handling of the language server using several optional methods in the `Extension` trait. For example, you can control how completions are styled using the `label_for_completion` method. For a complete list of methods, see the [API docs for the Zed extension API](https://docs.rs/zed_extension_api).
 
 ### Syntax Highlighting with Semantic Tokens
 
-Zed supports syntax highlighting using [semantic tokens](../semantic-tokens.md) from the attached language servers. This is currently disabled by default, but can be enabled in your settings file:
+QMR Zed supports syntax highlighting using [semantic tokens](../semantic-tokens.md) from the attached language servers. This is currently disabled by default, but can be enabled in your settings file:
 
 ```json [settings]
 {
@@ -582,11 +534,11 @@ The file uses the same format as the `semantic_token_rules` array in user settin
 ]
 ```
 
-This is useful when a language server reports custom (non-standard) semantic token types that aren't covered by Zed's built-in default rules. Extension-provided rules act as sensible defaults for that language — users can always override them via `semantic_token_rules` in their settings file, and built-in default rules are only used when neither user nor extension rules match.
+This is useful when a language server reports custom (non-standard) semantic token types that aren't covered by QMR Zed's built-in default rules. Extension-provided rules act as sensible defaults for that language — users can always override them via `semantic_token_rules` in their settings file, and built-in default rules are only used when neither user nor extension rules match.
 
 #### Customizing Semantic Token Styles
 
-Zed supports customizing the styles used for semantic tokens. You can define rules in your settings file, which customize how semantic tokens get mapped to styles in your theme.
+QMR Zed supports customizing the styles used for semantic tokens. You can define rules in your settings file, which customize how semantic tokens get mapped to styles in your theme.
 
 ```json [settings]
 {
@@ -619,7 +571,7 @@ Rules are applied in the following priority order (highest to lowest):
 
 1. **User settings** — rules from `semantic_token_rules` in your settings file.
 2. **Extension rules** — rules from `semantic_token_rules.json` in extension language directories.
-3. **Default rules** — Zed's built-in rules for standard LSP token types.
+3. **Default rules** — QMR Zed's built-in rules for standard LSP token types.
 
 Each rule in the `semantic_token_rules` array is defined as follows:
 
@@ -635,7 +587,7 @@ Each rule in the `semantic_token_rules` array is defined as follows:
 
 ### Multi-Language Support
 
-If your language server supports additional languages, you can use `language_ids` to map Zed `languages` to the desired [LSP-specific `languageId`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem) identifiers:
+If your language server supports additional languages, you can use `language_ids` to map QMR Zed `languages` to the desired [LSP-specific `languageId`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem) identifiers:
 
 ```toml
 

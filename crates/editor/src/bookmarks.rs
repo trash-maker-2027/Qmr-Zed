@@ -377,9 +377,10 @@ impl Editor {
                         return;
                     }
 
-                    let capability = workspace.project().read(cx).capability();
-                    let excerpt_buffer =
-                        cx.new(|_cx| MultiBuffer::new(capability).with_title("Bookmarks".into()));
+                    let excerpt_buffer = cx.new(|_cx| {
+                        MultiBuffer::new(language::Capability::ReadWrite)
+                            .with_title("Bookmarks".into())
+                    });
                     let bookmarks_tab_state = cx.new(|cx| {
                         BookmarksTabState::new(
                             excerpt_buffer.clone(),

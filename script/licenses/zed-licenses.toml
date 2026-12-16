@@ -1,5 +1,5 @@
 private = { ignore = true }
-# Licenses allowed in Zed's dependencies. AGPL should not be added to this list.
+# Licenses allowed in QMR Zed's dependencies. AGPL should not be added to this list.
 # When adding to this list, please check the following open source license policies:
 #
 # * https://opensource.google/documentation/reference/thirdparty/licenses

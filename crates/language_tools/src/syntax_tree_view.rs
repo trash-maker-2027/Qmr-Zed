@@ -580,10 +580,6 @@ impl Item for SyntaxTreeView {
         i18n::text("Syntax Tree", cx)
     }
 
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        None
-    }
-
     fn can_split(&self) -> bool {
         true
     }

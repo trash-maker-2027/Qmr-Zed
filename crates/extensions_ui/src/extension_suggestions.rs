@@ -126,7 +126,7 @@ fn suggest_for_buffer(
             show_suggestion(workspace, suggestion.extension_id, cx, |cx| {
                 let markdown = cx.new(|cx| {
                     Markdown::new(
-                        SharedString::new_static(suggestion.description),
+                        SharedString::new_static(i18n::static_text(suggestion.description, cx)),
                         None,
                         None,
                         cx,
@@ -137,11 +137,11 @@ fn suggest_for_buffer(
                         .text_size(TextSize::Default.rems(cx))
                         .into_any_element()
                 })
-                .with_title(suggestion.title)
-                .more_info_message("Learn more")
-                .more_info_url(suggestion.docs_url)
-                .primary_message(suggestion.install_message)
-                .secondary_message("Don't show again")
+                .with_title(i18n::static_text(suggestion.title, cx))
+                .more_info_message(i18n::static_text("Learn more", cx))
+                .more_info_url(release_channel::docs_url(suggestion.docs_page))
+                .primary_message(i18n::static_text(suggestion.install_message, cx))
+                .secondary_message(i18n::static_text("Don't Suggest Again", cx))
             });
         }
         None => {
@@ -163,13 +163,18 @@ fn suggest_for_buffer(
             };
             show_suggestion(workspace, &extension_id, cx, |cx| {
                 MessageNotification::new(
-                    format!(
-                        "Do you want to install the recommended '{extension_id}' extension for '{file_name_or_extension}' files?"
+                    i18n::format(
+                        "Install {extension} from Zed Marketplace for {file} files?",
+                        &[
+                            ("extension", &extension_id),
+                            ("file", &file_name_or_extension),
+                        ],
+                        cx,
                     ),
                     cx,
                 )
-                .primary_message("Yes, install extension")
-                .secondary_message("No, don't install it")
+                .primary_message(i18n::static_text("Download and Install", cx))
+                .secondary_message(i18n::static_text("Don't Suggest Again", cx))
             });
         }
     }
@@ -208,10 +213,6 @@ fn show_suggestion(
         || extension_store
             .outstanding_operations()
             .contains_key(extension_id)
-        || ExtensionSettings::get_global(cx)
-            .auto_install_extensions
-            .get(extension_id)
-            == Some(&true)
         || suggestion_dismissed(extension_id, cx)
     {
         return;
@@ -234,9 +235,10 @@ fn show_suggestion(
                 .secondary_icon(IconName::Close)
                 .secondary_icon_color(Color::Error)
                 .secondary_on_click(move |_window, cx| dismiss_suggestion(&extension_id, cx))
-                .secondary_menu_entry("Disable Suggestions", |_window, cx| {
-                    disable_extension_suggestions(cx)
-                })
+                .secondary_menu_entry(
+                    i18n::static_text("Disable Extension Suggestions", cx),
+                    |_window, cx| disable_extension_suggestions(cx),
+                )
         })
     });
 }
@@ -255,7 +257,6 @@ mod tests {
     use extension_host::RELOAD_DEBOUNCE_DURATION;
     use fs::RemoveOptions;
     use gpui::{AnyView, TestAppContext, VisualTestContext};
-    use http_client::HttpClient as _;
     use language::{Language, LanguageConfig, LanguageMatcher};
     use project::{Project, WorktreeId};
     use serde_json::json;
@@ -265,6 +266,61 @@ mod tests {
     use workspace::{AppState, SplitDirection};
 
     const EMMET_EXTENSION_ID: &str = "emmet";
+
+    #[gpui::test]
+    async fn marketplace_requires_an_explicit_choice(cx: &mut TestAppContext) {
+        use crate::{ExtensionFilter, ExtensionsPage};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let app_state = init_test(cx);
+        let requests = Arc::new(AtomicUsize::new(0));
+        cx.update(|cx| cx.http_client()).as_fake().replace_handler({
+            let requests = requests.clone();
+            move |_, request| {
+                assert!(request.uri().path().contains("/extensions"));
+                requests.fetch_add(1, Ordering::SeqCst);
+                async { Ok(http_client::Response::new(r#"{"data":[]}"#.into())) }
+            }
+        });
+        let (workspace, cx) = open_test_workspace(&app_state, cx).await;
+        open_file(&workspace, "index.html", cx).await;
+        cx.dispatch_action(zed_actions::Extensions::default());
+        cx.run_until_parked();
+        let page = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<ExtensionsPage>(cx)
+                .expect("extension page")
+        });
+        page.update_in(cx, |page, window, cx| {
+            page.query_editor
+                .update(cx, |editor, cx| editor.set_text("html", window, cx));
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+        page.update(cx, |page, cx| page.set_filter(ExtensionFilter::All, cx));
+        cx.run_until_parked();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+        page.update_in(cx, |page, window, cx| {
+            page.query_editor
+                .update(cx, |editor, cx| editor.set_text("pending", window, cx));
+        });
+        cx.dispatch_action(zed_actions::Extensions {
+            id: Some("gleam".into()),
+            category_filter: None,
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.filter),
+            ExtensionFilter::Installed
+        );
+    }
 
     #[gpui::test]
     async fn test_language_suggestion_for_supported_language(cx: &mut TestAppContext) {
@@ -535,9 +591,7 @@ mod tests {
     #[gpui::test]
     async fn test_no_suggestion_while_install_is_pending(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
-        app_state
-            .client
-            .http_client()
+        cx.update(|cx| cx.http_client())
             .as_fake()
             .replace_handler(|_, _| std::future::pending());
         cx.update(|cx| {
@@ -567,9 +621,7 @@ mod tests {
     async fn test_suggestion_returns_after_failed_install(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         // Fail before archive extraction, without relying on the host's staging directory.
-        app_state
-            .client
-            .http_client()
+        cx.update(|cx| cx.http_client())
             .as_fake()
             .replace_handler(|_, _| async {
                 anyhow::bail!("simulated extension download failure")
@@ -619,22 +671,6 @@ mod tests {
 
         assert_eq!(
             notification_ids(&workspace, cx),
-            vec![notification_id(EMMET_EXTENSION_ID)]
-        );
-    }
-
-    #[gpui::test]
-    async fn test_no_suggestion_when_auto_install_is_enabled(cx: &mut TestAppContext) {
-        assert_eq!(
-            suggestions_with_auto_install_setting(true, cx).await,
-            Vec::new()
-        );
-    }
-
-    #[gpui::test]
-    async fn test_suggestion_when_auto_install_is_disabled(cx: &mut TestAppContext) {
-        assert_eq!(
-            suggestions_with_auto_install_setting(false, cx).await,
             vec![notification_id(EMMET_EXTENSION_ID)]
         );
     }
@@ -801,21 +837,13 @@ mod tests {
                 .block_on(app_state.fs.create_dir(&installed_dir))
                 .expect("create the watched directory in the fake filesystem");
             AppState::set_global(app_state.clone(), cx);
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content
-                        .extension
-                        .auto_install_extensions
-                        .insert(Arc::from("html"), false);
-                });
-            });
             cx.set_global(db::AppDatabase::test_new());
             release_channel::init(semver::Version::new(0, 0, 0), cx);
             extension::init(cx);
+            cx.set_http_client(http_client::FakeHttpClient::with_404_response());
             extension_host::init(
                 Arc::new(ExtensionHostProxy::new()),
                 app_state.fs.clone(),
-                app_state.client.clone(),
                 app_state.managed_resources.clone(),
                 cx,
             );
@@ -882,9 +910,15 @@ mod tests {
                 .languages()
                 .add(Arc::new(test_language("Rust", "rs")));
         });
-        cx.add_window_view(|window, cx| {
-            Workspace::new(None, project, app_state.clone(), window, cx)
-        })
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            let workspace =
+                cx.new(|cx| Workspace::new(None, project, app_state.clone(), window, cx));
+            workspace::MultiWorkspace::new(workspace, window, cx)
+        });
+        (
+            multi_workspace.read_with(cx, |root, _| root.workspace().clone()),
+            cx,
+        )
     }
 
     async fn open_file(workspace: &Entity<Workspace>, file_name: &str, cx: &mut VisualTestContext) {
@@ -909,28 +943,6 @@ mod tests {
                 .read(cx)
                 .id()
         })
-    }
-
-    async fn suggestions_with_auto_install_setting(
-        auto_install: bool,
-        cx: &mut TestAppContext,
-    ) -> Vec<NotificationId> {
-        let app_state = init_test(cx);
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content
-                        .extension
-                        .auto_install_extensions
-                        .insert(Arc::from(EMMET_EXTENSION_ID), auto_install);
-                });
-            });
-        });
-        let (workspace, cx) = open_test_workspace(&app_state, cx).await;
-
-        open_file(&workspace, "index.html", cx).await;
-
-        notification_ids(&workspace, cx)
     }
 
     fn notification_ids(

@@ -1,13 +1,8 @@
-# Zed Documentation Conventions
+# QMR Zed documentation conventions
 
-This document covers structural conventions for Zed documentation: what to document, how to organize it, and when to create new pages.
+This guide covers what to document in QMR Zed, how to organize it, and when to create new pages.
 
-For voice, tone, and writing style, see the [brand-writer/](./brand-writer/) directory, which contains:
-
-- `SKILL.md` — Core voice principles and workflow
-- `rubric.md` — 8-point scoring criteria for quality
-- `taboo-phrases.md` — Patterns and phrases to avoid
-- `voice-examples.md` — Before/after transformation examples
+For voice, tone and writing style, see [the documentation guidelines](../.rules).
 
 ---
 
@@ -19,13 +14,10 @@ For voice, tone, and writing style, see the [brand-writer/](./brand-writer/) dir
 - **New settings or configuration options** — Include the setting key, type, default value, and example
 - **New keybindings or commands** — Use `{#action ...}` and `{#kb ...}` syntax
 - **All actions** — Completeness matters; document every action, not just non-obvious ones
-- **New AI capabilities** — Agent tools, providers, workflows
-- **New providers or integrations** — LLM providers, MCP servers, external agents
-- **New tools** — Agent tools, MCP tools, built-in tools
 - **New UI panels or views** — Any new panel, sidebar, or view users interact with
 - **Public extension APIs** — For extension developers
 - **Breaking changes** — Even if the fix is simple, document what changed
-- **Version-specific behavior changes** — Include version callouts (e.g., "In Zed v0.224.0 and above...")
+- **Version-specific behavior changes** — Refer to a QMR Zed release, not the upstream editor's version.
 
 ### Skip
 
@@ -43,8 +35,8 @@ For voice, tone, and writing style, see the [brand-writer/](./brand-writer/) dir
 
 - Introducing a **major feature** with multiple sub-features (e.g., Git integration, Vim mode)
 - The topic requires **extensive configuration examples**
-- Users would search for it **by name** (e.g., "Zed terminal", "Zed snippets")
-- It's a **new category** (e.g., a new AI provider type)
+- Users would search for it **by name** (e.g., "QMR Zed terminal", "QMR Zed snippets")
+- It's a new category, such as remote development
 
 ### Add to an existing page when:
 
@@ -60,8 +52,6 @@ For voice, tone, and writing style, see the [brand-writer/](./brand-writer/) dir
 | New "Stash" feature for Git          | Add section to `git.md`                |
 | New "Remote Development" capability  | Create `remote-development.md`         |
 | New setting `git.inline_blame.delay` | Add to existing Git config section     |
-| New AI provider (e.g., "Ollama")     | Add section to `llm-providers.md`      |
-| New agent tool category              | Potentially new page, depends on scope |
 
 ---
 
@@ -73,12 +63,12 @@ Every doc page needs YAML frontmatter:
 
 ```yaml
 ---
-title: Feature Name - Zed
+title: Feature Name - QMR Zed
 description: One sentence describing what this page covers. Used in search results.
 ---
 ```
 
-- `title`: Feature name, optionally with "- Zed" suffix for SEO
+- `title`: Feature name, optionally with "- QMR Zed" suffix for SEO
 - `description`: Concise summary for search engines and link previews
 - Keep frontmatter values as simple single-line `key: value` entries (no
   multiline values, no quotes) for compatibility with the docs postprocessor
@@ -116,7 +106,7 @@ Add explicit anchor IDs to sections users might link to directly:
 ```markdown
 ## Getting Started {#getting-started}
 
-### Configuring Models {#configuring-models}
+### Switching Kernels {#switching-kernels}
 ```
 
 Use anchor IDs when:
@@ -136,13 +126,13 @@ Use inline `code` for:
 - Setting names: `vim_mode`, `buffer_font_size`
 - Keybindings: `cmd-shift-p`, `ctrl-w h`
 - Commands: `:w`, `:q`
-- File paths: `~/.config/zed/settings.json`
+- File paths: `~/.config/qmrzed/settings.json`
 - Action names: `git::Commit`
 - Values: `true`, `false`, `"eager"`
 
 ### Action and Keybinding References
 
-Use Zed's special syntax for dynamic rendering:
+Use the mdBook preprocessor syntax for dynamic rendering:
 
 - {#action git::Commit} — Renders the action name
 - {#kb git::Commit} — Renders the keybinding for that action
@@ -196,7 +186,6 @@ Minimize vague pronouns like "it", "this", and "that". Repeat the noun so reader
 
 > The API creates a token after authentication. The token should be stored securely.
 
-This improves clarity for both human readers and AI systems parsing the documentation.
 
 ### Callouts
 
@@ -205,7 +194,7 @@ Use blockquote callouts for tips, notes, and warnings:
 ```markdown
 > **Note:** This feature requires signing in.
 
-> **Tip:** Hold `cmd` when submitting to automatically follow the agent.
+> **Tip:** Use **Installed** to search your extensions without contacting the registry.
 
 > **Warning:** This action cannot be undone.
 ```
@@ -215,7 +204,7 @@ Use blockquote callouts for tips, notes, and warnings:
 When behavior differs by version, be explicit:
 
 ```markdown
-> **Note:** In Zed v0.224.0 and above, tool approval is controlled by `agent.tool_permissions.default`.
+> **Note:** QMR Zed uses a different application data directory from upstream Zed.
 ```
 
 Include the version number and what changed. This helps users on older versions understand why their behavior differs.
@@ -229,11 +218,11 @@ Include the version number and what changed. This helps users on older versions 
 Link to other docs using relative paths:
 
 - `[Vim mode](./vim.md)`
-- `[AI Quick Start](./ai/quick-start.md)`
+- `[Installation](./installation.md)`
 
 ### External Links
 
-- Link to `zed.dev` pages when appropriate
+- Distinguish the fork's documentation from external specifications and upstream Zed references.
 - Link to upstream documentation (e.g., Tree-sitter, language servers) when explaining integrations
 
 ### "See Also" Sections
@@ -243,8 +232,8 @@ End pages with related links when helpful:
 ```markdown
 ## See also
 
-- [Agent Panel](./agent-panel.md): Agentic editing with file read/write
-- [Inline Assistant](./inline-assistant.md): Prompt-driven code transformations
+- [Key bindings](./key-bindings.md): Customize keyboard shortcuts
+- [Extensions](./extensions.md): Install and develop extensions
 ```
 
 ### SEO Linking Guidelines
@@ -258,8 +247,6 @@ End pages with related links when helpful:
 - Add links to closely related docs where they help users complete the next task
 - Use descriptive link text that tells users what they will get on the linked
   page
-- For main feature pages with a matching marketing page, include a relevant
-  `zed.dev` marketing link in addition to docs links
 
 ---
 
@@ -274,7 +261,7 @@ Language docs in `src/languages/` follow a consistent structure:
 5. Language-specific settings
 6. Known limitations (if any)
 
-Keep language docs focused on Zed-specific configuration, not general language tutorials.
+Keep language docs focused on QMR Zed-specific configuration, not general language tutorials.
 
 ---
 
@@ -309,13 +296,13 @@ For JSON-only settings (complex types without UI support), note this and link to
 
 ### Settings File Locations
 
-- **macOS/Linux:** `~/.config/zed/settings.json`
-- **Windows:** `%AppData%\Zed\settings.json`
+- **macOS/Linux:** `~/.config/qmrzed/settings.json`
+- **Windows:** `%APPDATA%\QMRZed\settings.json`
 
 ### Keymap File Locations
 
-- **macOS/Linux:** `~/.config/zed/keymap.json`
-- **Windows:** `%AppData%\Zed\keymap.json`
+- **macOS/Linux:** `~/.config/qmrzed/keymap.json`
+- **Windows:** `%APPDATA%\QMRZed\keymap.json`
 
 ---
 
@@ -363,15 +350,18 @@ Before finalizing documentation:
 - [ ] Version callouts where behavior differs by release
 - [ ] No orphan pages (linked from somewhere)
 - [ ] Non-reference pages include at least 3 useful internal docs links
-- [ ] Main feature pages include a relevant `zed.dev` marketing link
 - [ ] Passes Prettier formatting check
-- [ ] Passes brand voice rubric (see `brand-writer/rubric.md`)
 
 ---
 
 ## Gold Standard Examples
 
-See `../.doc-examples/` for curated examples of well-documented features. Use these as templates when writing new documentation.
+Use the actual guides as examples so commands, settings and links stay current:
+
+- [Feature overview](../src/finding-navigating.md)
+- [Complex feature](../src/git.md)
+- [Settings](../src/configuring-zed.md)
+- [Reference](../src/reference/cli.md)
 
 ---
 

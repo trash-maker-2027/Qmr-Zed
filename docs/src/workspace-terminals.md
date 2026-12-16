@@ -1,3 +1,8 @@
+---
+title: Workspace Terminals
+description: Open, organize, and restore terminal sessions in the QMR Zed workspace sidebar.
+---
+
 # Workspace Terminals
 
 Use the workspace sidebar to keep projects and terminal sessions in one window.
@@ -76,7 +81,7 @@ Remote terminal sessions continue to use their project's remote connection.
 
 ## Upgrading from the Agent Panel
 
-qmr-zed migrates the former `agent.threads_sidebar` settings and terminal-related
+QMR Zed migrates the former `agent.threads_sidebar` settings and terminal-related
 panel settings to `workspace_sidebar` and `workspace_terminal`. Explicit new
 settings take precedence. Saved terminal identifiers, titles, paths and panel
 selection remain compatible with the previous version.
@@ -94,7 +99,7 @@ available in the editor settings menu. Existing `status_bar` settings for the
 position and language buttons still control those buttons; the old global
 status bar visibility setting no longer creates a bottom bar.
 
-qmr-zed does not include Agents, inline assistants, AI edit predictions, model
+QMR Zed does not include Agents, inline assistants, AI edit predictions, model
 providers or MCP servers. Old AI settings cannot enable them. Existing Agent
 conversation files are left on disk and are not loaded. Programs you choose to
 run in a terminal are unaffected.

@@ -1,13 +1,13 @@
 ---
-title: Snippets - Zed
-description: Create and use code snippets in Zed with tab stops, placeholders, variables, and language-scoped triggers.
+title: Snippets - QMR Zed
+description: Create and use code snippets in QMR Zed with tab stops, placeholders, variables, and language-scoped triggers.
 ---
 
 # Snippets
 
 Use the {#action snippets::ConfigureSnippets} action to create a new snippets file or edit an existing snippets file for a specified [scope](#scopes).
 
-The snippets are located in `~/.config/zed/snippets` directory to which you can navigate with the {#action snippets::OpenFolder} action.
+Use {#action snippets::OpenFolder} to open the `snippets` subdirectory of [your QMR Zed settings directory](./installation.md#data-directories).
 
 ## Example configuration
 

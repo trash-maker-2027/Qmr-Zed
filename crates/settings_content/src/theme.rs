@@ -209,7 +209,7 @@ pub struct ThemeSettingsContent {
     pub git_commit_buffer_font_size: Option<FontSize>,
     /// The font for Mermaid diagrams in markdown preview. Falls back to the UI font if unset.
     pub mermaid_font_family: Option<FontFamilyName>,
-    /// The name of the Zed theme to use.
+    /// The name of the QMR Zed theme to use.
     pub theme: Option<ThemeSelection>,
     /// The name of the icon theme to use.
     pub icon_theme: Option<IconThemeSelection>,
@@ -408,7 +408,7 @@ pub enum ThemeAppearanceMode {
 }
 
 /// Specifies the density of the UI.
-/// Note: This setting is still experimental. See [this tracking issue](https://github.com/zed-industries/zed/issues/18078)
+/// This setting is experimental.
 #[derive(
     Debug,
     Default,

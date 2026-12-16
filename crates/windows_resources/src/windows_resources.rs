@@ -19,13 +19,12 @@ fn git_sha() -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn product_version() -> String {
+fn product_version(channel: &str) -> String {
     let commit_sha = git_sha();
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    let channel = std::env::var("RELEASE_CHANNEL").unwrap_or_else(|_| "dev".into());
     let build_id = std::env::var("GITHUB_RUN_NUMBER").ok();
 
-    let mut metadata = channel;
+    let mut metadata = channel.to_owned();
     if let Some(build_id) = &build_id {
         metadata.push('.');
         metadata.push_str(build_id);
@@ -42,7 +41,11 @@ const ICON_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../zed/resources/wi
 const MANIFEST_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/resources/manifest.xml");
 
 pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let channel = option_env!("RELEASE_CHANNEL").unwrap_or("dev");
+    println!("cargo:rerun-if-env-changed=ZED_RELEASE_CHANNEL");
+    let channel = std::env::var("ZED_RELEASE_CHANNEL")
+        .or_else(|_| std::env::var("RELEASE_CHANNEL"))
+        .unwrap_or_else(|_| "dev".into());
+    let channel = channel.trim();
     let (icon_filename, product_name) = match channel {
         "stable" => ("app-icon.ico", "QMR Zed"),
         "preview" => ("app-icon-preview.ico", "QMR Zed Preview"),
@@ -61,7 +64,7 @@ pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    let product_version = product_version();
+    let product_version = product_version(channel);
     // Keep the SemVer suffix in the display strings, but store its serial
     // as the fourth integer in the Windows version resource.
     let numeric_version = pkg_version.replace("-pre.", ".");

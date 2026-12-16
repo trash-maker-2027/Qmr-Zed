@@ -53,7 +53,6 @@ impl From<settings_content::WslConnection> for WslConnectionOptions {
 pub(crate) struct WslRemoteConnection {
     remote_binary_path: Option<Arc<RelPath>>,
     platform: RemotePlatform,
-    os_version: Option<String>,
     shell: String,
     shell_kind: ShellKind,
     default_system_shell: String,
@@ -83,7 +82,6 @@ impl WslRemoteConnection {
                 os: RemoteOs::Linux,
                 arch: RemoteArch::X86_64,
             },
-            os_version: None,
             shell: String::new(),
             shell_kind: ShellKind::Posix,
             default_system_shell: String::from("/bin/sh"),
@@ -111,8 +109,6 @@ impl WslRemoteConnection {
             .await
             .context("failed detecting platform")?;
         log::info!("Remote platform discovered: {:?}", this.platform);
-        this.os_version = this.detect_os_version().await;
-        log::info!("Remote OS version discovered: {:?}", this.os_version);
         this.home_dir = this.detect_home_dir().await;
         log::info!("Remote home directory discovered: {:?}", this.home_dir);
         this.remote_binary_path = Some(
@@ -129,20 +125,6 @@ impl WslRemoteConnection {
         let program = self.shell_kind.prepend_command_prefix("uname");
         let output = self.run_wsl_command_with_output(&program, &["-sm"]).await?;
         parse_platform(&output)
-    }
-
-    /// Best-effort detection of the remote OS version for telemetry. Failures
-    /// result in `None` rather than failing the connection.
-    async fn detect_os_version(&self) -> Option<String> {
-        let (program, args) = super::os_version_command(self.platform.os);
-        let program = self.shell_kind.prepend_command_prefix(program);
-        match self.run_wsl_command_with_output(&program, args).await {
-            Ok(output) => super::parse_os_version(self.platform.os, &output),
-            Err(error) => {
-                log::warn!("Failed to determine remote OS version: {error:#}");
-                None
-            }
-        }
     }
 
     async fn detect_home_dir(&self) -> Option<String> {
@@ -225,7 +207,7 @@ impl WslRemoteConnection {
         };
 
         let binary_name = format!(
-            "zed-remote-server-{}-{}",
+            "qmrzed-remote-server-{}-{}",
             release_channel.dev_name(),
             version_str
         );
@@ -683,10 +665,6 @@ impl RemoteConnection for WslRemoteConnection {
         self.platform
     }
 
-    fn remote_os_version(&self) -> Option<String> {
-        self.os_version.clone()
-    }
-
     fn shell(&self) -> String {
         self.shell.clone()
     }
@@ -834,7 +812,6 @@ mod tests {
                 os: RemoteOs::Linux,
                 arch: RemoteArch::X86_64,
             },
-            os_version: None,
             shell: String::from("/bin/fish"),
             shell_kind: ShellKind::Fish,
             default_system_shell: String::from("/bin/sh"),
@@ -862,7 +839,7 @@ mod tests {
         );
 
         connection.remote_binary_path = Some(Arc::from(RelPath::from_unix_str(
-            ".local/share/zed/remote server",
+            ".qmrzed_server/remote server",
         )?));
         for (home_dir, user, working_dir, shell, shell_kind, expected_args) in [
             (
@@ -880,7 +857,7 @@ mod tests {
                     "/bin/bash",
                     "-i",
                     "-c",
-                    "exec \"$HOME\"/'.local/share/zed/remote server' exec",
+                    "exec \"$HOME\"/'.qmrzed_server/remote server' exec",
                 ],
             ),
             (
@@ -898,7 +875,7 @@ mod tests {
                     "/bin/fish",
                     "-i",
                     "-c",
-                    "exec '/home/user/.local/share/zed/remote server' exec",
+                    "exec '/home/user/.qmrzed_server/remote server' exec",
                 ],
             ),
             (
@@ -918,7 +895,7 @@ mod tests {
                     "/usr/bin/nu",
                     "-i",
                     "-c",
-                    "exec '/home/user/.local/share/zed/remote server' exec",
+                    "exec '/home/user/.qmrzed_server/remote server' exec",
                 ],
             ),
             (
@@ -936,7 +913,7 @@ mod tests {
                     "/usr/bin/nu",
                     "-i",
                     "-c",
-                    "exec '/home/a^b/.local/share/zed/remote server' exec",
+                    "exec '/home/a^b/.qmrzed_server/remote server' exec",
                 ],
             ),
             (
@@ -954,7 +931,7 @@ mod tests {
                     "/usr/bin/nu",
                     "-i",
                     "-c",
-                    "exec ($env.HOME | path join '.local/share/zed/remote server') exec",
+                    "exec ($env.HOME | path join '.qmrzed_server/remote server') exec",
                 ],
             ),
             (
@@ -972,7 +949,7 @@ mod tests {
                     "/bin/tcsh",
                     "-i",
                     "-c",
-                    "exec '/home/bang'\\!'user/.local/share/zed/remote server' exec",
+                    "exec '/home/bang'\\!'user/.qmrzed_server/remote server' exec",
                 ],
             ),
         ] {

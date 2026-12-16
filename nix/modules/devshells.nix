@@ -6,7 +6,7 @@
       # NOTE: Duplicated because this is in a separate flake-parts partition
       # than ./packages.nix
       mkZed = import ../toolchain.nix { inherit inputs; };
-      zed-editor = mkZed pkgs;
+      qmrzed-editor = mkZed pkgs;
 
       # mdBook pinned to 0.4.40 via a dedicated nixpkgs input, because the docs
       # rely on behavior that newer mdBook releases break (see
@@ -19,18 +19,18 @@
       # the `MDBOOK_*` env vars below so `mdbook build docs` doesn't have to
       # compile the preprocessor on every run.
       #
-      # We reuse `zed-editor`'s crane builder and shared arguments (exposed via
+      # We reuse `qmrzed-editor`'s crane builder and shared arguments (exposed via
       # `passthru`) rather than `overrideAttrs`, because crane bakes
       # `cargoExtraArgs` into the build command at evaluation time.
-      docs-preprocessor = zed-editor.passthru.craneLib.buildPackage (
-        zed-editor.passthru.commonArgs
+      docs-preprocessor = qmrzed-editor.passthru.craneLib.buildPackage (
+        qmrzed-editor.passthru.commonArgs
         // {
-          inherit (zed-editor.passthru) cargoArtifacts;
+          inherit (qmrzed-editor.passthru) cargoArtifacts;
           pname = "zed-docs-preprocessor";
           cargoExtraArgs = "-p docs_preprocessor --locked";
           dontUseCmakeConfigure = true;
           meta = {
-            description = "mdBook preprocessor and postprocessor for the Zed docs";
+            description = "mdBook preprocessor and postprocessor for the QMR Zed docs";
             mainProgram = "docs_preprocessor";
           };
         }
@@ -40,35 +40,21 @@
       rustToolchain = rustBin.fromRustupToolchainFile ../../rust-toolchain.toml;
 
       baseEnv =
-        (zed-editor.overrideAttrs (attrs: {
+        (qmrzed-editor.overrideAttrs (attrs: {
           passthru.env = attrs.env;
         })).env; # exfil `env`; it's not in drvAttrs
 
       # Musl cross-compiler for building remote_server
       muslCross = pkgs.pkgsCross.musl64;
-
-      # Cargo build timings wrapper script
-      wrappedCargo = pkgs.writeShellApplication {
-        name = "cargo";
-        runtimeInputs = [ pkgs.nodejs ];
-        text =
-          let
-            pathToCargoScript = ./. + "/../../script/cargo";
-          in
-          ''
-            NIX_WRAPPER=1 CARGO=${rustToolchain}/bin/cargo ${pathToCargoScript} "$@"
-          '';
-      };
     in
     {
-      devShells.default = (pkgs.mkShell.override { inherit (zed-editor) stdenv; }) {
-        name = "zed-editor-dev";
-        inputsFrom = [ zed-editor ];
+      devShells.default = (pkgs.mkShell.override { inherit (qmrzed-editor) stdenv; }) {
+        name = "qmrzed-editor-dev";
+        inputsFrom = [ qmrzed-editor ];
 
         packages =
           with pkgs;
           [
-            wrappedCargo # must be first, to shadow the `cargo` provided by `rustToolchain`
             rustToolchain # cargo, rustc, and rust-toolchain.toml components included
             cargo-nextest
             cargo-hakari
@@ -77,7 +63,7 @@
             # TODO: package protobuf-language-server for editing zed.proto
             # TODO: add other tools used in our scripts
 
-            # `build.nix` adds this to the `zed-editor` wrapper (see `postFixup`)
+            # `build.nix` adds this to the `qmrzed-editor` wrapper (see `postFixup`)
             # we'll just put it on `$PATH`:
             nodejs_22
             zig
@@ -98,8 +84,6 @@
 
         env =
           (removeAttrs baseEnv [
-            "LK_CUSTOM_WEBRTC" # download the staticlib during the build as usual
-            "ZED_UPDATE_EXPLANATION" # allow auto-updates
             "CARGO_PROFILE" # let you specify the profile
             "TARGET_DIR"
           ])
@@ -109,7 +93,8 @@
             FONTCONFIG_FILE = pkgs.makeFontsConf {
               fontDirectories = [
                 "./assets/fonts/lilex"
-                "./assets/fonts/ibm-plex-sans"
+              "./assets/fonts/ibm-plex-sans"
+              "./assets/fonts/maple-mono-nf-cn"
               ];
             };
             PROTOC = "${pkgs.protobuf}/bin/protoc";

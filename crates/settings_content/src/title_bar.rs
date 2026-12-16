@@ -25,7 +25,7 @@ pub enum WindowButtonLayoutContent {
     /// Follow the system/desktop configuration.
     #[default]
     PlatformDefault,
-    /// Use Zed's built-in standard layout, regardless of system config.
+    /// Use QMR Zed's built-in standard layout, regardless of system config.
     Standard,
     /// A raw GNOME-style layout string.
     Custom(String),
@@ -114,23 +114,11 @@ pub struct TitleBarSettingsContent {
     /// Font size for menu labels and the project name in the title bar (8–20 px).
     #[schemars(range(min = TitleBarFontSize::MIN, max = TitleBarFontSize::MAX))]
     pub font_size: Option<TitleBarFontSize>,
-    /// Whether to show onboarding banners in the title bar.
-    ///
-    /// Default: true
-    pub show_onboarding_banner: Option<bool>,
-    /// Whether to show user avatar in the title bar.
-    ///
-    /// Default: true
-    pub show_user_picture: Option<bool>,
     /// Whether to show the project host and name in the titlebar.
     ///
     /// Default: true
     pub show_project_items: Option<bool>,
-    /// Whether to show the sign in button in the title bar.
-    ///
-    /// Default: true
-    pub show_sign_in: Option<bool>,
-    /// Whether to show the user menu button in the title bar.
+    /// Whether to show the settings menu button in the title bar.
     ///
     /// Default: true
     pub show_user_menu: Option<bool>,
@@ -141,7 +129,7 @@ pub struct TitleBarSettingsContent {
     /// The layout of window control buttons in the title bar (Linux only).
     ///
     /// This can be set to "platform_default" to follow the system configuration, or
-    /// "standard" to use Zed's built-in layout. For custom layouts, use a
+    /// "standard" to use QMR Zed's built-in layout. For custom layouts, use a
     /// GNOME-style layout string like "close:minimize,maximize".
     ///
     /// Default: "platform_default"

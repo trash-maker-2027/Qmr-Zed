@@ -18,7 +18,7 @@ $repository = Split-Path -Parent $PSScriptRoot
 $taskRoot = [IO.Path]::GetFullPath((Join-Path $repository 'target'))
 $testRoot = Join-Path $taskRoot "windows-bundle-test-$([guid]::NewGuid().ToString('N'))"
 $savedEnvironment = @{}
-foreach ($name in @('ZED_WORKSPACE', 'RELEASE_VERSION', 'GITHUB_ENV', 'ALLOW_MISSING_LICENSES')) {
+foreach ($name in @('ZED_WORKSPACE', 'RELEASE_VERSION', 'GITHUB_ENV', 'ALLOW_MISSING_LICENSES', 'QMR_APPX_PUBLISHER')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 
@@ -63,7 +63,10 @@ function Start-Process {
 
 function Test-LicenseNotices {
     function cargo {
-        if ($args[0] -eq 'install') { return }
+        if ($args[0] -eq 'install') {
+            Assert-Equal $args[[Array]::IndexOf($args, '--features') + 1] 'cli' 'Build the cargo-about executable'
+            return
+        }
         if ($args[1] -eq '--version') { return "cargo-about $CARGO_ABOUT_VERSION" }
         Assert-Equal ($args -contains '--fail') (-not $env:ALLOW_MISSING_LICENSES) 'Require licenses by default'
         Assert-Equal $args[[Array]::IndexOf($args, '-o') + 1] $output 'License output path'
@@ -114,6 +117,7 @@ try {
 
     foreach ($Architecture in @('x86_64', 'aarch64')) {
         foreach ($channel in @('stable', 'preview', 'nightly', 'dev')) {
+            $env:QMR_APPX_PUBLISHER = if ($channel -eq 'dev') { 'CN=Test Publisher' } else { $null }
             $caseRoot = Join-Path $testRoot "$Architecture-$channel"
             $env:ZED_WORKSPACE = $caseRoot
             $env:RELEASE_VERSION = if ($channel -eq 'preview') { '2026.12.13-pre.2' } else { '2026.12.13' }
@@ -121,21 +125,23 @@ try {
             $CargoOutDir = "target/$Architecture-pc-windows-msvc/release"
             $target = "$Architecture-pc-windows-msvc"
             $innoDir = Join-Path $caseRoot 'inno'
-            foreach ($directory in @($CargoOutDir, 'inno', 'inno/make_appx', 'inno/appx', 'inno/bin', 'inno/tools',
-                    'crates/explorer_command_injector', 'AGS_SDK-6.3.0/ags_lib/lib',
+            foreach ($directory in @($CargoOutDir, 'inno', 'inno/make_appx', 'inno/appx', 'inno/bin',
+                    'crates/explorer_command_injector', 'crates/zed/resources',
                     'conpty/build/native/runtimes/x64', 'conpty/build/native/runtimes/arm64',
                     'conpty/runtimes/win-x64/native', 'conpty/runtimes/win-arm64/native')) {
                 New-Item -ItemType Directory -Path (Join-Path $caseRoot $directory) -Force | Out-Null
             }
             Copy-Item -Path "$repository/crates/explorer_command_injector/AppxManifest*.xml" -Destination "$caseRoot/crates/explorer_command_injector"
+            $iconName = if ($channel -eq 'stable') { 'app-icon.png' } else { "app-icon-$channel.png" }
+            Copy-Item -LiteralPath "$repository/crates/zed/resources/$iconName" -Destination "$caseRoot/crates/zed/resources"
             foreach ($file in @('zed.sh', 'zed.iss')) {
                 Copy-Item -LiteralPath "$repository/crates/zed/resources/windows/$file" -Destination $innoDir
             }
-            foreach ($file in @('qmrzed.exe', 'zed.exe', 'cli.exe', 'auto_update_helper.exe', 'explorer_command_injector.dll')) {
+            foreach ($file in @('qmrzed.exe', 'zed.exe', 'cli.exe', 'explorer_command_injector.dll')) {
                 Set-Content -LiteralPath (Join-Path "$caseRoot/$CargoOutDir" $file) -Value $file -NoNewline
             }
-            foreach ($file in @('AGS_SDK-6.3.0/ags_lib/lib/amd_ags_x64.dll',
-                    'conpty/build/native/runtimes/x64/OpenConsole.exe', 'conpty/build/native/runtimes/arm64/OpenConsole.exe',
+            foreach ($file in @('conpty/build/native/runtimes/x64/OpenConsole.exe',
+                    'conpty/build/native/runtimes/arm64/OpenConsole.exe',
                     'conpty/runtimes/win-x64/native/conpty.dll', 'conpty/runtimes/win-arm64/native/conpty.dll')) {
                 Set-Content -LiteralPath (Join-Path $caseRoot $file) -Value 'dependency fixture'
             }
@@ -158,7 +164,7 @@ try {
                 Pop-Location
             }
 
-            foreach ($file in @('QMRZed.exe', 'bin/qmrzed.exe', 'bin/qmrzed', 'tools/auto_update_helper.exe',
+            foreach ($file in @('QMRZed.exe', 'bin/qmrzed.exe', 'bin/qmrzed',
                     'appx/zed_explorer_command_injector.appx', 'appx/zed_explorer_command_injector.dll')) {
                 Assert-File (Join-Path $innoDir $file)
             }
@@ -167,11 +173,27 @@ try {
             Assert-Equal (Get-Content "$innoDir/bin/qmrzed" -Raw) (Get-Content "$repository/crates/zed/resources/windows/zed.sh" -Raw) 'Install the shell launcher'
 
             [xml]$manifest = Get-Content "$innoDir/make_appx/AppxManifest.xml" -Raw
+            $expectedPublisher = if ($channel -eq 'dev') { 'CN=Test Publisher' } else { 'CN=QMR Zed' }
+            Assert-Equal $manifest.Package.Identity.Publisher $expectedPublisher 'Explorer package publisher'
+            $scheme = if ($channel -eq 'stable') { 'qmrzed' } else { "qmrzed-$channel" }
+            Assert-Equal $compilerDefinitions['UrlScheme'] $scheme 'Fork URL protocol'
+            $installer = Get-Content -LiteralPath "$innoDir/zed.iss" -Raw
+            Assert-Equal $installer.Contains('Software\Classes\{#UrlScheme}\shell\open\command') $true 'Register the selected protocol'
+            Assert-Equal $installer.Contains('Software\Classes\zed') $false 'Leave the upstream protocol alone'
+            Assert-Equal $installer.Contains('script\terms') $false 'Do not present upstream service terms'
+            Assert-Equal $installer.Contains('Source: "LICENSE-GPL"') $true 'Keep the editor license'
+            Assert-Equal $installer.Contains('Source: "LICENSE-APACHE"') $true 'Keep the Apache license'
             $application = $manifest.SelectSingleNode('//*[local-name()="Application"]')
             $comClass = $manifest.SelectSingleNode('//*[local-name()="Class"]')
+            Assert-Equal $application.Id $compilerDefinitions['RegValueName'] 'Fork application ID'
+            $visual = $manifest.SelectSingleNode('//*[local-name()="VisualElements"]')
+            foreach ($logo in @($manifest.Package.Properties.Logo, $visual.Square150x150Logo, $visual.Square44x44Logo)) {
+                Assert-File (Join-Path "$innoDir/make_appx" $logo)
+            }
             Assert-File (Join-Path $innoDir $application.Executable)
             Assert-File (Join-Path $innoDir $comClass.Path)
             foreach ($verb in $manifest.SelectNodes('//*[local-name()="Verb"]')) {
+                Assert-Equal $verb.Id "OpenWith$($application.Id)" 'Fork context-menu ID'
                 Assert-Equal $verb.Clsid $comClass.Id 'Context-menu COM registration'
             }
             $identity = 'Sanstoolow0513.QMRZed'

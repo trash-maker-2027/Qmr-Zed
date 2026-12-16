@@ -1,13 +1,13 @@
 ---
-title: Building Zed for macOS
-description: "Guide to building zed for macos for Zed development."
+title: Building QMR Zed for macOS
+description: "Guide to building zed for macos for QMR Zed development."
 ---
 
-# Building Zed for macOS
+# Building QMR Zed for macOS
 
 ## Repository
 
-Clone the [Zed repository](https://github.com/zed-industries/zed).
+Clone the [QMR Zed repository](https://github.com/trash-maker-2027/Qmr-Zed) and use the `dev` branch. GPUI is a pinned dependency from [QMR GPUI](https://github.com/trash-maker-2027/Qmr-GPUI); it isn't a directory in this workspace.
 
 ## Dependencies
 
@@ -36,31 +36,31 @@ Clone the [Zed repository](https://github.com/zed-industries/zed).
   brew install cmake
   ```
 
-## Building Zed from Source
+## Building QMR Zed from Source
 
-Once you have the dependencies installed, you can build Zed using [Cargo](https://doc.rust-lang.org/cargo/).
+Once you have the dependencies installed, you can build QMR Zed using [Cargo](https://doc.rust-lang.org/cargo/).
 
 For a debug build:
 
 ```sh
-cargo run
+cargo run --locked -p zed --bin qmrzed
 ```
 
 For a release build:
 
 ```sh
-cargo run --release
+cargo run --release --locked -p zed --bin qmrzed
 ```
 
 And to run the tests:
 
 ```sh
-cargo test --workspace
+cargo test --locked --workspace
 ```
 
 ## Visual Regression Tests
 
-Zed includes visual regression tests that capture screenshots of real Zed windows and compare them against baseline images. These tests require macOS with Screen Recording permission.
+QMR Zed includes visual regression tests that capture screenshots of real QMR Zed windows and compare them against baseline images. These tests require macOS with Screen Recording permission.
 
 ### Prerequisites
 
@@ -85,12 +85,10 @@ before running tests.
 
 #### Initial Setup
 
-Before making any UI changes, generate baseline images from a known-good state:
+Use a clean reference build of the fork, for example on `dev` before making changes:
 
 ```sh
-git checkout origin/main
 UPDATE_BASELINE=1 cargo run -p zed --bin zed_visual_test_runner --features visual-tests
-git checkout -
 ```
 
 This creates baselines that reflect the current expected UI.
@@ -106,39 +104,12 @@ UPDATE_BASELINE=1 cargo run -p zed --bin zed_visual_test_runner --features visua
 > **Note:** In the future, baselines may be stored externally. For now, they
 > remain local-only to keep the git repository lightweight.
 
-## Sampling released builds
+## Sampling a build
 
-How to get a symbolicated CPU profile from a released (non-dev) Zed instance.
-Use this when Zed is using a lot of CPU.
-
-Released macOS binaries are stripped of local symbols, so `sample` and Instruments show raw addresses for most frames.
-The debug symbols for every release are archived: `script/bundle-mac` uploads `zed.dwarf` to Sentry before stripping.
-
-### During the incident
-
-- Run `sample Zed 10 -f zed-sample.txt` (adjust the process name for Preview or Nightly).
-- Get the exact build: type {#action zed::About} in the command palette and copy the version and commit.
-
-The `zed-sample.txt` file can be sent to Zed together with the exact version.
-
-### Later
-
-This can be done by Zed staff.
-
-- Find the binary UUID in the `Binary Images` section at the bottom of the sample output.
-- Download the matching `zed.dwarf` from the Sentry project's Debug Files page by searching for that UUID.
-- Resolve the addresses:
-  `atos -o zed.dwarf -l <load address> <address...>`
-  Each unresolved frame in the sample output prints its `load address` and absolute address.
-
-To profile a released build on your own machine with full symbols, download the matching `zed.dwarf`, convert it into a `.dSYM` bundle Spotlight can index, and re-run `sample`:
-
-```sh
-mkdir -p Zed.dSYM/Contents/Resources/DWARF
-cp zed.dwarf Zed.dSYM/Contents/Resources/DWARF/zed
-```
-
-Frames then resolve automatically, including file and line information.
+Identify the editor's process ID in Activity Monitor. While reproducing the
+issue, use Activity Monitor's **Sample Process** command or run
+`sample <pid> 10 -f qmrzed-sample.txt`. Keep local debug symbols from the same
+build. Check for sensitive paths or data before sharing a profile.
 
 ## Troubleshooting
 
@@ -209,18 +180,18 @@ This error seems to be caused by OS resource constraints. Installing and running
 
 ### Avoiding continual rebuilds
 
-If Zed continually rebuilds root crates, you may be opening the Zed codebase itself in your development build.
+If QMR Zed continually rebuilds root crates, you may be opening the QMR Zed codebase itself in your development build.
 
 This causes problems because `cargo run` exports a bunch of environment
 variables which are picked up by the `rust-analyzer` that runs in the development
-build of Zed. These environment variables are in turn passed to `cargo check`, which
+build of QMR Zed. These environment variables are in turn passed to `cargo check`, which
 invalidates the build cache of some of the crates we depend on.
 
-To avoid this, run the built binary against a different project, for example `cargo run ~/path/to/other/project`.
+To avoid this, point the built editor at a different project: `cargo run -p zed --bin qmrzed -- ~/path/to/other/project`.
 
 ### Speeding up verification
 
-If you build Zed frequently, macOS may keep verifying new builds, which can add a few seconds to each iteration.
+If you build QMR Zed frequently, macOS may keep verifying new builds, which can add a few seconds to each iteration.
 
 To fix this, you can:
 

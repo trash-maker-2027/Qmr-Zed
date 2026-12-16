@@ -74,7 +74,7 @@ impl Child {
 
         // Assign the child to a job object configured to kill the entire
         // process tree when the last job handle is closed, so descendants
-        // (e.g. node workers and MCP servers spawned by agent servers) are
+        // (e.g. workers spawned by language servers) are
         // reaped even if the direct child doesn't clean them up. Any process
         // the child spawns after this assignment is automatically part of the
         // job.

@@ -551,7 +551,7 @@ impl WorkspaceTerminalPanel {
             .play_sound_on_bell
             .should_play(visible)
         {
-            audio::Audio::play_sound(audio::Sound::AgentDone, cx);
+            audio::Audio::play_terminal_bell(cx);
         }
     }
     pub fn new_terminal(
@@ -571,9 +571,6 @@ impl WorkspaceTerminalPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        if !workspace.project().read(cx).supports_terminal(cx) {
-            return;
-        }
         Self::with_panel(
             workspace,
             window,
@@ -605,9 +602,6 @@ impl WorkspaceTerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.project.read(cx).supports_terminal(cx) {
-            return;
-        }
         self.spawn_terminal(
             TerminalId::new(),
             WorkspaceTerminalKind::Shell { force_local },
@@ -628,9 +622,6 @@ impl WorkspaceTerminalPanel {
         workspace
             .map(|workspace| crate::default_working_directory(workspace, cx))
             .unwrap_or_else(|| self.default_terminal_working_directory(cx))
-    }
-    pub fn supports_terminal(&self, cx: &App) -> bool {
-        self.project.read(cx).supports_terminal(cx)
     }
     fn spawn_terminal(
         &mut self,
@@ -919,9 +910,6 @@ impl WorkspaceTerminalPanel {
     }
     fn move_terminal_paths(&self, old_paths: &WorktreePaths, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
-        if project.is_via_collab() {
-            return;
-        }
         let new_paths = project.worktree_paths(cx);
         let remote_connection = project.remote_connection_options(cx);
         let old_folder_paths = old_paths.folder_path_list();
@@ -1015,10 +1003,6 @@ impl WorkspaceTerminalPanel {
         }
         if self.has_terminal(metadata.terminal_id) {
             self.activate_terminal(metadata.terminal_id, focus, window, cx);
-            return;
-        }
-
-        if !self.supports_terminal(cx) {
             return;
         }
 
@@ -1668,7 +1652,7 @@ impl Render for WorkspaceTerminalPanel {
                     let empty = div().p_4();
                     this.child(if !self.pending_terminal_spawns.is_empty() {
                         empty.child(Label::localized("Starting terminal…").color(Color::Muted))
-                    } else if self.supports_terminal(cx) {
+                    } else {
                         empty.child(
                             Button::localized(
                                 "create-workspace-terminal",
@@ -1680,11 +1664,6 @@ impl Render for WorkspaceTerminalPanel {
                                     this.new_terminal(None, window, cx);
                                 },
                             )),
-                        )
-                    } else {
-                        empty.child(
-                            Label::localized("Open a project that supports terminals")
-                                .color(Color::Muted),
                         )
                     })
                 }
@@ -2017,22 +1996,6 @@ mod tests {
         });
         cx.condition(&panel, |panel, _| !panel.has_terminal(id))
             .await;
-    }
-
-    #[gpui::test]
-    async fn shell_command_rejects_collaboration_guests(cx: &mut TestAppContext) {
-        init_test(cx);
-        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
-        project.update(cx, |project, _| project.mark_as_collab_for_testing());
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-        workspace.update_in(cx, |workspace, window, cx| {
-            let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
-            workspace.add_panel(panel.clone(), window, cx);
-            WorkspaceTerminalPanel::run_shell_command(workspace, "echo test".into(), window, cx);
-            assert!(panel.read(cx).pending_terminal_spawns.is_empty());
-            assert!(workspace.expanded_dock_position(cx).is_none());
-        });
     }
 
     #[gpui::test]

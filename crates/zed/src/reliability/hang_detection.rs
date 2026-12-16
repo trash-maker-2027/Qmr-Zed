@@ -1,13 +1,8 @@
-use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use client::Client;
 use gpui::{AppContext, TasksIncluded, profiler};
-use hang_telemetry::HangTelemetry;
 use ui::App;
-
-use crate::STARTUP_TIME;
 
 mod logging;
 mod task_traces;
@@ -24,19 +19,23 @@ gpui::actions!(
     ]
 );
 
-pub(crate) fn start(client: Arc<Client>, cx: &mut App) {
-    let hang_time = hang_telemetry::hang_threshold();
+pub(crate) fn start(cx: &mut App) {
+    let hang_time = match (cfg!(debug_assertions), cfg!(windows)) {
+        (true, true) => Duration::from_secs(30),
+        (true, false) => Duration::from_secs(5),
+        (false, _) => Duration::from_millis(100),
+    };
 
     if cfg!(debug_assertions) {
         log::warn!("debug build, only reporting hangs longer then {hang_time:?}");
     }
 
-    start_hang_detection(hang_time, client, cx);
+    start_hang_detection(hang_time);
 
     cx.on_action(move |_: &HangAction, _| {
         log::warn!(
             "Hanging the foreground for {hang_time:?} by blocking in an action. \
-            Zed will be unresponsive for that time. This should trigger a report in the log",
+            QMR Zed will be unresponsive for that time. This should trigger a report in the log",
         );
         thread::sleep(hang_time + Duration::from_micros(1));
         log::warn!("Hang ended");
@@ -56,7 +55,7 @@ pub(crate) fn start(client: Arc<Client>, cx: &mut App) {
         cx.spawn(async move |_| {
             log::warn!(
                 "Hanging the foreground executor for {hang_time:?} seconds to test \
-                performance monitoring! Zed will be unresponsive for that time. \
+                performance monitoring! QMR Zed will be unresponsive for that time. \
                 This should trigger a report in the log"
             );
             thread::sleep(hang_time + Duration::from_micros(1));
@@ -66,22 +65,10 @@ pub(crate) fn start(client: Arc<Client>, cx: &mut App) {
     });
 }
 
-fn start_hang_detection(report_longer_then: Duration, client: Arc<Client>, cx: &mut App) {
+fn start_hang_detection(report_longer_than: Duration) {
     let foreground_thread = thread::current().id();
     let monitor_interval = Duration::from_secs(1);
-    let started = Instant::now();
-    let startup = *STARTUP_TIME.get().unwrap_or(&started);
-    // GPUI's final `Flush` poll runs during shutdown, concurrently with this
-    // handler and within `SHUTDOWN_TIMEOUT`, so the last batch may miss this
-    // flush.
-    match HangTelemetry::new(startup, telemetry::send_event).start(cx) {
-        Ok(()) => cx
-            .on_app_quit(move |_| client.telemetry().flush_events())
-            .detach(),
-        Err(error) => log::error!("failed to start hang reporting: {error}"),
-    }
-
-    let mut log = logging::Reporter::new(monitor_interval, report_longer_then, foreground_thread);
+    let mut log = logging::Reporter::new(monitor_interval, report_longer_than, foreground_thread);
     // An OS thread keeps the legacy hang logs and task traces working while
     // the foreground or background executors are hung.
     thread::Builder::new()

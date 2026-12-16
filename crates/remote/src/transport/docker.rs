@@ -64,7 +64,6 @@ pub(crate) struct DockerExecConnection {
     remote_binary_relpath: Option<Arc<RelPath>>,
     connection_options: DockerConnectionOptions,
     remote_platform: Option<RemotePlatform>,
-    os_version: Option<String>,
     path_style: Option<PathStyle>,
     shell: String,
 }
@@ -81,7 +80,6 @@ impl DockerExecConnection {
             remote_binary_relpath: None,
             connection_options,
             remote_platform: None,
-            os_version: None,
             path_style: None,
             shell: "sh".to_owned(),
         };
@@ -101,9 +99,6 @@ impl DockerExecConnection {
 
         this.remote_platform = Some(remote_platform);
         log::info!("Remote platform discovered: {:?}", this.remote_platform);
-
-        this.os_version = this.discover_os_version(remote_platform.os).await;
-        log::info!("Remote OS version discovered: {:?}", this.os_version);
 
         this.shell = this.discover_shell().await;
         log::info!("Remote shell discovered: {}", this.shell);
@@ -191,21 +186,6 @@ impl DockerExecConnection {
         parse_platform(&uname)
     }
 
-    /// Best-effort detection of the container's OS version for telemetry.
-    async fn discover_os_version(&self, os: RemoteOs) -> Option<String> {
-        let (program, args) = super::os_version_command(os);
-        match self
-            .run_docker_exec(program, None, &Default::default(), args)
-            .await
-        {
-            Ok(output) => super::parse_os_version(os, &output),
-            Err(error) => {
-                log::warn!("Failed to determine remote OS version: {error:#}");
-                None
-            }
-        }
-    }
-
     async fn ensure_server_binary(
         &self,
         delegate: &Arc<dyn RemoteClientDelegate>,
@@ -228,7 +208,7 @@ impl DockerExecConnection {
             _ => version.to_string(),
         };
         let binary_name = format!(
-            "zed-remote-server-{}-{}",
+            "qmrzed-remote-server-{}-{}",
             release_channel.dev_name(),
             version_str
         );
@@ -1013,10 +993,6 @@ impl RemoteConnection for DockerExecConnection {
         })
     }
 
-    fn remote_os_version(&self) -> Option<String> {
-        self.os_version.clone()
-    }
-
     fn shell(&self) -> String {
         self.shell.clone()
     }
@@ -1219,14 +1195,14 @@ mod tests {
         );
 
         connection.remote_binary_relpath = Some(Arc::from(RelPath::from_unix_str(
-            ".local/share/zed/remote server",
+            ".qmrzed_server/remote server",
         )?));
         for (env_override, working_dir, expected_working_dir, use_podman, expected_program) in [
             (None, None, None, false, "docker"),
             (
                 Some("agent-secret"),
                 Some("~/project"),
-                Some("/tmp/zed/project"),
+                Some("/tmp/qmrzed/project"),
                 true,
                 "podman",
             ),
@@ -1258,7 +1234,7 @@ mod tests {
             expected_args.extend([
                 "-i",
                 "container_id",
-                "/tmp/zed/.local/share/zed/remote server",
+                "/tmp/qmrzed/.qmrzed_server/remote server",
                 "exec",
             ]);
             assert_eq!(template.args, expected_args);
@@ -1282,7 +1258,7 @@ mod tests {
         std::fs::write(&large_server, vec![0; 1 << 22])?;
         let remote_home = directory.path().join("remote home");
         let remote_server = remote_home
-            .join(".zed_server")
+            .join(".qmrzed_server")
             .join("server.gz")
             .to_string_lossy()
             .into_owned();
@@ -1468,7 +1444,7 @@ mod tests {
     fn connection(remote_env: &[(&str, &str)]) -> DockerExecConnection {
         DockerExecConnection {
             proxy_process: Mutex::new(None),
-            remote_dir_for_server: "/tmp/zed".to_string(),
+            remote_dir_for_server: "/tmp/qmrzed".to_string(),
             remote_binary_relpath: None,
             connection_options: DockerConnectionOptions {
                 name: "container".to_string(),
@@ -1482,7 +1458,6 @@ mod tests {
                     .collect(),
             },
             remote_platform: None,
-            os_version: None,
             path_style: None,
             shell: "/bin/sh".to_string(),
         }

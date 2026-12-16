@@ -1,18 +1,17 @@
 ---
 title: Rust
-description: "Configure Rust language support in Zed, including language servers, formatting, and debugging."
+description: Configure Rust language support in QMR Zed.
 ---
 
 # Rust
 
-Rust support is available natively in Zed.
+Rust support is available natively in QMR Zed.
 
 - Tree-sitter: [tree-sitter/tree-sitter-rust](https://github.com/tree-sitter/tree-sitter-rust)
 - Language Server: [rust-lang/rust-analyzer](https://github.com/rust-lang/rust-analyzer)
-- Debug Adapter: [CodeLLDB](https://github.com/vadimcn/codelldb) (primary), [GDB](https://sourceware.org/gdb/) (secondary, not available on Apple silicon)
 
 <!--
-TBD: Polish Rust docs. Zed has strong Rust support, and the docs should reflect that clearly.
+TBD: Polish Rust docs. QMR Zed has strong Rust support, and the docs should reflect that clearly.
 TBD: Users may not know what inlayHints, don't start there.
 TBD: Provide explicit examples not just `....`
 -->
@@ -66,11 +65,11 @@ A `true` setting will set the target directory to `target/rust-analyzer`. You ca
 
 ## Binary
 
-You can configure which `rust-analyzer` binary Zed should use.
+You can configure which `rust-analyzer` binary QMR Zed should use.
 
-By default, Zed will try to find a `rust-analyzer` in your `$PATH` and try to use that. If that binary successfully executes `rust-analyzer --help`, it's used. Otherwise, Zed will fall back to installing its own stable `rust-analyzer` version and use that.
+By default, QMR Zed will try to find a `rust-analyzer` in your `$PATH` and try to use that. If that binary successfully executes `rust-analyzer --help`, it's used. Otherwise, QMR Zed will fall back to installing its own stable `rust-analyzer` version and use that.
 
-If you want to install a pre-release `rust-analyzer` version instead, you can instruct Zed to do so by setting `pre_release` to `true` in your `settings.json`:
+If you want to install a pre-release `rust-analyzer` version instead, you can instruct QMR Zed to do so by setting `pre_release` to `true` in your `settings.json`:
 
 ```json [settings]
 {
@@ -84,7 +83,7 @@ If you want to install a pre-release `rust-analyzer` version instead, you can in
 }
 ```
 
-If you want to disable Zed looking for a `rust-analyzer` binary, you can set `ignore_system_version` to `true` in your `settings.json`:
+If you want to disable QMR Zed looking for a `rust-analyzer` binary, you can set `ignore_system_version` to `true` in your `settings.json`:
 
 ```json [settings]
 {
@@ -117,7 +116,7 @@ This `"path"` has to be an absolute path.
 
 ## Alternate Targets
 
-If you want rust-analyzer to provide diagnostics for a target other than your current platform (e.g. for windows when running on macOS) you can use the following Zed lsp settings:
+If you want rust-analyzer to provide diagnostics for a target other than your current platform (e.g. for windows when running on macOS) you can use the following QMR Zed lsp settings:
 
 ```json [settings]
 {
@@ -146,12 +145,8 @@ If disabled with `checkOnSave: false` (see the example of the server configurati
 
 ## More server configuration
 
-<!--
-TBD: Is it possible to specify RUSTFLAGS? https://github.com/zed-industries/zed/issues/14334
--->
-
 The Rust-analyzer [manual](https://rust-analyzer.github.io/book/) describes various features and configuration options for the rust-analyzer language server.
-Rust-analyzer in Zed runs with the default parameters.
+Rust-analyzer in QMR Zed runs with the default parameters.
 
 ### Large projects and performance
 
@@ -172,7 +167,7 @@ rust-analyzer.cargo.allTargets (default: true)
     Pass --all-targets to cargo invocation
 ```
 
-Which would mean that every time Zed saves, a `cargo check --workspace --all-targets` command is run, checking the entire project (workspace), lib, doc, test, bin, bench and [other targets](https://doc.rust-lang.org/cargo/reference/cargo-targets.html).
+Which would mean that every time QMR Zed saves, a `cargo check --workspace --all-targets` command is run, checking the entire project (workspace), lib, doc, test, bin, bench and [other targets](https://doc.rust-lang.org/cargo/reference/cargo-targets.html).
 
 While that works fine on small projects, it does not scale well.
 
@@ -181,7 +176,7 @@ You can also run `cargo check --workspace --all-targets` in the workspace termin
 Check on save feature is responsible for returning part of the diagnostics based on cargo check output, so turning it off will limit rust-analyzer with its own [diagnostics](https://rust-analyzer.github.io/book/diagnostics.html).
 
 Consider more `rust-analyzer.cargo.` and `rust-analyzer.check.` and `rust-analyzer.diagnostics.` settings from the manual for more fine-grained configuration.
-Here's a snippet for Zed settings.json (the language server will restart automatically after the `lsp.rust-analyzer` section is edited and saved):
+Here's a snippet for QMR Zed settings.json (the language server will restart automatically after the `lsp.rust-analyzer` section is edited and saved):
 
 ```json [settings]
 {

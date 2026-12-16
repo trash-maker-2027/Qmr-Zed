@@ -766,8 +766,8 @@ async fn test_dynamic_registration_sends_metadata_downstream_before_refresh(
         setup_dynamic_registration_test(cx, lsp::ServerCapabilities::default()).await;
     let downstream = Arc::new(RecordingProtoClient::default());
     project.update(cx, |project, cx| {
-        project.lsp_store().update(cx, |lsp_store, cx| {
-            lsp_store.shared(1, rpc::AnyProtoClient::new(downstream.clone()), cx);
+        project.lsp_store().update(cx, |lsp_store, _| {
+            lsp_store.attach_remote_client(rpc::AnyProtoClient::new(downstream.clone()));
         });
     });
     cx.executor().run_until_parked();
@@ -4002,10 +4002,6 @@ impl rpc::ProtoClient for RecordingProtoClient {
 
     fn message_handler_set(&self) -> &Mutex<rpc::ProtoMessageHandlerSet> {
         &self.handler_set
-    }
-
-    fn is_via_collab(&self) -> bool {
-        false
     }
 
     fn has_wsl_interop(&self) -> bool {

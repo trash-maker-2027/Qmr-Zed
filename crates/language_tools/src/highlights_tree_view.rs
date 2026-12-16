@@ -896,10 +896,6 @@ impl Item for HighlightsTreeView {
         i18n::text("Highlights", cx)
     }
 
-    fn telemetry_event_text(&self) -> Option<&'static str> {
-        None
-    }
-
     fn can_split(&self) -> bool {
         true
     }

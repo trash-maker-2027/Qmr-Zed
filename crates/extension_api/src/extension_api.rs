@@ -1,4 +1,5 @@
-//! The Zed Rust Extension API allows you write extensions for [Zed](https://zed.dev/) in Rust.
+//! Rust bindings for the upstream [Zed extension API](https://github.com/zed-industries/zed/tree/main/crates/extension_api).
+//! See the [QMR Zed extension guide](https://github.com/trash-maker-2027/Qmr-Zed/blob/dev/docs/src/extensions.md) for features supported by this fork.
 
 pub mod http_client;
 pub mod process;

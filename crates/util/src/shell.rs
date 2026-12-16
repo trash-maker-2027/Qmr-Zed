@@ -1121,9 +1121,9 @@ mod tests {
         );
         assert_eq!(
             shell_kind
-                .try_quote("/home/a^b/.zed_server/server")
+                .try_quote("/home/a^b/.qmrzed_server/server")
                 .unwrap(),
-            "'/home/a^b/.zed_server/server'"
+            "'/home/a^b/.qmrzed_server/server'"
         );
         assert_eq!(
             shell_kind.try_quote("$env.HOME (1 + 1) `id` a\\b").unwrap(),
@@ -1166,7 +1166,7 @@ mod tests {
             "a=b",
             "--flag=a/b.c",
             "1..3",
-            "/home/a^b/.zed_server/server",
+            "/home/a^b/.qmrzed_server/server",
             "钥匙🔑",
             "",
         ];

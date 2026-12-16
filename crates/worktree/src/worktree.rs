@@ -45,10 +45,7 @@ use postage::{
     prelude::{Sink as _, Stream as _},
     watch,
 };
-use rpc::{
-    AnyProtoClient,
-    proto::{self, split_worktree_update},
-};
+use rpc::{AnyProtoClient, proto};
 pub use settings::WorktreeId;
 use settings::{Settings, SettingsLocation, SettingsStore};
 use smallvec::{SmallVec, smallvec};
@@ -90,7 +87,7 @@ pub const FS_WATCH_LATENCY: Duration = Duration::from_millis(100);
 pub const ROOT_PATH_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// A set of local or remote files that are being opened as part of a project.
-/// Responsible for tracking related FS (for local)/collab (for remote) events and corresponding updates.
+/// Responsible for tracking filesystem and remote worktree events and corresponding updates.
 /// Stores git repositories data and the diagnostics for the file(s).
 ///
 /// Has an absolute path, and may be set to be visible in Zed UI or not.
@@ -151,7 +148,6 @@ pub struct LocalWorktree {
     visible: bool,
     next_entry_id: Arc<AtomicUsize>,
     settings: WorktreeSettings,
-    share_private_files: bool,
     scanning_enabled: bool,
     force_defer_watch: bool,
 }
@@ -173,7 +169,6 @@ pub struct RemoteWorktree {
     client: AnyProtoClient,
     file_scan_inclusions: PathMatcher,
     updates_tx: Option<UnboundedSender<proto::UpdateWorktree>>,
-    update_observer: Option<mpsc::UnboundedSender<proto::UpdateWorktree>>,
     snapshot_subscriptions: VecDeque<(usize, oneshot::Sender<()>)>,
     replica_id: ReplicaId,
     visible: bool,
@@ -580,7 +575,6 @@ impl Worktree {
             })
             .detach();
 
-            let share_private_files = false;
             if let Some(metadata) = metadata {
                 let mut entry = Entry::new(
                     RelPath::empty_arc(),
@@ -598,7 +592,7 @@ impl Worktree {
                         && let Some(file_name) = file_name.to_str()
                         && let Ok(path) = RelPath::from_unix_str(file_name)
                     {
-                        entry.is_private = !share_private_files && settings.is_path_private(path);
+                        entry.is_private = settings.is_path_private(path);
                         entry.is_hidden = settings.is_path_hidden(path);
                     }
                 }
@@ -609,7 +603,6 @@ impl Worktree {
             let (scan_requests_tx, scan_requests_rx) = async_channel::unbounded();
             let (path_prefixes_to_scan_tx, path_prefixes_to_scan_rx) = async_channel::unbounded();
             let mut worktree = LocalWorktree {
-                share_private_files,
                 next_entry_id,
                 snapshot,
                 is_scanning: watch::channel_with(true),
@@ -675,7 +668,6 @@ impl Worktree {
                 file_scan_inclusions: settings.parent_dir_scan_inclusions.clone(),
                 background_snapshot: background_snapshot.clone(),
                 updates_tx: Some(background_updates_tx),
-                update_observer: None,
                 snapshot_subscriptions: Default::default(),
                 visible: worktree.visible,
                 disconnected: false,
@@ -746,9 +738,6 @@ impl Worktree {
                                             PathChange::AddedOrUpdated,
                                         ));
                                     }
-                                }
-                                if let Some(tx) = &this.update_observer {
-                                    tx.unbounded_send(update).ok();
                                 }
                             }
                         };
@@ -893,28 +882,6 @@ impl Worktree {
         Some(File::for_entry(entry.clone(), cx.entity()))
     }
 
-    pub fn observe_updates<F, Fut>(&mut self, project_id: u64, cx: &Context<Worktree>, callback: F)
-    where
-        F: 'static + Send + Fn(proto::UpdateWorktree) -> Fut,
-        Fut: 'static + Send + Future<Output = bool>,
-    {
-        match self {
-            Worktree::Local(this) => this.observe_updates(project_id, cx, callback),
-            Worktree::Remote(this) => this.observe_updates(project_id, cx, callback),
-        }
-    }
-
-    pub fn stop_observing_updates(&mut self) {
-        match self {
-            Worktree::Local(this) => {
-                this.update_observer.take();
-            }
-            Worktree::Remote(this) => {
-                this.update_observer.take();
-            }
-        }
-    }
-
     pub fn wait_for_snapshot(
         &mut self,
         scan_id: usize,
@@ -922,14 +889,6 @@ impl Worktree {
         match self {
             Worktree::Local(this) => this.wait_for_snapshot(scan_id).boxed(),
             Worktree::Remote(this) => this.wait_for_snapshot(scan_id).boxed(),
-        }
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn has_update_observer(&self) -> bool {
-        match self {
-            Worktree::Local(this) => this.update_observer.is_some(),
-            Worktree::Remote(this) => this.update_observer.is_some(),
         }
     }
 
@@ -1326,7 +1285,7 @@ impl LocalWorktree {
     }
 
     pub fn is_path_private(&self, path: &RelPath) -> bool {
-        !self.share_private_files && self.settings.is_path_private(path)
+        self.settings.is_path_private(path)
     }
 
     pub fn fs_is_case_sensitive(&self) -> bool {
@@ -1363,7 +1322,6 @@ impl LocalWorktree {
         cx: &Context<Worktree>,
     ) {
         let snapshot = self.snapshot();
-        let share_private_files = self.share_private_files;
         let next_entry_id = self.next_entry_id.clone();
         let fs = self.fs.clone();
         let scanning_enabled = self.scanning_enabled;
@@ -1407,7 +1365,6 @@ impl LocalWorktree {
                         changed_paths: Default::default(),
                     }),
                     phase: BackgroundScannerPhase::InitialScan,
-                    share_private_files,
                     settings,
                     watcher,
                     track_git_repositories,
@@ -2240,11 +2197,6 @@ impl LocalWorktree {
         });
     }
 
-    pub fn share_private_files(&mut self, cx: &Context<Worktree>) {
-        self.share_private_files = true;
-        self.restart_background_scanners(cx);
-    }
-
     pub fn update_abs_path_and_refresh(
         &mut self,
         new_path: Arc<SanitizedPath>,
@@ -2302,43 +2254,6 @@ impl RemoteWorktree {
                 .unbounded_send(update)
                 .expect("consumer runs to completion");
         }
-    }
-
-    fn observe_updates<F, Fut>(&mut self, project_id: u64, cx: &Context<Worktree>, callback: F)
-    where
-        F: 'static + Send + Fn(proto::UpdateWorktree) -> Fut,
-        Fut: 'static + Send + Future<Output = bool>,
-    {
-        let (tx, mut rx) = mpsc::unbounded();
-        let initial_update = self
-            .snapshot
-            .build_initial_update(project_id, self.id().to_proto());
-        self.update_observer = Some(tx);
-        cx.spawn(async move |this, cx| {
-            let mut update = initial_update;
-            'outer: loop {
-                // SSH projects use a special project ID of 0, and we need to
-                // remap it to the correct one here.
-                update.project_id = project_id;
-
-                for chunk in split_worktree_update(update) {
-                    if !callback(chunk).await {
-                        break 'outer;
-                    }
-                }
-
-                if let Some(next_update) = rx.next().await {
-                    update = next_update;
-                } else {
-                    break;
-                }
-            }
-            this.update(cx, |this, _| {
-                let this = this.as_remote_mut().unwrap();
-                this.update_observer.take();
-            })
-        })
-        .detach();
     }
 
     fn observed_snapshot(&self, scan_id: usize) -> bool {
@@ -4387,7 +4302,6 @@ struct BackgroundScanner {
     phase: BackgroundScannerPhase,
     watcher: Arc<dyn Watcher>,
     settings: WorktreeSettings,
-    share_private_files: bool,
     track_git_repositories: bool,
     /// Whether this is a single-file worktree (root is a file, not a directory).
     /// Used to determine if we should give up after repeated canonicalization failures.
@@ -6317,7 +6231,7 @@ impl BackgroundScanner {
     }
 
     fn is_path_private(&self, path: &RelPath) -> bool {
-        !self.share_private_files && self.settings.is_path_private(path)
+        self.settings.is_path_private(path)
     }
 
     fn should_scan_directory(
@@ -7599,7 +7513,6 @@ mod tests {
                     phase: BackgroundScannerPhase::Events,
                     watcher: Arc::new(NullWatcher),
                     settings: tree.settings.clone(),
-                    share_private_files: tree.share_private_files,
                     track_git_repositories: true,
                     is_single_file: false,
                     defer_watch: false,

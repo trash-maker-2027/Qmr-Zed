@@ -190,7 +190,7 @@ impl HeadlessProject {
 
         let worktree_store = cx.new(|cx| {
             let mut store = WorktreeStore::local(true, fs.clone(), WorktreeIdCounter::get(cx));
-            store.shared(REMOTE_SERVER_PROJECT_ID, session.clone(), cx);
+            store.attach_remote_client(session.clone());
             store
         });
 
@@ -219,7 +219,7 @@ impl HeadlessProject {
 
         let buffer_store = cx.new(|cx| {
             let mut buffer_store = BufferStore::local(worktree_store.clone(), cx);
-            buffer_store.shared(REMOTE_SERVER_PROJECT_ID, session.clone(), cx);
+            buffer_store.attach_remote_client(session.clone());
             buffer_store
         });
 
@@ -231,7 +231,7 @@ impl HeadlessProject {
                 fs.clone(),
                 cx,
             );
-            store.shared(REMOTE_SERVER_PROJECT_ID, session.clone(), cx);
+            store.attach_remote_client(session.clone(), cx);
             store
         });
 
@@ -247,7 +247,7 @@ impl HeadlessProject {
 
         let settings_observer = cx.new(|cx| {
             let mut observer = SettingsObserver::new_local(fs.clone(), worktree_store.clone(), cx);
-            observer.shared(REMOTE_SERVER_PROJECT_ID, session.clone(), cx);
+            observer.attach_remote_client(session.clone(), cx);
             observer
         });
 
@@ -268,7 +268,7 @@ impl HeadlessProject {
                 fs.clone(),
                 cx,
             );
-            lsp_store.shared(REMOTE_SERVER_PROJECT_ID, session.clone(), cx);
+            lsp_store.attach_remote_client(session.clone());
             lsp_store
         });
 

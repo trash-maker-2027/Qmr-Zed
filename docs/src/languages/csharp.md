@@ -1,6 +1,6 @@
 ---
 title: C#
-description: "Configure C# language support in Zed, including language servers, formatting, and debugging."
+description: Configure C# language support in QMR Zed.
 ---
 
 # C#
@@ -13,7 +13,7 @@ C# support is available through the [C# extension](https://github.com/zed-extens
   - [csharp-ls](https://github.com/razzmatazz/csharp-language-server)
   - [OmniSharp/omnisharp-roslyn](https://github.com/OmniSharp/omnisharp-roslyn)
 
-Roslyn is enabled by default. To switch to csharp-ls or OmniSharp, add the following to your Zed settings file:
+Roslyn is enabled by default. To switch to csharp-ls or OmniSharp, add the following to your QMR Zed settings file:
 
 ```json [settings]
 {
@@ -115,7 +115,7 @@ Roslyn can be configured with the following language server settings:
 }
 ```
 
-csharp-ls can be configured in a Zed settings file with:
+csharp-ls can be configured in a QMR Zed settings file with:
 
 ```json [settings]
 {
@@ -123,9 +123,7 @@ csharp-ls can be configured in a Zed settings file with:
     "csharp-ls": {
       "binary": {
         "path": "/path/to/csharp-ls",
-        "arguments": [
-          /* add extra arguments */
-        ]
+        "arguments": [/* add extra arguments */]
       },
       "settings": {
         // Default values are shown below.
@@ -146,7 +144,7 @@ csharp-ls can be configured in a Zed settings file with:
 }
 ```
 
-OmniSharp can be configured in a Zed settings file with:
+OmniSharp can be configured in a QMR Zed settings file with:
 
 ```json [settings]
 {

@@ -403,8 +403,6 @@ actions!(
     [
         /// Amends the editor text with hint's edit (if sent).
         AcceptInlayHint,
-        #[action(deprecated_aliases = ["editor::AcceptPartialCopilotSuggestion"])]
-
         /// Applies all diff hunks in the editor.
         ApplyAllDiffHunks,
         /// Applies the diff hunk at the current position.
@@ -489,8 +487,6 @@ actions!(
         DeleteToEndOfLine,
         /// Diffs the text stored in the clipboard against the current selection.
         DiffClipboardWithSelection,
-        /// Displays names of all active cursors.
-        DisplayCursorNames,
         /// Duplicates the current line below.
         DuplicateLineDown,
         /// Duplicates the current line above.

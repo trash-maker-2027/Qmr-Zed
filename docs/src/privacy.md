@@ -1,0 +1,58 @@
+---
+title: Privacy and network access
+description: What QMR Zed keeps on your computer, when extensions can connect, and which other tools use the network.
+---
+
+# Privacy and network access
+
+QMR Zed does not provide Zed account sign-in, channels, calls, shared editing,
+or screen sharing. You don't need an account to work with local files.
+Authentication for Git hosts, SSH, containers, and remote kernels is separate.
+
+## Local data
+
+The editor stores settings, workspace history, unsaved buffers, extensions,
+and logs in [QMR Zed's own directories](./installation.md#data-directories).
+An explicit `--user-data-dir` overrides these locations. The editor still reads
+`.zed/settings.json` in trusted projects for compatibility.
+
+The application does not generate installation or system identifiers for Zed
+telemetry, send usage events, or upload crash reports. It can keep diagnostic
+logs locally. If you enable local minidumps, treat them as private: they can
+contain data from process memory. This change doesn't erase files or credentials
+left by earlier installations.
+
+## Extensions
+
+Opening [Extensions](./extensions/installing-extensions.md) searches the local
+index. Choosing **Zed Marketplace** or **Not Installed (Online)** queries
+the upstream registry. While that view is selected, searches and category
+changes send filters to the registry. Choose **Installed** to return to local
+search. Installing, checking versions, or upgrading an extension contacts the
+registry and may download files from another host.
+
+Installed extensions need your approval to use the editor's HTTP and download
+APIs, perform managed npm operations, or launch external programs. These
+approvals apply to one operation, which may include HTTP redirects. An approved
+external program, such as a language server, runs independently and can make
+its own network requests. Even `node --version` can trigger a download if you
+use a version manager, so extensions need permission to run that check. Only
+run tools you trust.
+
+In a remote workspace, **Sync to Remote** sends language extensions and
+their dependencies, including development extensions, to that remote host.
+Connecting or reconnecting does not start a sync.
+
+## Other connections
+
+This is not an offline mode for the entire application. Built-in language tools
+can download dependencies or start processes. The [optional JSON package
+version server](./languages/json.md#optional-package-version-server) requires
+explicit configuration. Git integrations can contact
+hosting providers. Remote development can download the matching server from
+the fork's GitHub releases. Terminals, remote kernels, and links you open can
+contact other services. Review [worktree trust](./worktree-trust.md) and the
+tools configured for your project before opening unfamiliar code.
+
+Feedback actions open the fork's GitHub issue forms. Review any logs or system
+information you choose to include before submitting.

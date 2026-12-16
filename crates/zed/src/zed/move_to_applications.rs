@@ -73,9 +73,9 @@ impl MoveToApplicationsRequest {
         let response = cx
             .prompt(
                 PromptLevel::Info,
-                "Move Zed to Applications?",
+                "Move QMR Zed to Applications?",
                 Some(
-                    "Zed is running from a temporary location. Move it to Applications to finish installing it.",
+                    "QMR Zed is running from a temporary location. Move it to Applications to finish installing it.",
                 ),
                 &[
                     PromptButton::ok("Yes"),
@@ -103,7 +103,7 @@ impl MoveToApplicationsRequest {
                         .ok();
                     cx.prompt(
                         PromptLevel::Critical,
-                        "Failed to move Zed to Applications",
+                        "Failed to move QMR Zed to Applications",
                         Some(&error.to_string()),
                         &["OK"],
                     )
@@ -178,7 +178,7 @@ impl Render for InstallingZedModal {
                     .py_3()
                     .border_b_1()
                     .border_color(theme.colors().border_variant)
-                    .child(Label::localized("Installing Zed…")),
+                    .child(Label::localized("Installing QMR Zed…")),
             )
             .child(
                 h_flex()
@@ -196,11 +196,13 @@ impl Render for InstallingZedModal {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child(Label::localized("Moving Zed to Applications"))
+                            .child(Label::localized("Moving QMR Zed to Applications"))
                             .child(
-                                Label::localized("Zed will reopen when installation is complete.")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                                Label::localized(
+                                    "QMR Zed will reopen when installation is complete.",
+                                )
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
                             ),
                     ),
             )
@@ -218,11 +220,10 @@ async fn move_to_applications(app_path: &Path, cx: &mut AsyncWindowContext) -> R
 }
 
 async fn install_destination(app_path: &Path) -> Result<PathBuf> {
-    let app_name = app_path
-        .file_name()
-        .context("invalid app path: missing app bundle name")?;
+    // A renamed copy on a disk image must not replace an upstream Zed.app.
+    let app_name = format!("{}.app", release_channel::RELEASE_CHANNEL.display_name());
 
-    let system_destination = Path::new("/Applications").join(app_name);
+    let system_destination = Path::new("/Applications").join(&app_name);
     if system_destination.exists() {
         copy_app_bundle(app_path, &system_destination)
             .await
@@ -235,7 +236,7 @@ async fn install_destination(app_path: &Path) -> Result<PathBuf> {
         return Ok(system_destination);
     }
 
-    if let Some(user_destination) = user_applications_directory().map(|path| path.join(app_name))
+    if let Some(user_destination) = user_applications_directory().map(|path| path.join(&app_name))
         && user_destination.exists()
     {
         copy_app_bundle(app_path, &user_destination)
@@ -259,7 +260,7 @@ async fn install_destination(app_path: &Path) -> Result<PathBuf> {
                 .with_context(|| {
                     format!("failed to create {}", user_applications_directory.display())
                 })?;
-            let user_destination = user_applications_directory.join(app_name);
+            let user_destination = user_applications_directory.join(&app_name);
             copy_app_bundle(app_path, &user_destination)
                 .await
                 .with_context(|| {
@@ -281,6 +282,24 @@ async fn copy_app_bundle(source: &Path, destination: &Path) -> Result<()> {
         .await
         .with_context(|| format!("failed to create {}", parent.display()))?;
 
+    anyhow::ensure!(
+        !destination.is_symlink(),
+        "Refusing to overwrite a symbolic link"
+    );
+    if destination.exists() {
+        let identity = new_command("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleIdentifier"])
+            .arg(destination.join("Contents/Info.plist"))
+            .output()
+            .await?;
+        anyhow::ensure!(
+            identity.status.success()
+                && String::from_utf8_lossy(&identity.stdout).trim()
+                    == release_channel::RELEASE_CHANNEL.app_id(),
+            "Another application already exists at {}",
+            destination.display()
+        );
+    }
     let mut source_with_contents: OsString = source.into();
     source_with_contents.push("/");
     let mut destination_with_contents: OsString = destination.into();

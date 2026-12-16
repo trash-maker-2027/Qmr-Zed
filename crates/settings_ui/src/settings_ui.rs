@@ -3,7 +3,6 @@ mod page_data;
 pub mod pages;
 
 use anyhow::{Context as _, Result};
-use cloud_api_types::OrganizationConfiguration;
 use editor::{Editor, EditorEvent};
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
@@ -27,12 +26,11 @@ use settings::{
 use std::{
     any::{Any, TypeId, type_name},
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     num::{NonZero, NonZeroU32},
     ops::Range,
     rc::Rc,
     sync::{Arc, LazyLock, RwLock},
-    time::Duration,
 };
 use theme_settings::ThemeSettings;
 use ui::{
@@ -54,7 +52,7 @@ use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
     SettingsSectionHeader, font_picker, icon_theme_picker, text_field_a11y_state, theme_picker,
 };
-use crate::pages::{render_input_audio_device_dropdown, render_output_audio_device_dropdown};
+use crate::pages::render_output_audio_device_dropdown;
 
 const NAVBAR_CONTAINER_TAB_INDEX: isize = 0;
 const NAVBAR_GROUP_TAB_INDEX: isize = 1;
@@ -107,12 +105,6 @@ struct FocusFile(pub u32);
 struct SettingField<T: 'static> {
     pick: fn(&SettingsContent) -> Option<&T>,
     write: fn(&mut SettingsContent, Option<T>, &App),
-    /// Tells us whether the setting is overridden by the currently selected
-    /// organization's settings. Takes the organization configuration and the
-    /// resolved settings value, and returns `Some(...)` if the organization
-    /// overrides the setting, otherwise `None`.
-    organization_override: Option<fn(&OrganizationConfiguration) -> Option<&T>>,
-
     /// A json-path-like string that gives a unique-ish string that identifies
     /// where in the JSON the setting is defined.
     ///
@@ -161,7 +153,6 @@ impl<T: 'static> SettingField<T> {
         SettingField {
             pick: |_| Some(&UnimplementedSettingField),
             write: |_, _, _| unreachable!(),
-            organization_override: None,
             json_path: self.json_path,
         }
     }
@@ -181,8 +172,6 @@ trait AnySettingField {
     ) -> Option<Box<dyn Fn(&mut Window, &mut App)>>;
 
     fn json_path(&self) -> Option<&'static str>;
-
-    fn is_overridden_by_organization(&self, cx: &App) -> bool;
 }
 
 impl<T: PartialEq + Clone + Send + Sync + 'static> AnySettingField for SettingField<T> {
@@ -257,19 +246,6 @@ impl<T: PartialEq + Clone + Send + Sync + 'static> AnySettingField for SettingFi
 
     fn json_path(&self) -> Option<&'static str> {
         self.json_path
-    }
-
-    fn is_overridden_by_organization(&self, cx: &App) -> bool {
-        let Some(org_override) = self.organization_override else {
-            return false;
-        };
-
-        let user_store = AppState::global(cx).user_store.read(cx);
-        let Some(org_config) = user_store.current_organization_configuration() else {
-            return false;
-        };
-
-        (org_override)(&org_config).is_some()
     }
 }
 
@@ -639,7 +615,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::SemanticTokens>(render_dropdown)
         .add_basic_renderer::<settings::DocumentFoldingRanges>(render_dropdown)
         .add_basic_renderer::<settings::DocumentSymbols>(render_dropdown)
-        .add_basic_renderer::<settings::AudioInputDeviceName>(render_input_audio_device_dropdown)
         .add_basic_renderer::<settings::AudioOutputDeviceName>(render_output_audio_device_dropdown)
         .add_basic_renderer::<settings::TerminalBell>(render_dropdown)
         // please semicolon stay on next line
@@ -816,8 +791,6 @@ fn open_settings_editor_with(
     cx: &mut App,
     callback: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
 ) {
-    telemetry::event!("Settings Viewed");
-
     if cx.has_global::<PendingSettingsOpen>() {
         cx.global_mut::<PendingSettingsOpen>()
             .requests
@@ -869,7 +842,7 @@ fn open_settings_editor_with(
         let open_window = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some(i18n::text("Zed — Settings", cx)),
+                    title: Some(i18n::text("QMR Zed — Settings", cx)),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.0), px(12.0))),
                 }),
@@ -983,7 +956,6 @@ pub struct SettingsWindow {
     search_index: Option<Arc<SearchIndex>>,
     list_state: ListState,
     bottom_spacer_height: Pixels,
-    shown_errors: HashSet<String>,
 
     last_copied_link_path: Option<&'static str>,
 }
@@ -1483,35 +1455,6 @@ fn render_settings_item(
         .filter(|f| f != &file)
         .and_then(|f| settings_window.display_name(&f, cx));
 
-    let control = if setting_item.field.is_overridden_by_organization(cx) {
-        h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .id(format!(
-                        "{}-organization-configuration-warning",
-                        setting_item.title
-                    ))
-                    .child(
-                        Icon::new(IconName::Warning)
-                            .size(IconSize::Small)
-                            .color(Color::Warning),
-                    )
-                    .tooltip(|_, cx| {
-                        Tooltip::with_meta(
-                            "Overridden by Organization",
-                            None,
-                            "Contact your organization admins to adjust this setting.",
-                            cx,
-                        )
-                    }),
-            )
-            .child(control)
-            .into_any_element()
-    } else {
-        control
-    };
-
     render_settings_item_layout(
         settings_window,
         setting_item.title,
@@ -1818,17 +1761,6 @@ impl SettingsWindow {
         })
         .detach();
 
-        use feature_flags::FeatureFlagAppExt as _;
-        let mut last_is_staff = cx.is_staff();
-        cx.observe_global_in::<feature_flags::FeatureFlagStore>(window, move |this, window, cx| {
-            let is_staff = cx.is_staff();
-            if is_staff != last_is_staff {
-                last_is_staff = is_staff;
-                this.rebuild_pages(window, cx);
-            }
-        })
-        .detach();
-
         cx.on_window_closed(|cx, _window_id| {
             if let Some(existing_window) = cx
                 .windows()
@@ -1840,8 +1772,6 @@ impl SettingsWindow {
                     window.remove_window();
                 })
                 .ok();
-
-                telemetry::event!("Settings Closed")
             }
         })
         .detach();
@@ -1974,7 +1904,6 @@ impl SettingsWindow {
                 .tab_index(HEADER_CONTAINER_TAB_INDEX)
                 .tab_stop(false),
             search_index: None,
-            shown_errors: HashSet::default(),
 
             list_state,
             bottom_spacer_height: px(0.),
@@ -2326,9 +2255,6 @@ impl SettingsWindow {
                 cx.notify();
             })
             .ok();
-
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            telemetry::event!("Settings Searched", query = query)
         }));
     }
 
@@ -2498,15 +2424,6 @@ impl SettingsWindow {
         self.update_matches(cx);
 
         cx.notify();
-    }
-
-    fn rebuild_pages(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
-        self.pages.clear();
-        self.navbar_entries.clear();
-        self.navbar_focus_subscriptions.clear();
-        self.content_handles.clear();
-        self.build_ui(window, cx);
-        self.build_search_index(cx);
     }
 
     #[track_caller]
@@ -2693,10 +2610,6 @@ impl SettingsWindow {
         }
         self.current_file = self.files[ix].0.clone();
 
-        if let SettingsUiFile::Project((_, _)) = &self.current_file {
-            telemetry::event!("Setting Project Clicked");
-        }
-
         self.build_ui(window, cx);
 
         if self
@@ -2723,10 +2636,6 @@ impl SettingsWindow {
             return;
         }
         self.current_file = self.files[ix].0.clone();
-
-        if let SettingsUiFile::Project((_, _)) = &self.current_file {
-            telemetry::event!("Setting Project Clicked");
-        }
 
         let sub_page_stack = std::mem::take(&mut self.sub_page_stack);
         self.build_ui(window, cx);
@@ -3197,10 +3106,6 @@ impl SettingsWindow {
                                                 ))
                                         })
                                         .on_click({
-                                            let category = this.pages[entry.page_index].title;
-                                            let subcategory =
-                                                (!entry.is_root).then_some(entry.title);
-
                                             cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                                                 if this.toggle_navbar_entry_on_double_click(
                                                         entry_index,
@@ -3212,11 +3117,6 @@ impl SettingsWindow {
                                                     return;
                                                 }
 
-                                                telemetry::event!(
-                                                    "Settings Navigation Clicked",
-                                                    category = category,
-                                                    subcategory = subcategory
-                                                );
 
                                                 this.open_and_scroll_to_navbar_entry(
                                                     entry_index,
@@ -3828,12 +3728,8 @@ impl SettingsWindow {
             fn banner(
                 label: &'static str,
                 error: String,
-                shown_errors: &mut HashSet<String>,
                 cx: &mut Context<SettingsWindow>,
             ) -> impl IntoElement {
-                if shown_errors.insert(error.clone()) {
-                    telemetry::event!("Settings Error Shown", label = label, error = &error);
-                }
                 Banner::new()
                     .severity(Severity::Warning)
                     .child(
@@ -3864,7 +3760,6 @@ impl SettingsWindow {
                     this.child(banner(
                         "Failed to load your settings. Some values may be incorrect and changes may be lost.",
                         err,
-                        &mut self.shown_errors,
                         cx,
                     ))
                 })
@@ -3875,14 +3770,12 @@ impl SettingsWindow {
                             SettingsUiFile::User => "They can be automatically migrated to the latest version.",
                             SettingsUiFile::Server(_) | SettingsUiFile::Project(_)  => "They must be manually migrated to the latest version."
                         }.to_string(),
-                        &mut self.shown_errors,
                         cx,
                     )),
                     settings::MigrationStatus::Failed { error: err } if !parse_failed => this
                         .child(banner(
                             "Your settings file is out of date, automatic migration failed",
                             err.clone(),
-                            &mut self.shown_errors,
                             cx,
                         )),
                     _ => this,
@@ -4640,13 +4533,11 @@ fn update_settings_file(
 #[inline(never)]
 fn update_settings_file_inner(
     file: SettingsUiFile,
-    file_name: Option<&'static str>,
+    _file_name: Option<&'static str>,
     window: &mut Window,
     cx: &mut App,
     update: &mut dyn FnMut() -> Box<dyn Send + FnOnce(&mut SettingsContent, &App)>,
 ) -> Result<()> {
-    telemetry::event!("Settings Change", setting = file_name, type = file.setting_type());
-
     match file {
         SettingsUiFile::Project((worktree_id, rel_path)) => {
             let rel_path = rel_path.join(paths::local_settings_file_relative_path());
@@ -4816,35 +4707,6 @@ fn update_project_setting_file(
     Ok(())
 }
 
-/// Derives a human-readable label for assistive technology from a setting's
-/// JSON path, e.g. `"buffer_font_size"` becomes `"Buffer Font Size"`.
-struct CurrentSettingsValue<'a, T> {
-    value: &'a T,
-    disabled: bool,
-}
-
-fn get_current_value<'a, T>(
-    settings_store: &'a SettingsStore,
-    file: &SettingsUiFile,
-    field: &'a SettingField<T>,
-    cx: &'a App,
-) -> Option<CurrentSettingsValue<'a, T>> {
-    let user_store = AppState::global(cx).user_store.read(cx);
-    let org_config = user_store.current_organization_configuration();
-
-    let (_file, value) = settings_store.get_value_from_file(file.to_settings(), field.pick);
-    let value = value?;
-
-    let org_value = org_config
-        .zip(field.organization_override)
-        .and_then(|(org_config, org_override)| (org_override)(org_config));
-
-    Some(CurrentSettingsValue {
-        disabled: org_value.is_some(),
-        value: org_value.unwrap_or(&value),
-    })
-}
-
 fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone>(
     field: SettingField<T>,
     file: SettingsUiFile,
@@ -4919,10 +4781,11 @@ fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let value = get_current_value(&SettingsStore::global(cx), &file, &field, cx);
-    let (value, disabled) = value
-        .map(|current_value| (*current_value.value, current_value.disabled))
-        .unwrap_or((false.into(), false));
+    let value = SettingsStore::global(cx)
+        .get_value_from_file(file.to_settings(), field.pick)
+        .1
+        .copied()
+        .unwrap_or_else(|| false.into());
 
     let toggle_state = if value.into() {
         ToggleState::Selected
@@ -4936,15 +4799,18 @@ fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
         .when(!description.is_empty(), |this| {
             this.aria_description(description)
         })
-        .disabled(disabled)
         .on_click({
             move |state, window, cx| {
-                telemetry::event!("Settings Change", setting = field.json_path, type = file.setting_type());
-
                 let state = *state == ui::ToggleState::Selected;
-                update_settings_file(file.clone(), field.json_path, window, cx, move |settings, app| {
-                    (field.write)(settings, Some(state.into()), app);
-                })
+                update_settings_file(
+                    file.clone(),
+                    field.json_path,
+                    window,
+                    cx,
+                    move |settings, app| {
+                        (field.write)(settings, Some(state.into()), app);
+                    },
+                )
                 .log_err(); // todo(settings_ui) don't log err
             }
         })
@@ -5011,10 +4877,11 @@ where
         .and_then(|metadata| metadata.should_do_titlecase)
         .unwrap_or(true);
 
-    let current_value = get_current_value(&SettingsStore::global(cx), &file, &field, cx);
-    let (current_value, disabled) = current_value
-        .map(|current_value| (*current_value.value, current_value.disabled))
-        .unwrap_or((variants()[0], false));
+    let current_value = SettingsStore::global(cx)
+        .get_value_from_file(file.to_settings(), field.pick)
+        .1
+        .copied()
+        .unwrap_or_else(|| variants()[0]);
 
     EnumVariantDropdown::new("dropdown", current_value, variants(), labels(), {
         move |value, window, cx| {
@@ -5037,7 +4904,6 @@ where
     .when(!description.is_empty(), |this| {
         this.aria_description(description)
     })
-    .disabled(disabled)
     .tab_index(0)
     .title_case(should_do_titlecase)
     .preserve_labels(
@@ -5281,7 +5147,6 @@ pub mod test {
                     title: "Display Language",
                     description: "The language used in the application interface. Restart QMR Zed to apply changes.",
                     field: Box::new(SettingField {
-                        organization_override: None,
                         json_path: Some("display_language"),
                         pick: |content| content.display_language.as_ref(),
                         write: |content, value, _| content.display_language = value,
@@ -5368,7 +5233,6 @@ pub mod test {
                 search_index: None,
                 list_state: ListState::new(0, gpui::ListAlignment::Top, px(0.0)),
                 bottom_spacer_height: px(0.),
-                shown_errors: HashSet::default(),
 
                 last_copied_link_path: None,
             }
@@ -5495,7 +5359,6 @@ pub mod test {
             search_index: None,
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(0.0)),
             bottom_spacer_height: px(0.),
-            shown_errors: HashSet::default(),
 
             last_copied_link_path: None,
         };
@@ -6502,9 +6365,7 @@ pub mod test {
 
         let project1 = cx.update(|cx| {
             Project::local(
-                app_state.client.clone(),
                 app_state.managed_resources.clone(),
-                app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
                 None,
@@ -6528,9 +6389,7 @@ pub mod test {
 
         let project2 = cx.update(|cx| {
             Project::local(
-                app_state.client.clone(),
                 app_state.managed_resources.clone(),
-                app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
                 None,
@@ -6673,9 +6532,7 @@ pub mod test {
 
         let project1 = cx.update(|cx| {
             Project::local(
-                app_state.client.clone(),
                 app_state.managed_resources.clone(),
-                app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
                 None,
@@ -6723,9 +6580,7 @@ pub mod test {
 
         let project2 = cx.update(|_, cx| {
             Project::local(
-                app_state.client.clone(),
                 app_state.managed_resources.clone(),
-                app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
                 None,

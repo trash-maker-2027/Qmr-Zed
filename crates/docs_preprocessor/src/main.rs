@@ -1,10 +1,4 @@
 use anyhow::{Context, Result};
-mod ai_discovery;
-
-use ai_discovery::{
-    add_markdown_alternate_link, docs_pages, rewrite_docs_links, write_ai_discovery_artifacts,
-    write_markdown_redirect_aliases, write_pages_redirects,
-};
 use mdbook::BookItem;
 use mdbook::book::{Book, Chapter};
 use mdbook::preprocess::CmdPreprocessor;
@@ -674,19 +668,6 @@ fn handle_postprocessing() -> Result<()> {
         .as_table_mut()
         .expect("output is table");
     let zed_html = output.remove("zed-html").expect("zed-html output defined");
-    let redirects = zed_html
-        .get("redirect")
-        .and_then(|redirects| redirects.as_table())
-        .map(|redirects| {
-            redirects
-                .iter()
-                .filter_map(|(source, destination)| {
-                    destination
-                        .as_str()
-                        .map(|destination| (source.clone(), destination.to_string()))
-                })
-                .collect::<Vec<_>>()
-        });
     let default_description = zed_html
         .get("default-description")
         .expect("Default description not found")
@@ -699,26 +680,6 @@ fn handle_postprocessing() -> Result<()> {
         .as_str()
         .expect("Default title not a string")
         .to_string();
-    let amplitude_key = std::env::var("DOCS_AMPLITUDE_API_KEY").unwrap_or_default();
-    let consent_io_instance = std::env::var("DOCS_CONSENT_IO_INSTANCE").unwrap_or_default();
-    let docs_channel = std::env::var("DOCS_CHANNEL").unwrap_or_else(|_| "stable".to_string());
-    let site_url = std::env::var("MDBOOK_BOOK__SITE_URL")
-        .ok()
-        .filter(|site_url| !site_url.trim().is_empty())
-        .unwrap_or_else(|| {
-            match docs_channel.as_str() {
-                "nightly" => "/docs/nightly/",
-                "preview" => "/docs/preview/",
-                _ => "/docs/",
-            }
-            .to_string()
-        });
-    let noindex = if docs_channel == "nightly" || docs_channel == "preview" {
-        "<meta name=\"robots\" content=\"noindex, nofollow\">"
-    } else {
-        ""
-    };
-
     output.insert("html".to_string(), zed_html);
     mdbook::Renderer::render(&mdbook::renderer::HtmlHandlebars::new(), &ctx)?;
     let ignore_list = ["toc.html"];
@@ -752,9 +713,20 @@ fn handle_postprocessing() -> Result<()> {
     }
 
     zlog::info!(logger => "Processing {} `.html` files", files.len());
-    let pages = docs_pages(&ctx.book)?;
-    write_ai_discovery_artifacts(&pages, &root_dir, &site_url)?;
-    let meta_regex = Regex::new(&FRONT_MATTER_COMMENT.replace("{}", "(.*)")).unwrap();
+    let meta_regex = Regex::new(&FRONT_MATTER_COMMENT.replace("{}", "(.*)"))?;
+    let mut markdown_sources = HashMap::new();
+    for item in ctx.book.iter() {
+        if let BookItem::Chapter(chapter) = item
+            && let Some(path) = chapter.path.as_ref()
+        {
+            let markdown = meta_regex.replace(&chapter.content, "");
+            let source = page_source_json(markdown.trim_start())?;
+            if markdown_sources.is_empty() {
+                markdown_sources.insert(root_dir.join("index.html"), source.clone());
+            }
+            markdown_sources.insert(root_dir.join(path.with_extension("html")), source);
+        }
+    }
     for file in &files {
         let contents = std::fs::read_to_string(&file)?;
         let mut meta_description = None;
@@ -780,29 +752,24 @@ fn handle_postprocessing() -> Result<()> {
             zlog::warn!(logger => "No meta description found for {:?}", pretty_path(&file, &root_dir));
             &default_description
         });
-        let page_title = extract_title_from_page(&contents, pretty_path(&file, &root_dir));
-        let meta_title = meta_title.as_ref().unwrap_or_else(|| {
-            zlog::debug!(logger => "No meta title found for {:?}", pretty_path(&file, &root_dir));
-            &default_title
-        });
-        let meta_title = format!("{} | {}", page_title, meta_title);
         zlog::trace!(logger => "Updating {:?}", pretty_path(&file, &root_dir));
-        let contents = contents.replace("#description#", meta_description);
-        let contents = contents.replace("#amplitude_key#", &amplitude_key);
-        let contents = contents.replace("#consent_io_instance#", &consent_io_instance);
-        let contents = contents.replace("#noindex#", noindex);
-        let contents = rewrite_docs_links(&contents, &site_url);
-        let contents = add_markdown_alternate_link(&contents, file, &root_dir, &site_url);
-        let contents = title_regex()
-            .replace(&contents, |_: &regex::Captures| {
-                format!("<title>{}</title>", meta_title)
-            })
-            .to_string();
-        std::fs::write(file, contents)?;
-    }
-    if let Some(redirects) = redirects {
-        write_markdown_redirect_aliases(&root_dir, &redirects, &site_url)?;
-        write_pages_redirects(&root_dir, &redirects, &site_url)?;
+        let contents = contents.replacen("#description#", &escape_metadata(meta_description), 1);
+        let markdown = markdown_sources
+            .get(file)
+            .map(String::as_str)
+            .unwrap_or("null");
+        let contents = contents.replacen("#source_markdown_json#", markdown, 1);
+        // Keep mdBook's own title on generated pages such as 404.html.
+        let contents = match meta_title {
+            Some(title) => {
+                let title = page_title(&title, &default_title);
+                title_regex().replace(&contents, |_: &regex::Captures| {
+                    format!("<title>{title}</title>")
+                })
+            }
+            None => Cow::Borrowed(contents.as_str()),
+        };
+        std::fs::write(file, contents.as_bytes())?;
     }
     return Ok(());
 
@@ -812,19 +779,32 @@ fn handle_postprocessing() -> Result<()> {
     ) -> &'a std::path::Path {
         path.strip_prefix(&root).unwrap_or(path)
     }
-    fn extract_title_from_page(contents: &str, pretty_path: &std::path::Path) -> String {
-        let title_tag_contents = &title_regex()
-            .captures(contents)
-            .with_context(|| format!("Failed to find title in {:?}", pretty_path))
-            .expect("Page has <title> element")[1];
+}
 
-        title_tag_contents
-            .trim()
-            .strip_suffix("- Zed")
-            .unwrap_or(title_tag_contents)
-            .trim()
-            .to_string()
+fn escape_metadata(value: &str) -> String {
+    value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(value)
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn page_title(title: &str, default_title: &str) -> String {
+    let title = escape_metadata(title);
+    if title.contains("QMR Zed") {
+        title
+    } else {
+        format!("{title} | {}", escape_metadata(default_title))
     }
+}
+
+// The source is embedded in a non-executable script tag for offline copying.
+// A literal closing script tag inside a code sample must not terminate it.
+fn page_source_json(markdown: &str) -> Result<String> {
+    Ok(serde_json::to_string(markdown)?.replace('<', r"\u003c"))
 }
 
 fn title_regex() -> &'static Regex {

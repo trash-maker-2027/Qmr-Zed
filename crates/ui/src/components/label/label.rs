@@ -416,14 +416,14 @@ impl Component for Label {
                         vec![
                             single_example("Default", Label::localized("Project Explorer").into_any_element()),
                             single_example("Small", Label::localized("File: main.rs").size(LabelSize::Small).into_any_element()),
-                            single_example("Large", Label::localized("Welcome to Zed").size(LabelSize::Large).into_any_element()),
+                            single_example("Large", Label::localized("Welcome to QMR Zed").size(LabelSize::Large).into_any_element()),
                         ],
                     ),
                     example_group_with_title(
                         "Colors",
                         vec![
                             single_example("Default", Label::localized("Status: Ready").into_any_element()),
-                            single_example("Accent", Label::localized("New Update Available").color(Color::Accent).into_any_element()),
+                            single_example("Accent", Label::localized("Workspace Settings").color(Color::Accent).into_any_element()),
                             single_example("Error", Label::localized("Build Failed").color(Color::Error).into_any_element()),
                         ],
                     ),

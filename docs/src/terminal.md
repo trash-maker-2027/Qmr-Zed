@@ -1,11 +1,11 @@
 ---
-title: Built-in Terminal - Zed
-description: Zed's integrated terminal with multiple instances, custom shells, and deep editor integration.
+title: Built-in Terminal - QMR Zed
+description: QMR Zed's integrated terminal with multiple instances, custom shells, and deep editor integration.
 ---
 
 # Terminal
 
-Zed includes a built-in terminal emulator that supports multiple terminal instances, custom shells, and deep integration with the editor.
+QMR Zed includes a built-in terminal emulator that supports multiple terminal instances, custom shells, and deep integration with the editor.
 
 ## Opening Terminals
 
@@ -16,7 +16,7 @@ Select sessions in the [workspace sidebar](./workspace-terminals.md).
 
 ## Configuring the Shell
 
-By default, Zed uses your system's default shell (from `/etc/passwd` on Unix systems). To use a different shell:
+By default, QMR Zed uses your system's default shell (from `/etc/passwd` on Unix systems). To use a different shell:
 
 ```json [settings]
 {
@@ -71,7 +71,7 @@ Add environment variables to all terminal sessions:
 {
   "terminal": {
     "env": {
-      "EDITOR": "zed --wait",
+      "EDITOR": "qmrzed --wait",
       "MY_VAR": "value"
     }
   }
@@ -82,7 +82,7 @@ Add environment variables to all terminal sessions:
 
 ### Python Virtual Environment Detection
 
-Zed can automatically activate Python virtual environments when opening a terminal. By default, it searches for `.env`, `env`, `.venv`, and `venv` directories:
+QMR Zed can automatically activate Python virtual environments when opening a terminal. By default, it searches for `.env`, `env`, `.venv`, and `venv` directories:
 
 ```json [settings]
 {
@@ -151,7 +151,7 @@ Blinking options: `"off"`, `"terminal_controlled"` (default), `"on"`
 
 ### Minimum Contrast
 
-Zed adjusts terminal colors to maintain readability. The default value of `45` ensures text remains visible. Set to `0` to disable contrast adjustment and use exact theme colors:
+QMR Zed adjusts terminal colors to maintain readability. The default value of `45` ensures text remains visible. Set to `0` to disable contrast adjustment and use exact theme colors:
 
 ```json [settings]
 {
@@ -276,7 +276,7 @@ When enabled, mouse scroll events are converted to arrow key presses in applicat
 
 ## Path Hyperlinks
 
-Zed detects file paths in terminal output and makes them clickable. `Cmd+Click` (macOS) or `Ctrl+Click` (Linux/Windows) opens the file in Zed, jumping to the line number if one is detected.
+QMR Zed detects file paths in terminal output and makes them clickable. `Cmd+Click` (macOS) or `Ctrl+Click` (Linux/Windows) opens the file in QMR Zed, jumping to the line number if one is detected.
 
 Common formats recognized:
 
@@ -320,4 +320,4 @@ For the complete list of terminal settings, see the [Terminal section in All Set
 ## What's Next
 
 - [REPL](./repl.md) — Interactive code execution
-- [CLI Reference](./reference/cli.md) — Command-line interface for opening files in Zed
+- [CLI Reference](./reference/cli.md) — Command-line interface for opening files in QMR Zed

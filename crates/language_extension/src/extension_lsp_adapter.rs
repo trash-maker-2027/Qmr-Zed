@@ -497,6 +497,14 @@ impl LspAdapter for ExtensionLspAdapter {
         Ok(labels_from_extension(labels, language))
     }
 
+    async fn authorize_server_start(
+        &self,
+        binary: &LanguageServerBinary,
+        source: gpui::EntityId,
+    ) -> Result<()> {
+        self.extension.authorize_server_start(binary, source).await
+    }
+
     fn is_extension(&self) -> bool {
         true
     }

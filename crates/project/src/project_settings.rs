@@ -73,7 +73,7 @@ pub struct SessionSettings {
     pub restore_unsaved_buffers: bool,
     /// Whether or not to skip worktree trust checks.
     /// When trusted, project settings are synchronized automatically,
-    /// language and MCP servers are downloaded and started automatically.
+    /// and built-in language servers may be downloaded and started.
     ///
     /// Default: false
     pub trust_all_worktrees: bool,
@@ -83,9 +83,9 @@ pub struct SessionSettings {
 pub struct NodeBinarySettings {
     /// The path to the Node binary.
     pub path: Option<String>,
-    /// The path to the npm binary Zed should use (defaults to `.path/../npm`).
+    /// The path to the npm binary QMR Zed should use (defaults to `.path/../npm`).
     pub npm_path: Option<String>,
-    /// If enabled, Zed will download its own copy of Node.
+    /// If enabled, QMR Zed will download its own copy of Node.
     pub ignore_system_version: bool,
 }
 
@@ -161,20 +161,6 @@ impl Default for LspNotificationSettings {
             dismiss_timeout_ms: Some(5000),
         }
     }
-}
-
-/// Pre-registered OAuth client credentials for MCP servers that don't support
-/// Dynamic Client Registration.
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema, Debug)]
-pub struct OAuthClientSettings {
-    /// The OAuth client ID obtained from out-of-band registration with the
-    /// authorization server.
-    pub client_id: String,
-    /// The OAuth client secret, if this is a confidential client. For security,
-    /// prefer providing this interactively; we will prompt and store it in
-    /// the system keychain.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_secret: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -447,7 +433,7 @@ pub struct DiagnosticsSettings {
     /// Whether or not to include warning diagnostics.
     pub include_warnings: bool,
 
-    /// Settings for using LSP pull diagnostics mechanism in Zed.
+    /// Settings for using LSP pull diagnostics mechanism in QMR Zed.
     pub lsp_pull_diagnostics: LspPullDiagnosticsSettings,
 
     /// Settings for showing inline diagnostics.
@@ -612,7 +598,7 @@ impl Settings for ProjectSettings {
 
 pub enum SettingsObserverMode {
     Local(Arc<dyn Fs>),
-    Remote { via_collab: bool },
+    Remote,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -685,7 +671,6 @@ impl SettingsObserver {
                                                 LocalSettingsKind::Settings,
                                                 settings_contents,
                                             )],
-                                            false,
                                             cx,
                                         );
                                     }
@@ -719,7 +704,6 @@ impl SettingsObserver {
                                 LocalSettingsKind::Editorconfig,
                                 content.clone(),
                             )],
-                            false,
                             cx,
                         );
                     }
@@ -742,7 +726,6 @@ impl SettingsObserver {
     pub fn new_remote(
         worktree_store: Entity<WorktreeStore>,
         upstream_client: Option<AnyProtoClient>,
-        via_collab: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut user_settings_watcher = None;
@@ -780,7 +763,7 @@ impl SettingsObserver {
 
         Self {
             worktree_store,
-            mode: SettingsObserverMode::Remote { via_collab },
+            mode: SettingsObserverMode::Remote,
             downstream_client: None,
             project_id: REMOTE_SERVER_PROJECT_ID,
             _trusted_worktrees_watcher: None,
@@ -817,12 +800,12 @@ impl SettingsObserver {
             .unwrap_or_default()
     }
 
-    pub fn shared(
+    pub fn attach_remote_client(
         &mut self,
-        project_id: u64,
         downstream_client: AnyProtoClient,
         cx: &mut Context<Self>,
     ) {
+        let project_id = REMOTE_SERVER_PROJECT_ID;
         self.project_id = project_id;
         self.downstream_client = Some(downstream_client.clone());
 
@@ -865,10 +848,6 @@ impl SettingsObserver {
         }
     }
 
-    pub fn unshared(&mut self, _: &mut Context<Self>) {
-        self.downstream_client = None;
-    }
-
     async fn handle_update_worktree_settings(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::UpdateWorktreeSettings>,
@@ -892,10 +871,6 @@ impl SettingsObserver {
         )?;
 
         this.update(&mut cx, |this, cx| {
-            let is_via_collab = match &this.mode {
-                SettingsObserverMode::Local(..) => false,
-                SettingsObserverMode::Remote { via_collab } => *via_collab,
-            };
             let worktree_id = WorktreeId::from_proto(envelope.payload.worktree_id);
             let Some(worktree) = this
                 .worktree_store
@@ -905,12 +880,7 @@ impl SettingsObserver {
                 return;
             };
 
-            this.update_settings(
-                worktree,
-                [(path, kind, envelope.payload.content)],
-                is_via_collab,
-                cx,
-            );
+            this.update_settings(worktree, [(path, kind, envelope.payload.content)], cx);
         });
         Ok(())
     }
@@ -1058,7 +1028,6 @@ impl SettingsObserver {
                                 content.and_then(|c| c.log_err()),
                             )
                         }),
-                        false,
                         cx,
                     )
                 })
@@ -1073,16 +1042,11 @@ impl SettingsObserver {
         settings_contents: impl IntoIterator<
             Item = (LocalSettingsPath, LocalSettingsKind, Option<String>),
         >,
-        is_via_collab: bool,
         cx: &mut Context<Self>,
     ) {
         let worktree_id = worktree.read(cx).id();
         let remote_worktree_id = worktree.read(cx).id();
-        let can_trust_worktree = if is_via_collab {
-            OnceCell::from(true)
-        } else {
-            OnceCell::new()
-        };
+        let can_trust_worktree = OnceCell::new();
         for (directory_path, kind, file_content) in settings_contents {
             if kind != LocalSettingsKind::Editorconfig
                 && !*can_trust_worktree.get_or_init(|| {

@@ -40,7 +40,6 @@ anyhow.workspace = true
 assets = { workspace = true, optional = true }
 base64.workspace = true
 breadcrumbs.workspace = true
-client.workspace = true
 clock.workspace = true
 collections.workspace = true
 convert_case.workspace = true
@@ -73,6 +72,7 @@ proptest = { workspace = true, optional = true }
 proptest-derive = { workspace = true, optional = true }
 rand.workspace = true
 regex.workspace = true
+release_channel.workspace = true
 rpc.workspace = true
 rope.workspace = true
 schemars.workspace = true
@@ -82,7 +82,6 @@ settings.workspace = true
 smallvec.workspace = true
 snippet.workspace = true
 sum_tree.workspace = true
-telemetry.workspace = true
 text.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
@@ -119,11 +118,9 @@ pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 proptest-derive.workspace = true
-release_channel.workspace = true
 rand.workspace = true
 semver.workspace = true
 settings = { workspace = true, features = ["test-support"] }
-
 text = { workspace = true, features = ["test-support"] }
 theme = { workspace = true, features = ["test-support"] }
 tree-sitter-c.workspace = true
@@ -138,5 +135,4 @@ unicode-width.workspace = true
 unindent.workspace = true
 util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
-
 zlog.workspace = true

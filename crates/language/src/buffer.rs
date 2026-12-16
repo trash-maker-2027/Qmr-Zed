@@ -2795,7 +2795,8 @@ impl Buffer {
         }
     }
 
-    pub fn set_agent_selections(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_test_remote_selections(
         &mut self,
         selections: Arc<[Selection<Anchor>]>,
         line_mode: bool,
@@ -2804,7 +2805,7 @@ impl Buffer {
     ) {
         let lamport_timestamp = self.text.lamport_clock.tick();
         self.remote_selections.insert(
-            ReplicaId::AGENT,
+            ReplicaId::REMOTE_SERVER,
             SelectionSet {
                 selections,
                 lamport_timestamp,
@@ -2817,8 +2818,9 @@ impl Buffer {
         cx.notify();
     }
 
-    pub fn remove_agent_selections(&mut self, cx: &mut Context<Self>) {
-        self.set_agent_selections(Arc::default(), false, Default::default(), cx);
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn remove_test_remote_selections(&mut self, cx: &mut Context<Self>) {
+        self.set_test_remote_selections(Arc::default(), false, Default::default(), cx);
     }
 
     /// Replaces the buffer's entire text.
@@ -5322,7 +5324,7 @@ impl BufferSnapshot {
             })
     }
 
-    /// Returns if another replica, such as a collaborator or the agent, has selections in this buffer.
+    /// Returns whether any other replica has selections in this buffer.
     pub fn has_remote_selections(&self) -> bool {
         self.selection_sets(false).next().is_some()
     }

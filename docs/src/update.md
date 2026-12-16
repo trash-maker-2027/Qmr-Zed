@@ -1,26 +1,20 @@
 ---
-title: Update Zed
-description: "Zed is designed to keep itself up to date automatically. You can always update this behavior in your settings."
+title: Update QMR Zed
+description: Check the installed version, read release notes locally, and update from the fork's releases.
 ---
 
-# Update Zed
+# Update QMR Zed
 
-Zed is designed to keep itself up to date automatically. You can always update this behavior in your settings.
+QMR Zed doesn't poll for application updates or install upstream Zed builds.
+The old `auto_update` setting has no effect.
 
-## Auto-updates
+1. Check the current version with {#action zed::About} or `qmrzed --version`.
+2. Run {#action auto_update::Check} to open the fork's [releases](https://github.com/trash-maker-2027/Qmr-Zed/releases) in your browser.
+3. Choose your channel and follow the [installation instructions](./installation.md). Close the running editor before replacing its files.
 
-By default, Zed checks for updates and installs them automatically the next time you restart the app. You’ll always be running the latest version with no extra steps.
+To read the bundled release notes without visiting GitHub, use
+{#action auto_update::ViewReleaseNotesLocally}. A development build may not
+have release notes for its version. {#action auto_update::ViewReleaseNotes}
+opens the corresponding release or development history in your browser.
 
-If an update is available, Zed will download it in the background and apply it on restart.
-
-## How to check your current version
-
-To check which version of Zed you're using:
-
-Open the Command Palette (Cmd+Shift+P on macOS, Ctrl+Shift+P on Linux/Windows).
-
-Type and select {#action zed::About}. A modal will appear with your version information.
-
-## How to control update behavior
-
-If you want to turn off auto-updates, open the Settings Editor (Cmd ,) and find `Auto Update` under General Settings.
+[Extension updates](./extensions/installing-extensions.md) are separate.

@@ -39,6 +39,7 @@ pub enum ResourceCommand {
     LatestNpmPackageVersion(LatestNpmPackageVersion),
     RunNpmSubcommand(RunNpmSubcommand),
     NpmVersion(NpmVersion),
+    NodeVersion { node: PathBuf },
 }
 
 impl ResourceCommand {
@@ -47,7 +48,7 @@ impl ResourceCommand {
             Self::NodeBinaryPath(_) => NpmCommandKind::BinaryPath,
             Self::InstallNpmPackages(_) => NpmCommandKind::Install,
             Self::LatestNpmPackageVersion(_) => NpmCommandKind::LatestVersion,
-            Self::NpmVersion(_) => NpmCommandKind::Version,
+            Self::NpmVersion(_) | Self::NodeVersion { .. } => NpmCommandKind::Version,
             Self::RunNpmSubcommand(command) if command.subcommand == "install" => {
                 NpmCommandKind::Install
             }
@@ -57,6 +58,10 @@ impl ResourceCommand {
 
     pub fn description(&self) -> PermissionDescription {
         match self {
+            Self::NodeVersion { node } => PermissionDescription::default()
+                .emphasis("check the Node.js version")
+                .text(" ")
+                .code(format!("\"{}\" --version", node.display())),
             Self::NpmVersion(command) => PermissionDescription::default()
                 .emphasis("validate the bundled npm runtime")
                 .text(" with ")

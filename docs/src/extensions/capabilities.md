@@ -1,11 +1,28 @@
 ---
 title: Extension Capabilities
-description: "Extension Capabilities for Zed extensions."
+description: "Restrict extension capabilities and review individual requests for network access or external tools."
 ---
 
 # Extension Capabilities
 
-The operations that Zed extensions are able to perform are governed by a capability system.
+QMR Zed supports the upstream Zed extension API's capability declarations.
+A capability limits what an extension can request. It does not give the
+extension permission to access the network in the background.
+
+## One-time approvals
+
+The host asks before an extension uses its HTTP, release lookup or download
+APIs, performs a managed npm operation, or starts an external program.
+The first npm request can also require a separate Node.js version check, even
+when reading a local package's metadata. A version manager can download a
+runtime when invoked with `--version`. Refusing that check stops the request.
+
+Declining a request prevents that operation. An earlier approval, including
+a saved approval from an older build, doesn't authorize the next request.
+
+These checks apply to operations performed through the editor. An external
+program can access the network independently once it starts. Only approve
+commands you trust. See [Privacy and network access](../privacy.md).
 
 ## Restricting capabilities
 
@@ -28,7 +45,7 @@ For example, to restrict downloads to files from GitHub, set `host` for the `dow
 }
 ```
 
-If you don't want extensions to be able to perform _any_ capabilities, you can remove all granted capabilities:
+To deny all operations governed by the capabilities below, set an empty list:
 
 ```json
 {
@@ -79,7 +96,7 @@ To allow any file to be downloaded from `github.com`:
 To allow any file to be downloaded from a specific GitHub repository:
 
 ```toml
-{ kind = "download_file", host = "github.com", path = ["zed-industries", "zed", "**"] }
+{ kind = "download_file", host = "github.com", path = ["example-owner", "example-repo", "**"] }
 ```
 
 ### `npm:install`

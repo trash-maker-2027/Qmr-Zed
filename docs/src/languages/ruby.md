@@ -1,6 +1,6 @@
 ---
 title: Ruby
-description: "Configure Ruby language support in Zed, including language servers, formatting, and debugging."
+description: Configure Ruby language support in QMR Zed.
 ---
 
 # Ruby
@@ -17,22 +17,21 @@ Ruby support is available through the [Ruby extension](https://github.com/zed-ex
   - [Herb](https://herb-tools.dev)
   - [kanayago](https://github.com/S-H-GAMELINKS/kanayago)
   - [fuzzy-ruby-server](https://github.com/doompling/fuzzy_ruby_server)
-- Debug Adapter: [`rdbg`](https://github.com/ruby/debug)
 
 The Ruby extension also provides support for ERB files.
 
 ## Language Servers
 
-There are multiple language servers available for Ruby. Zed supports the two following:
+There are multiple language servers available for Ruby. QMR Zed supports the two following:
 
 - [solargraph](https://github.com/castwide/solargraph)
 - [ruby-lsp](https://github.com/Shopify/ruby-lsp)
 
 They both have an overlapping feature set of autocomplete, diagnostics, code actions, etc. and it's up to you to decide which one you want to use. Note that you can't use both at the same time.
 
-In addition to these two language servers, Zed also supports:
+In addition to these two language servers, QMR Zed also supports:
 
-- [rubocop](https://github.com/rubocop/rubocop) which is a static code analyzer and linter for Ruby. Under the hood, it's also used by Zed as a language server, but its functionality is complementary to that of solargraph and ruby-lsp.
+- [rubocop](https://github.com/rubocop/rubocop) which is a static code analyzer and linter for Ruby. Under the hood, it's also used by QMR Zed as a language server, but its functionality is complementary to that of solargraph and ruby-lsp.
 - [sorbet](https://sorbet.org/) which is a static type checker for Ruby with a custom gradual type system.
 - [steep](https://github.com/soutaro/steep) which is a static type checker for Ruby that uses Ruby Signature (RBS).
 - [Herb](https://herb-tools.dev) which is a language server for ERB files.
@@ -51,7 +50,7 @@ For all supported Ruby language servers (`solargraph`, `ruby-lsp`, `rubocop`, `s
 
 1. If the language server is found in your project's `Gemfile`, it will be used through `bundle exec`.
 2. If not found in the `Gemfile`, the Ruby extension will look for the executable in your system `PATH`.
-3. If the language server is not found in either location, the Ruby extension will automatically install it as a global gem (note: this will not install to your current Ruby gemset).
+3. If neither location contains the language server, the Ruby extension may request permission to install a global gem. This does not add it to the current gemset.
 
 You can skip step 1 and force using the system executable by setting `use_bundler` to `false` in your settings:
 
@@ -129,7 +128,7 @@ Or, conversely, you can disable `ruby-lsp` and enable `solargraph` and `rubocop`
 
 ## Setting up `solargraph`
 
-Solargraph has formatting and diagnostics disabled by default. We can tell Zed to enable them by adding the following to your `settings.json`:
+Solargraph has formatting and diagnostics disabled by default. We can tell QMR Zed to enable them by adding the following to your `settings.json`:
 
 ```json [settings]
 {
@@ -190,7 +189,7 @@ LSP `settings` and `initialization_options` can also be project-specific. For ex
 
 ## Setting up `rubocop` LSP
 
-Rubocop has unsafe autocorrection disabled by default. We can tell Zed to enable it by adding the following to your `settings.json`:
+Rubocop has unsafe autocorrection disabled by default. We can tell QMR Zed to enable it by adding the following to your `settings.json`:
 
 ```json [settings]
 {

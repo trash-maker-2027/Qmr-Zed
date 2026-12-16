@@ -20,7 +20,6 @@ test-support = ["db/test-support"]
 [dependencies]
 i18n.workspace = true
 anyhow.workspace = true
-client.workspace = true
 collections.workspace = true
 component.workspace = true
 db.workspace = true
@@ -38,7 +37,7 @@ assets.workspace = true
 editor.workspace = true
 env_logger.workspace = true
 fs.workspace = true
-gpui_platform = { workspace = true, features = ["screen-capture", "font-kit", "wayland", "x11"] }
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 release_channel.workspace = true
 reqwest_client.workspace = true
 session.workspace = true

@@ -49,7 +49,6 @@ pub(crate) struct SshRemoteConnection {
     killed: AtomicBool,
     remote_binary_path: Option<Arc<RelPath>>,
     ssh_platform: RemotePlatform,
-    ssh_os_version: Option<String>,
     ssh_path_style: PathStyle,
     ssh_shell: String,
     ssh_shell_kind: ShellKind,
@@ -179,7 +178,6 @@ struct SshSocket {
 struct RemoteEnvironment {
     shell: String,
     platform: RemotePlatform,
-    os_version: Option<String>,
 }
 
 impl RemoteEnvironment {
@@ -187,12 +185,6 @@ impl RemoteEnvironment {
         r#"
             platform=$(uname -sm) || exit;
             printf "\000%s\000%s\000" "$SHELL" "$platform";
-            status=0;
-            case "$platform" in
-                "Linux "*) cat /etc/os-release || status=$?;;
-                "Darwin "*) sw_vers -productVersion || status=$?;;
-            esac;
-            printf "\000%s" "$status";
         "#
         // Remove extra whitespaces
         .lines()
@@ -216,16 +208,7 @@ impl RemoteEnvironment {
                 $architecture = $env:PROCESSOR_ARCHITECTURE;
             };
 
-            $version = "";
-            $status = 1;
-            try {
-                $version = cmd.exe /c ver;
-                $status = $LASTEXITCODE;
-            } catch {
-                Write-Error -ErrorRecord $_ -ErrorAction Continue;
-            };
-
-            Write-Output ([string]::Join([char]0, @("", $shell, ($architecture -join "`n"), ($version -join "`n"), $status)));
+            Write-Output ([string]::Join([char]0, @("", $shell, $architecture, "")));
         "#
         // Remove extra whitespaces
         .lines()
@@ -235,30 +218,15 @@ impl RemoteEnvironment {
     }
 
     fn parse_posix(output: &str) -> Result<Self> {
-        let mut fields = output.splitn(5, '\0').skip(1);
+        let mut fields = output.split('\0').skip(1);
 
         let shell = parse_shell(fields.next().context("Missing remote shell")?, "sh");
         let platform = parse_platform(fields.next().context("Missing remote platform")?)?;
-        let version = fields.next().context("Missing remote OS version")?;
-        let status = fields
-            .next()
-            .context("Missing remote OS version exit status")?;
-        let os_version = if status == "0" {
-            super::parse_os_version(platform.os, version)
-        } else {
-            log::warn!("Failed to determine remote OS version: exit status {status}");
-            None
-        };
-
-        Ok(Self {
-            shell,
-            platform,
-            os_version,
-        })
+        Ok(Self { shell, platform })
     }
 
     fn parse_windows(output: &str) -> Result<Self> {
-        let mut fields = output.splitn(5, '\0').skip(1);
+        let mut fields = output.split('\0').skip(1);
 
         let shell = parse_shell(fields.next().context("Missing remote shell")?, "cmd.exe");
         let architecture = fields
@@ -271,27 +239,11 @@ impl RemoteEnvironment {
                 "AMD64" => RemoteArch::X86_64,
                 "ARM64" => RemoteArch::Aarch64,
                 architecture => anyhow::bail!(
-                    "Prebuilt remote servers are not yet available for windows-{architecture}. See https://zed.dev/docs/remote-development"
+                    "QMR Zed remote servers are not available for windows-{architecture}"
                 ),
             },
         };
-        let version = fields.next().context("Missing remote OS version")?;
-        let status = fields
-            .next()
-            .context("Missing remote OS version exit status")?
-            .trim();
-        let os_version = if status == "0" {
-            super::parse_os_version(RemoteOs::Windows, version)
-        } else {
-            log::warn!("Failed to determine remote OS version: exit status {status}");
-            None
-        };
-
-        Ok(Self {
-            shell,
-            platform,
-            os_version,
-        })
+        Ok(Self { shell, platform })
     }
 }
 
@@ -706,10 +658,6 @@ impl RemoteConnection for SshRemoteConnection {
         self.ssh_platform
     }
 
-    fn remote_os_version(&self) -> Option<String> {
-        self.ssh_os_version.clone()
-    }
-
     fn has_wsl_interop(&self) -> bool {
         false
     }
@@ -960,7 +908,6 @@ impl SshRemoteConnection {
         let RemoteEnvironment {
             shell: ssh_shell,
             platform: ssh_platform,
-            os_version: ssh_os_version,
         } = if is_windows {
             socket.environment_windows().await?
         } else {
@@ -970,8 +917,6 @@ impl SshRemoteConnection {
 
         let ssh_shell_kind = ShellKind::new(&ssh_shell, is_windows);
         log::info!("Remote platform discovered: {:?}", ssh_platform);
-
-        log::info!("Remote OS version discovered: {:?}", ssh_os_version);
 
         let ssh_home_dir = if is_windows {
             None
@@ -993,7 +938,6 @@ impl SshRemoteConnection {
             remote_binary_path: None,
             ssh_path_style,
             ssh_platform,
-            ssh_os_version,
             ssh_shell,
             ssh_shell_kind,
             ssh_default_system_shell,
@@ -1022,7 +966,7 @@ impl SshRemoteConnection {
             _ => version.to_string(),
         };
         let binary_name = format!(
-            "zed-remote-server-{}-{}{}",
+            "qmrzed-remote-server-{}-{}{}",
             release_channel.dev_name(),
             version_str,
             if self.ssh_platform.os.is_windows() {
@@ -1646,20 +1590,6 @@ impl SshSocket {
         RemoteEnvironment::parse_posix(&output)
     }
 
-    /// Best-effort detection of the remote OS version. Failures are logged and
-    /// result in `None` rather than failing the connection, since this is only
-    /// used for telemetry.
-    async fn os_version(&self, os: RemoteOs, shell: ShellKind) -> Option<String> {
-        let (program, args) = super::os_version_command(os);
-        match self.run_command(shell, program, args, false).await {
-            Ok(output) => super::parse_os_version(os, &output),
-            Err(error) => {
-                log::warn!("Failed to determine remote OS version: {error:#}");
-                None
-            }
-        }
-    }
-
     async fn home_dir(&self, shell: ShellKind) -> Option<String> {
         match self
             .run_command(shell, HOME_DIR_PROGRAM, &HOME_DIR_ARGS, false)
@@ -1697,9 +1627,9 @@ impl SshSocket {
             arch: match output.trim() {
                 "AMD64" => RemoteArch::X86_64,
                 "ARM64" => RemoteArch::Aarch64,
-                arch => anyhow::bail!(
-                    "Prebuilt remote servers are not yet available for windows-{arch}. See https://zed.dev/docs/remote-development"
-                ),
+                arch => {
+                    anyhow::bail!("QMR Zed remote servers are not available for windows-{arch}")
+                }
             },
         })
     }
@@ -1743,11 +1673,9 @@ impl SshSocket {
             Err(error) => {
                 log::error!("Failed to determine remote Windows environment: {error:#}");
                 let platform = self.platform_windows(ShellKind::Cmd).await?;
-                let os_version = self.os_version(RemoteOs::Windows, ShellKind::Cmd).await;
                 return Ok(RemoteEnvironment {
                     shell: "cmd.exe".to_owned(),
                     platform,
-                    os_version,
                 });
             }
         }
@@ -2343,7 +2271,6 @@ mod tests {
                 os: RemoteOs::Linux,
                 arch: RemoteArch::X86_64,
             },
-            ssh_os_version: None,
             ssh_path_style: PathStyle::Unix,
             ssh_shell: String::from("/bin/bash"),
             ssh_shell_kind: ShellKind::Posix,
@@ -2368,68 +2295,68 @@ mod tests {
         );
 
         connection.remote_binary_path = Some(Arc::from(RelPath::from_unix_str(
-            ".local/share/zed/remote server",
+            ".qmrzed_server/remote server",
         )?));
         for (home_dir, working_dir, shell_kind, expected_exec) in [
             (
                 None,
                 Some("~/project"),
                 ShellKind::Posix,
-                "cd \"$HOME\"/project && exec \"$HOME\"/'.local/share/zed/remote server' exec",
+                "cd \"$HOME\"/project && exec \"$HOME\"/'.qmrzed_server/remote server' exec",
             ),
             (
                 None,
                 Some("/srv/project!"),
                 ShellKind::Tcsh,
-                "cd '/srv/project'\\! && exec \"$HOME\"/'.local/share/zed/remote server' exec",
+                "cd '/srv/project'\\! && exec \"$HOME\"/'.qmrzed_server/remote server' exec",
             ),
             (
                 Some("/home/user/"),
                 Some("~/project"),
                 ShellKind::Posix,
-                "cd \"$HOME\"/project && exec '/home/user/.local/share/zed/remote server' exec",
+                "cd \"$HOME\"/project && exec '/home/user/.qmrzed_server/remote server' exec",
             ),
             (
                 Some("/home/bang!user"),
                 Some("/srv/project!"),
                 ShellKind::Tcsh,
-                "cd '/srv/project'\\! && exec '/home/bang'\\!'user/.local/share/zed/remote server' exec",
+                "cd '/srv/project'\\! && exec '/home/bang'\\!'user/.qmrzed_server/remote server' exec",
             ),
             (
                 Some("/home/user/"),
                 Some("/srv/project 'x'"),
                 ShellKind::Fish,
-                "cd \"/srv/project 'x'\" && exec '/home/user/.local/share/zed/remote server' exec",
+                "cd \"/srv/project 'x'\" && exec '/home/user/.qmrzed_server/remote server' exec",
             ),
             (
                 Some("/home/user/"),
                 Some("/srv/project"),
                 ShellKind::Nushell,
-                "cd /srv/project ; exec '/home/user/.local/share/zed/remote server' exec",
+                "cd /srv/project ; exec '/home/user/.qmrzed_server/remote server' exec",
             ),
             (
                 None,
                 Some("~/project 'x'"),
                 ShellKind::Nushell,
-                "cd ($env.HOME | path join \"project 'x'\") ; exec ($env.HOME | path join '.local/share/zed/remote server') exec",
+                "cd ($env.HOME | path join \"project 'x'\") ; exec ($env.HOME | path join '.qmrzed_server/remote server') exec",
             ),
             (
                 None,
                 Some("~/"),
                 ShellKind::Nushell,
-                "cd $env.HOME ; exec ($env.HOME | path join '.local/share/zed/remote server') exec",
+                "cd $env.HOME ; exec ($env.HOME | path join '.qmrzed_server/remote server') exec",
             ),
             (
                 Some("/home/a^b"),
                 Some("/srv/O'Brien $x"),
                 ShellKind::Nushell,
-                "cd \"/srv/O'Brien $x\" ; exec '/home/a^b/.local/share/zed/remote server' exec",
+                "cd \"/srv/O'Brien $x\" ; exec '/home/a^b/.qmrzed_server/remote server' exec",
             ),
             (
                 Some("/home/user/"),
                 None,
                 ShellKind::Posix,
-                "cd && exec '/home/user/.local/share/zed/remote server' exec",
+                "cd && exec '/home/user/.qmrzed_server/remote server' exec",
             ),
         ] {
             connection.ssh_home_dir = home_dir.map(String::from);
@@ -2527,7 +2454,6 @@ mod tests {
                     assert_eq!(environment.platform.os, RemoteOs::Windows);
                     assert_eq!(environment.platform.arch.as_str(), std::env::consts::ARCH);
                     assert!(!environment.shell.is_empty());
-                    assert!(environment.os_version.is_some());
                 }
             }
         }
@@ -2563,7 +2489,6 @@ mod tests {
                 let environment = RemoteEnvironment::parse_posix(&output)?;
                 assert_eq!(environment.shell, "/usr/bin/pwsh");
                 assert_eq!(environment.platform.arch.as_str(), std::env::consts::ARCH);
-                assert!(environment.os_version.is_some());
             }
             assert_eq!(remote_command, "cd; sh -s");
         }
@@ -2604,128 +2529,54 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn version_query_failure_does_not_abort_probe() -> Result<()> {
-        let command = if cfg!(target_os = "macos") {
-            "sw_vers"
-        } else {
-            "cat"
-        };
-        let script = format!(
-            "{command}() {{ return 7; }}; {}",
-            RemoteEnvironment::posix_script()
-        );
-        let output = smol::block_on(
-            util::command::new_command("/bin/bash")
-                .args(["--posix", "-e", "-c", &script])
-                .output(),
-        )?;
-        assert!(
-            output.status.success(),
-            "{command}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        let environment = RemoteEnvironment::parse_posix(std::str::from_utf8(&output.stdout)?)?;
-        assert_eq!(environment.os_version, None);
-        Ok(())
-    }
-
     #[test]
     fn parses_posix_environment_output() -> Result<()> {
-        for (shell, platform, version, expected_os, expected_arch, expected_version) in [
+        for (shell, platform, expected_os, expected_arch) in [
             (
                 "/usr/bin/fish",
                 "Linux x86_64",
-                "NAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"24.04\"\n",
                 RemoteOs::Linux,
                 RemoteArch::X86_64,
-                "ubuntu 24.04",
             ),
             (
                 "/bin/zsh",
                 "Darwin arm64",
-                "15.6.1\n",
                 RemoteOs::MacOs,
                 RemoteArch::Aarch64,
-                "15.6.1",
             ),
         ] {
-            let output = [
-                "Welcome\nShell startup output\n",
-                shell,
-                platform,
-                version,
-                "0",
-            ]
-            .join("\0");
+            let output = ["Welcome\nShell startup output\n", shell, platform].join("\0");
             let environment = RemoteEnvironment::parse_posix(&output)?;
 
             assert_eq!(environment.shell, shell);
             assert_eq!(environment.platform.os, expected_os);
             assert_eq!(environment.platform.arch, expected_arch);
-            assert_eq!(environment.os_version.as_deref(), Some(expected_version));
         }
         Ok(())
     }
 
     #[test]
     fn parses_windows_environment_output() -> Result<()> {
-        for (shell, architecture, raw_version, expected_arch, expected_version) in [
-            (
-                "powershell.exe",
-                "AMD64",
-                "\r\nMicrosoft Windows [Version 10.0.19045.5011]\r\n",
-                RemoteArch::X86_64,
-                "10.0.19045",
-            ),
-            (
-                "pwsh.exe",
-                "ARM64",
-                "\r\nMicrosoft Windows [Version 10.0.26100.2033]\r\n",
-                RemoteArch::Aarch64,
-                "10.0.26100",
-            ),
+        for (shell, architecture, expected_arch) in [
+            ("powershell.exe", "AMD64", RemoteArch::X86_64),
+            ("pwsh.exe", "ARM64", RemoteArch::Aarch64),
         ] {
-            let output = [
-                "Shell startup output\r\n",
-                shell,
-                architecture,
-                raw_version,
-                "0",
-            ]
-            .join("\0");
+            let output = ["Shell startup output\r\n", shell, architecture].join("\0");
             let environment = RemoteEnvironment::parse_windows(&output)?;
 
             assert_eq!(environment.shell, shell);
             assert_eq!(environment.platform.os, RemoteOs::Windows);
             assert_eq!(environment.platform.arch, expected_arch);
-            assert_eq!(environment.os_version.as_deref(), Some(expected_version));
         }
         Ok(())
     }
 
     #[test]
     fn uses_default_shell_when_shell_is_empty() -> Result<()> {
-        let output = [
-            "",
-            "",
-            "Linux x86_64",
-            "ID=ubuntu\nVERSION_ID=\"24.04\"\n",
-            "0",
-        ]
-        .join("\0");
+        let output = ["", "", "Linux x86_64"].join("\0");
         assert_eq!(RemoteEnvironment::parse_posix(&output)?.shell, "sh");
 
-        let output = [
-            "",
-            "",
-            "AMD64",
-            "Microsoft Windows [Version 10.0.19045.5011]",
-            "0",
-        ]
-        .join("\0");
+        let output = ["", "", "AMD64"].join("\0");
         assert_eq!(RemoteEnvironment::parse_windows(&output)?.shell, "cmd.exe");
         Ok(())
     }
@@ -2747,55 +2598,8 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_windows_architecture() {
-        let output = [
-            "",
-            "cmd.exe",
-            "x86",
-            "Microsoft Windows [Version 10.0.19045.5011]",
-            "0",
-        ]
-        .join("\0");
+        let output = ["", "cmd.exe", "x86"].join("\0");
         assert!(RemoteEnvironment::parse_windows(&output).is_err());
-    }
-
-    #[test]
-    fn ignores_os_version_when_query_fails() -> Result<()> {
-        for (environment, expected_shell, expected_os) in [
-            (
-                RemoteEnvironment::parse_posix(
-                    &[
-                        "",
-                        "/bin/sh",
-                        "Linux x86_64",
-                        "ID=ubuntu\nVERSION_ID=\"24.04\"\n",
-                        "1",
-                    ]
-                    .join("\0"),
-                )?,
-                "/bin/sh",
-                RemoteOs::Linux,
-            ),
-            (
-                RemoteEnvironment::parse_windows(
-                    &[
-                        "",
-                        "powershell.exe",
-                        "AMD64",
-                        "Microsoft Windows [Version 10.0.19045.5011]",
-                        "1",
-                    ]
-                    .join("\0"),
-                )?,
-                "powershell.exe",
-                RemoteOs::Windows,
-            ),
-        ] {
-            assert_eq!(environment.shell, expected_shell);
-            assert_eq!(environment.platform.os, expected_os);
-            assert_eq!(environment.platform.arch, RemoteArch::X86_64);
-            assert_eq!(environment.os_version, None);
-        }
-        Ok(())
     }
 
     #[test]
@@ -3067,9 +2871,9 @@ mod tests {
         assert_eq!(
             sftp_put_command(
                 "/tmp/Zed Repro/remote_server",
-                ".zed_server/downloaded server",
+                ".qmrzed_server/downloaded server",
             ),
-            "put \"/tmp/Zed Repro/remote_server\" \".zed_server/downloaded server\"\n"
+            "put \"/tmp/Zed Repro/remote_server\" \".qmrzed_server/downloaded server\"\n"
         );
     }
 
@@ -3078,9 +2882,9 @@ mod tests {
         assert_eq!(
             sftp_put_command(
                 r#"/tmp/Zed "Nightly"/remote_server"#,
-                ".zed_server/remote_server",
+                ".qmrzed_server/remote_server",
             ),
-            "put \"/tmp/Zed \\\"Nightly\\\"/remote_server\" \".zed_server/remote_server\"\n"
+            "put \"/tmp/Zed \\\"Nightly\\\"/remote_server\" \".qmrzed_server/remote_server\"\n"
         );
     }
 
@@ -3097,9 +2901,9 @@ mod tests {
         assert_eq!(
             sftp_put_command(
                 r"/tmp/zed\server/remote_server",
-                ".zed_server/remote_server",
+                ".qmrzed_server/remote_server",
             ),
-            "put \"/tmp/zed\\\\server/remote_server\" \".zed_server/remote_server\"\n"
+            "put \"/tmp/zed\\\\server/remote_server\" \".qmrzed_server/remote_server\"\n"
         );
     }
 
@@ -3108,9 +2912,9 @@ mod tests {
         assert_eq!(
             sftp_put_command(
                 r"C:\Users\Smit\Zed Repro\remote_server",
-                ".zed_server/remote_server",
+                ".qmrzed_server/remote_server",
             ),
-            "put \"C:\\\\Users\\\\Smit\\\\Zed Repro\\\\remote_server\" \".zed_server/remote_server\"\n"
+            "put \"C:\\\\Users\\\\Smit\\\\Zed Repro\\\\remote_server\" \".qmrzed_server/remote_server\"\n"
         );
     }
 
