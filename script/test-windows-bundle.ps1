@@ -99,6 +99,32 @@ function Test-InstallerMessages {
     Write-Host 'PASS: Inno Setup translations and uninstall entries'
 }
 
+function Test-UpgradeTaskCleanup([string]$Installer, $Definitions, [string]$Directory) {
+    $cleanup = Join-Path $Directory 'remove-associations.iss'
+    Assert-File $cleanup
+    $generated = @(Get-Content -LiteralPath $cleanup)
+    $entries = [regex]::Matches($Installer, 'Subkey: "Software\\Classes\\(\.[^\\"]+)\\OpenWithProgids"; ValueType: string; ValueName: "\{#RegValueName\}\1"')
+    Assert-Equal ($entries.Count -gt 0) $true 'Expected file type registrations'
+    Assert-Equal $generated.Count $entries.Count 'Cover every file type with upgrade cleanup'
+    foreach ($entry in $entries) {
+        $extension = $entry.Groups[1].Value
+        $pattern = "RemoveOwnedAssociation\('" + [regex]::Escape($extension) + "', ExpandConstant\('\{cm:SourceFile,[^']+\}'\)\);"
+        Assert-Equal @($generated -match $pattern).Count 1 "Remove only a known association: $extension"
+    }
+    Assert-Equal $Installer.Contains('#include "remove-associations.iss"') $true 'Compile matching file type cleanup'
+    Assert-Equal ($Installer -match "if not WizardIsTaskSelected\('associatewithfiles'\) then") $true 'Keep selected associations'
+    Assert-Equal ($Installer -match "if not WizardIsTaskSelected\('desktopicon'\) then") $true 'Keep the selected desktop icon'
+    Assert-Equal $Installer.Contains("CompareText(AppId, '{#AppUserId}') <> 0") $true 'Check the channel of the file class'
+    Assert-Equal $Installer.Contains("DeleteMatchingValue(OpenWith, ProgId, '')") $true 'Remove only our Open With entry'
+    Assert-Equal $Installer.Contains("CompareText(Target, ExpandConstant('{app}\{#AppExeName}.exe')) = 0") $true 'Check the shortcut target'
+    Assert-Equal $Installer.Contains("(Arguments = '')") $true 'Preserve shortcuts with custom arguments'
+    $guard = [regex]::Matches($Installer, "if not DeleteMatchingValue\(Key \+ '\\shell\\open\\command', '', ExpandConstant\('([^']+)'\)\) then\s+Exit;")
+    Assert-Equal $guard.Count 2 'Protocols and file classes both require matching open commands'
+    $app = "C:\Program Files\$($Definitions.AppName)"
+    $owned = $guard[1].Groups[1].Value.Replace('{app}', $app).Replace('{#AppExeName}', $Definitions.AppExeName)
+    Assert-Equal $owned ('"{0}\QMRZed.exe" "%1"' -f $app) 'Match the old file association command'
+}
+
 function Test-LegacyProtocolMigration([string]$Installer, $Definitions) {
     $entries, $code = $Installer -split '(?m)^\[Code\]', 2
     # An earlier QMR install logged an unconditional delete of the entire zed key.
@@ -220,6 +246,7 @@ try {
             $installer = Get-Content -LiteralPath "$innoDir/zed.iss" -Raw
             Assert-Equal $installer.Contains('Software\Classes\{#UrlScheme}\shell\open\command') $true 'Register the selected protocol'
             Test-LegacyProtocolMigration $installer $compilerDefinitions
+            Test-UpgradeTaskCleanup $installer $compilerDefinitions $innoDir
             Assert-Equal $installer.Contains('script\terms') $false 'Do not present upstream service terms'
             Assert-Equal $installer.Contains('Source: "LICENSE-GPL"') $true 'Keep the editor license'
             Assert-Equal $installer.Contains('Source: "LICENSE-APACHE"') $true 'Keep the Apache license'

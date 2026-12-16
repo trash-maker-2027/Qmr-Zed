@@ -1261,6 +1261,9 @@ Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}\DefaultIcon"; ValueType: "str
 Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}\shell\open\command"; ValueType: "string"; ValueData: """{app}\{#AppExeName}.exe"" ""%1"""
 
 [Code]
+var
+  InPlaceUpgrade: Boolean;
+
 function WizardNotSilent(): Boolean;
 begin
   Result := not WizardSilent();
@@ -1324,7 +1327,7 @@ begin
   if Result then begin
     Result := RegDeleteValue(HKCU, Key, ValueName);
     if not Result then
-      Log('Could not remove protocol value: ' + Key + '\' + ValueName);
+      Log('Could not remove registry value: ' + Key + '\' + ValueName);
   end;
 end;
 
@@ -1438,13 +1441,74 @@ begin
   end;
 end;
 
+procedure RemoveOwnedAssociation(Extension, Caption: String);
+var
+  ProgId, Key, AppId, OpenWith: String;
+begin
+  ProgId := '{#RegValueName}' + Extension;
+  Key := 'Software\Classes\' + ProgId;
+  if not RegQueryStringValue(HKCU, Key, 'AppUserModelID', AppId) or
+     (CompareText(AppId, '{#AppUserId}') <> 0) then
+    Exit;
+  if not DeleteMatchingValue(Key + '\shell\open\command', '', ExpandConstant('"{app}\{#AppExeName}.exe" "%1"')) then
+    Exit;
+
+  OpenWith := 'Software\Classes\' + Extension + '\OpenWithProgids';
+  DeleteMatchingValue(OpenWith, ProgId, '');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open\command');
+  DeleteMatchingValue(Key + '\shell\open', 'Icon', ExpandConstant('"{app}\{#AppExeName}.exe"'));
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell\open');
+  RegDeleteKeyIfEmpty(HKCU, Key + '\shell');
+  DeleteMatchingValue(Key, 'AppUserModelID', '{#AppUserId}');
+  DeleteMatchingValue(Key, '', Caption);
+  RegDeleteKeyIfEmpty(HKCU, Key);
+end;
+
+procedure RemoveOwnedDesktopIcon();
+var
+  Path, Target, Arguments, Description: String;
+  Shell, Shortcut: Variant;
+begin
+  Path := ExpandConstant('{autodesktop}\{#AppName}.lnk');
+  if not FileExists(Path) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(Path);
+    Target := Shortcut.TargetPath;
+    Arguments := Shortcut.Arguments;
+    Description := Shortcut.Description;
+    if (CompareText(Target, ExpandConstant('{app}\{#AppExeName}.exe')) = 0) and
+       (Arguments = '') and (Description = '') then
+      if not DeleteFile(Path) then
+        Log('Could not remove the old QMR Zed desktop shortcut.');
+  except
+    Log('Could not verify the old desktop shortcut. Leaving it in place.');
+  end;
+end;
+
+procedure RemoveDeselectedTasks();
+begin
+  // The new uninstall log cannot remove components skipped by this upgrade.
+  if not WizardIsTaskSelected('desktopicon') then
+    RemoveOwnedDesktopIcon();
+  if not WizardIsTaskSelected('associatewithfiles') then begin
+#include "remove-associations.iss"
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssInstall) and IsWindows11OrLater() then
-    RemoveAppxPackage();
+  if CurStep = ssInstall then begin
+    InPlaceUpgrade := FileExists(ExpandConstant('{app}\{#AppExeName}.exe'));
+    if IsWindows11OrLater() then
+      RemoveAppxPackage();
+  end;
   if CurStep = ssPostInstall then
   begin
     RemoveOwnedProtocol('zed');
+    if InPlaceUpgrade then
+      RemoveDeselectedTasks();
     RemoveDeselectedContextMenus();
     if IsWindows11OrLater() then
       AddAppxPackage();

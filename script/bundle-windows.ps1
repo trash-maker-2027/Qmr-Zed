@@ -250,6 +250,14 @@ function CollectFiles {
 
 function BuildInstaller {
     $issFilePath = "$innoDir\zed.iss"
+    # Cleanup must use exactly the same file types and localized names as
+    # registration. Do not enumerate or wildcard-delete user file classes.
+    $fileTypes = [regex]::Matches((Get-Content -LiteralPath $issFilePath -Raw),
+        'Subkey: "Software\\Classes\\\{#RegValueName\}(\.[A-Za-z0-9_+-]+)"; ValueType: string; ValueName: ""; ValueData: "(\{cm:SourceFile,[A-Za-z0-9 .+#_()-]+\})"; Flags: uninsdeletekey; Tasks: associatewithfiles')
+    $fileTypes | ForEach-Object {
+        "    RemoveOwnedAssociation('$($_.Groups[1].Value)', ExpandConstant('$($_.Groups[2].Value)'));"
+    } | Set-Content -LiteralPath "$innoDir\remove-associations.iss" -Encoding utf8
+
     switch ($channel) {
         "stable" {
             $appId = "{{C4A8E2F1-6B37-4D90-9A12-7E5F0C8B3D61}"
