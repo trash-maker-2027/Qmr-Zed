@@ -2,7 +2,7 @@
 description = "QMR Zed, an independent desktop code editor based on Zed."
 edition.workspace = true
 name = "zed"
-version = "2026.12.14"
+version = "2026.12.16"
 publish.workspace = true
 license = "GPL-3.0-or-later"
 default-run = "qmrzed"
