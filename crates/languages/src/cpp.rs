@@ -700,13 +700,13 @@ mod tests {
         let query = tree_sitter::Query::new(&language, query_source)
             .expect("C++ highlights query should compile");
 
-        let source = indoc! {"
+        let source = r#"
             void f(int v) {
               auto a = char(65);
               auto b = bool(v);
               auto c = size_t(v);
             }
-        "};
+        "#;
 
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&language).unwrap();
