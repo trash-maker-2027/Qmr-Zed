@@ -103,15 +103,23 @@ fn show_update_status(updater: Entity<AutoUpdater>, cx: &mut App) {
                 "Install and Restart"
             };
             action = Some((label, AutoUpdater::install));
-            link = Some(("View Release Notes", release.notes_url()));
+            let link_label = if !pending.is_installed()
+                && matches!(pending.warning, Some(UpdateStage::Install))
+            {
+                "QMR Zed Releases"
+            } else {
+                "View Release Notes"
+            };
+            link = Some((link_label, release.notes_url()));
             if !pending.is_installed() && channel != ReleaseChannel::global(cx) {
                 detail = Some(i18n::text(
-                    "This channel installs separately from your current editor.",
+                    "This installs alongside your current version.",
                     cx,
                 ));
             }
             if let Some(stage) = &pending.warning {
                 let warning = match stage {
+                    UpdateStage::Check => i18n::text("Could not check for a newer version.", cx),
                     UpdateStage::Install if pending.is_installed() => i18n::text(
                         "QMR Zed did not restart. Try again or restart it manually.",
                         cx,

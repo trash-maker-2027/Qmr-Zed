@@ -804,6 +804,26 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_successful_recheck_removes_a_withdrawn_download(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        let package = package_name(consts::OS, consts::ARCH).expect("supported platform");
+        let (updater, _cache) =
+            init_updater("2027.1.1", true, "preview", preview_client(package), cx);
+        wait_for_download(&updater, cx).await;
+        cx.update(|cx| {
+            cx.set_http_client(FakeHttpClient::create(|_| async {
+                Ok(Response::new("[]".into()))
+            }));
+        });
+        updater.update(cx, AutoUpdater::check);
+        cx.run_until_parked();
+        updater.update(cx, AutoUpdater::install);
+        updater.read_with(cx, |updater, _| {
+            assert!(matches!(updater.status(), UpdateStatus::NoUpdate(None)));
+        });
+    }
+
+    #[gpui::test]
     async fn manual_download_rejects_a_package_changed_after_notification(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
         let package = package_name(consts::OS, consts::ARCH).expect("supported platform");
