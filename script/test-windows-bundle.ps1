@@ -203,7 +203,7 @@ try {
             $env:QMR_APPX_PUBLISHER = if ($channel -eq 'dev') { 'CN=Test Publisher' } else { $null }
             $caseRoot = Join-Path $testRoot "$Architecture-$channel"
             $env:ZED_WORKSPACE = $caseRoot
-            $env:RELEASE_VERSION = if ($channel -eq 'preview') { '2026.12.13-pre.2' } else { '2026.12.13' }
+            $env:RELEASE_VERSION = if ($channel -eq 'preview') { '2026.12.19-pre.12' } else { '2026.12.19' }
             $env:GITHUB_ENV = $null
             $CargoOutDir = "target/$Architecture-pc-windows-msvc/release"
             $target = "$Architecture-pc-windows-msvc"
@@ -286,8 +286,9 @@ try {
             Assert-Equal $compilerDefinitions['AppxName'] $identity 'Installer package identity'
             Assert-Equal $compilerDefinitions['AppExeName'] ([IO.Path]::GetFileNameWithoutExtension($application.Executable)) 'Installer executable matches manifest'
             Assert-Equal $compilerDefinitions['AppSetupName'] "QMRZed-$Architecture" 'Branded installer filename'
-            $numericVersion = if ($channel -eq 'preview') { '2026.12.13.2' } else { '2026.12.13' }
-            Assert-Equal $compilerDefinitions['Version'] $env:RELEASE_VERSION 'Displayed package version'
+            $numericVersion = if ($channel -eq 'preview') { '2026.12.19.12' } else { '2026.12.19' }
+            $displayVersion = if ($channel -eq 'preview') { '2026.12.19pre12' } else { '2026.12.19' }
+            Assert-Equal $compilerDefinitions['Version'] $displayVersion 'Displayed package version'
             Assert-Equal $compilerDefinitions['NumericVersion'] $numericVersion 'Windows numeric file version'
             Assert-Equal $setupPath (Join-Path $caseRoot "target/QMRZed-$Architecture.exe") 'Local installer path without GITHUB_ENV'
             Assert-Equal $buildSuccess $true 'Installer success'

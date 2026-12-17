@@ -35,7 +35,14 @@ QMR_ZED_BUNDLE_PATH="$HOME/Downloads/zed-linux-x86_64.tar.gz" sh script/install.
 For a preview, set `QMR_ZED_CHANNEL=preview` as well. Without a local archive,
 `sh script/install.sh` downloads the latest stable release from the fork and
 compares its SHA-256 checksum with `SHA256SUMS.txt`. For a tagged preview,
-set both `QMR_ZED_CHANNEL=preview` and `QMR_ZED_VERSION` to the desired version.
+use the public version from the release page. For example:
+
+```sh
+QMR_ZED_CHANNEL=preview QMR_ZED_VERSION=2026.12.19pre1 sh script/install.sh
+```
+
+Previews published before `2026.12.19pre1` keep their original tags, such as
+`v2026.12.13-pre.3`.
 
 The installer stops if a different application or a customized desktop entry
 already uses the same launcher path. Keep a copy of your changes before moving

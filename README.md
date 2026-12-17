@@ -111,11 +111,13 @@ For a portable installation, set `QMR_ISCC` to the full path to `ISCC.exe`.
 Linux needs the packages installed by `script/linux`, including LLD 12 or newer.
 
 SSH, WSL, and dev-container connections download matching remote servers from
-this fork's GitHub Release. QMR Zed uses `YYYY.M.D` for stable versions and
-`YYYY.M.D-pre.N` for previews. The version in `crates/zed/Cargo.toml` must match
-the `zed` package in `Cargo.lock`, including the preview suffix. Release tags
-add `v` to this version. The **QMR Zed release**
-workflow builds both editor packages and their remote servers from the same
+this fork's GitHub Release. Stable releases use `YYYY.M.D`. Starting with
+`2026.12.19pre1`, previews use `YYYY.M.DpreN` for the displayed version and
+`vYYYY.M.DpreN` for the Git tag. Cargo and the remote server protocol keep
+`YYYY.M.D-pre.N` so the version remains valid SemVer. For example, the
+`zed` package in `crates/zed/Cargo.toml` and `Cargo.lock` uses `2026.12.19-pre.1`
+for tag `v2026.12.19pre1`. The **QMR Zed release** workflow builds both
+editor packages and their remote servers from the same
 commit. A separate Linux job builds static `bwrap`. The workflow validates all
 assets before publishing. Linux servers are static musl binaries. A release
 version and its tag must never be reused for different source code. The
@@ -134,7 +136,7 @@ reports an error when the matching fork Release is missing.
 
 | 渠道标签 | 发版 PR 合入 | 不可变版本标签 | 构建渠道 | 发布结果 |
 | --- | --- | --- | --- | --- |
-| [`test`](https://github.com/trash-maker-2027/Qmr-Zed/tree/test) 测试版 | `dev` | `vYYYY.M.D-pre.N` | `preview` | GitHub Pre-release，不替换 Latest，不改动 `main` |
+| [`test`](https://github.com/trash-maker-2027/Qmr-Zed/tree/test) 测试版 | `dev` | `vYYYY.M.DpreN` | `preview` | GitHub Pre-release，不替换 Latest，不改动 `main` |
 | [`stable`](https://github.com/trash-maker-2027/Qmr-Zed/tree/stable) 稳定版 | `main` | `vYYYY.M.D` | `stable` | GitHub 正式版，设为 Latest，发布后同步回 `dev` |
 
 测试版在 Windows 上显示为 **QMR Zed Preview**，Linux 压缩包解压为 `qmrzed-preview.app`。两种版本默认共用用户配置；如需隔离，启动测试版时加上 `--user-data-dir <独立目录>`。
@@ -144,8 +146,8 @@ reports an error when the matching fork Release is missing.
 [工作流](.github/workflows/qmr_release.yml) 中 Windows、Linux 两个压缩包的 `cargo_about_sha256`。
 本地脚本在找不到对应版本时会用 Cargo 安装。
 
-1. **准备版本。** 日常开发从最新的 `origin/dev` 开分支，通过 PR 合回 `dev`。发版时从选定的 `dev` 提交开 `release/<版本号>` 分支，更新 `crates/zed/Cargo.toml` 和 `Cargo.lock` 中的 `zed` 版本。日期不补零；测试版的 `N` 从 1 开始，同日递增，最大为 65535。转为稳定版时另开正式发版 PR，使用不带后缀的版本，重新构建；不移动已有版本标签。
-2. **撰写公告。** 准备发版 PR 的助手对照上一版标签，写入 `release-notes/v<版本号>.md`。稳定版对比上一稳定版，测试版对比最近一次测试版或其后发布的稳定版。使用 `## New Feats` 和 `## Bug Fix`，每条用一句中文说明用户能看到的变化，省略没有内容的栏目。[公告示例](release-notes/v2026.12.2.md)
+1. **准备版本。** 日常开发从最新的 `origin/dev` 开分支，通过 PR 合回 `dev`。发版时从选定的 `dev` 提交开 `release/<公开版本号>` 分支。预览版从 `2026.12.19pre1` 起使用 `YYYY.M.DpreN`，日期不补零，`N` 从 1 开始，同日递增，最大为 65535。以 `2026.12.19pre1` 为例，分支为 `release/2026.12.19pre1`，标签为 `v2026.12.19pre1`，公告为 `release-notes/v2026.12.19pre1.md`。`crates/zed/Cargo.toml` 和 `Cargo.lock` 里的 `zed` 版本以及远程服务器的版本校验仍用 `2026.12.19-pre.1`。转为稳定版时另开正式发版 PR，使用不带后缀的版本，重新构建；不移动已有版本标签。
+2. **撰写公告。** 准备发版 PR 的助手对照上一版标签，写入 `release-notes/v<公开版本号>.md`。稳定版对比上一稳定版，测试版对比最近一次测试版或其后发布的稳定版。使用 `## New Feats` 和 `## Bug Fix`，每条用一句中文说明用户能看到的变化，省略没有内容的栏目。[公告示例](release-notes/v2026.12.2.md)
 3. **合并和打标签。** 运行下方检查，通过 PR 合入表中指定的分支并保留合并提交。拉取最新远程分支，在合并提交上创建 `check-version` 输出的版本标签；`check-tag` 会校验版本、锁文件、标签提交和目标分支的第一父提交历史。仅推送这个版本标签到 `origin`。
 
 ```bash
@@ -162,7 +164,7 @@ git tag -a "$tag" -m "QMR Zed $tag"
 python script/qmr-release.py check-tag --tag "$tag" && git push origin "refs/tags/$tag"
 ```
 
-4. **发布。** 工作流验证客户端、远程服务器和校验文件后发布 Release，再将对应的渠道标签更新到这次发布的提交。`stable` 和 `test` 不触发构建，不要手动移动它们。下载请使用[版本发布页](https://github.com/trash-maker-2027/Qmr-Zed/releases)。Windows 安装包显示完整版本号，文件版本用第四段数字记录测试序号。
+4. **发布。** 工作流验证客户端、远程服务器和校验文件后发布 Release，再将对应的渠道标签更新到这次发布的提交。`stable` 和 `test` 不触发构建，不要手动移动它们。下载请使用[版本发布页](https://github.com/trash-maker-2027/Qmr-Zed/releases)。Windows 安装包显示公开版本号，文件版本用第四段数字记录预览序号（例如 `2026.12.19.1`）。
 5. **重试与同步。** 构建中断时，在原工作流重跑失败任务；若源码要改，用新版本号。发布后只有渠道标签更新失败时，单独重跑 `update-channel`。正式版发布后，`sync-dev` 优先快进，期间有新开发时保留双方提交。遇到冲突，从最新 `dev` 开同步分支，合入已发布标签并解决冲突，再通过 PR 合回 `dev`。若推送时 `dev` 刚有更新，可重跑同步任务。
 
 ### Help and contributions

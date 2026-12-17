@@ -67,6 +67,7 @@ fn view_release_notes_locally(
 ) {
     let mut version = AppVersion::global(cx);
     version.build = semver::BuildMetadata::EMPTY;
+    let version = release_channel::display_version(&version.to_string());
     let Some(notes) = ReleaseNotes::get(&format!("v{version}.md")) else {
         notify_release_notes_failed_to_show(workspace, window, cx);
         return;

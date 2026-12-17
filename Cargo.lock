@@ -15956,6 +15956,7 @@ name = "windows_resources"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]
@@ -16768,7 +16769,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "2026.12.16"
+version = "2026.12.19-pre.1"
 dependencies = [
  "activity_indicator",
  "anyhow",

@@ -87,9 +87,17 @@ def release_version(root=Path(".")):
     return version
 
 
+def release_tag(version):
+    # The first three preview tags and their announcements are immutable.
+    if version in ("2026.12.13-pre.1", "2026.12.13-pre.2", "2026.12.13-pre.3"):
+        return f"v{version}"
+    return "v" + version.replace("-pre.", "pre")
+
+
 def release_identity(tag, commit=None):
     version = release_version()
-    require(tag == f"v{version}", f"Tag {tag!r} must equal v{version}")
+    expected = release_tag(version)
+    require(tag == expected, f"Tag {tag!r} must equal {expected}")
     source_commit = run("git", "rev-parse", "HEAD")
     tag_commit = run("git", "rev-parse", f"refs/tags/{tag}^{{commit}}")
     require(source_commit == tag_commit, "Checkout must point to the release tag")
@@ -104,7 +112,7 @@ def release_identity(tag, commit=None):
 
 
 def release_notes(version, root=Path(".")):
-    path = root / "release-notes" / f"v{version}.md"
+    path = root / "release-notes" / f"{release_tag(version)}.md"
     sections = {}
     heading = None
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -226,7 +234,7 @@ def validate_assets(directory, version, commit):
 def main():
     parser = argparse.ArgumentParser(description="Package and validate QMR Zed release artifacts")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check-version", help="Check the manifest and lockfile before tagging")
+    commands.add_parser("check-version", help="Verify the manifest and lockfile and print the public tag")
     commands.add_parser("check-notes", help="Check the announcement for the manifest version and print its path")
     for name in ["check-tag", "package-server", "verify-assets"]:
         command = commands.add_parser(name)
@@ -238,7 +246,7 @@ def main():
             command.add_argument("--target", choices=TARGETS, required=True)
     arguments = parser.parse_args()
     if arguments.command == "check-version":
-        print(f"v{release_version()}")
+        print(release_tag(release_version()))
         return
     if arguments.command == "check-notes":
         print(release_notes(release_version()).as_posix())
