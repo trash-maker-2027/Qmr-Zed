@@ -10,6 +10,7 @@ use smol::{
     io::{AsyncReadExt, AsyncWriteExt},
 };
 use std::{
+    collections::HashSet,
     num::NonZeroU16,
     path::{Path, PathBuf},
     time::Duration,
@@ -93,21 +94,22 @@ fn parse_tag(tag: &str) -> Option<Version> {
     (display_version(&version.to_string()) == public).then_some(version)
 }
 
-fn select_release(
-    releases: Vec<Release>,
-    channel: UpdateChannel,
-    package: &'static str,
-) -> Result<Option<EditorRelease>> {
+fn latest_on_channel(releases: Vec<Release>, channel: UpdateChannel) -> Option<(Version, Release)> {
     let preview = channel == UpdateChannel::Preview;
-    let latest = releases
+    releases
         .into_iter()
         .filter(|release| !release.draft && release.prerelease == preview)
         .filter_map(|release| {
             let version = parse_tag(&release.tag_name)?;
             (version.pre.is_empty() != preview).then_some((version, release))
         })
-        .max_by(|(left, _), (right, _)| left.cmp(right));
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+}
 
+fn select_package(
+    latest: Option<(Version, Release)>,
+    package: &'static str,
+) -> Result<Option<EditorRelease>> {
     let Some((version, release)) = latest else {
         return Ok(None);
     };
@@ -155,8 +157,10 @@ impl EditorRelease {
     ) -> Result<Option<Self>> {
         // /latest excludes previews. Unlike tool installers, background checks must not
         // pick up GITHUB_TOKEN from a developer's environment.
-        let mut page = 1;
+        let mut next_links = HashSet::new();
+        let mut latest: Option<(Version, Release)> = None;
         loop {
+            let page = next_links.len() + 1;
             let request = Request::get(format!("{RELEASES_API}?per_page=100&page={page}"))
                 .header("Accept", "application/vnd.github+json")
                 .follow_redirects(RedirectPolicy::NoFollow)
@@ -168,18 +172,35 @@ impl EditorRelease {
                 "GitHub: {}",
                 response.status()
             );
-            let has_next = response
+            // Use the links only as pagination signals. Always construct URLs for
+            // this repository ourselves, even if a proxy supplies a different host.
+            let next = response
                 .headers()
-                .get("Link")
-                .and_then(|link| link.to_str().ok())
-                .is_some_and(|link| link.contains("rel=\"next\""));
+                .get_all("Link")
+                .iter()
+                .filter_map(|link| link.to_str().ok())
+                .flat_map(|links| links.split(','))
+                .map(str::trim)
+                .find(|link| link.contains("rel=\"next\""))
+                .map(str::to_owned);
             let body = read_metadata(response.into_body(), 8 * 1024 * 1024).await?;
             let releases = serde_json::from_slice(&body).context("invalid GitHub release list")?;
-            let release = select_release(releases, channel, package)?;
-            if release.is_some() || !has_next {
-                return Ok(release);
+            // Release creation order can differ from version order after a backfill.
+            // Keep only one candidate, and validate its assets once we know the winner.
+            if let Some(candidate) = latest_on_channel(releases, channel)
+                && latest
+                    .as_ref()
+                    .is_none_or(|(version, _)| candidate.0 > *version)
+            {
+                latest = Some(candidate);
             }
-            page += 1;
+            let Some(next) = next else {
+                return select_package(latest, package);
+            };
+            ensure!(
+                next_links.insert(next),
+                "GitHub release pagination did not advance"
+            );
         }
     }
 
@@ -392,10 +413,16 @@ mod tests {
             })
             .collect()
         };
-        let stable =
-            select_release(releases(), UpdateChannel::Stable, WINDOWS)?.context("stable")?;
-        let preview =
-            select_release(releases(), UpdateChannel::Preview, WINDOWS)?.context("preview")?;
+        let stable = select_package(
+            latest_on_channel(releases(), UpdateChannel::Stable),
+            WINDOWS,
+        )?
+        .context("stable")?;
+        let preview = select_package(
+            latest_on_channel(releases(), UpdateChannel::Preview),
+            WINDOWS,
+        )?
+        .context("preview")?;
         assert_eq!(stable.display_version(), "2027.1.2");
         assert_eq!(preview.display_version(), "2027.1.2pre10");
         assert!(stable.version > preview.version);
@@ -403,8 +430,16 @@ mod tests {
             preview.notes_url(),
             format!("{REPOSITORY_URL}/releases/tag/v2027.1.2pre10")
         );
-        assert!(select_release(releases(), UpdateChannel::Preview, LINUX).is_err());
-        assert!(select_release(Vec::new(), UpdateChannel::Preview, WINDOWS)?.is_none());
+        assert!(
+            select_package(latest_on_channel(releases(), UpdateChannel::Preview), LINUX).is_err()
+        );
+        assert!(
+            select_package(
+                latest_on_channel(Vec::new(), UpdateChannel::Preview),
+                WINDOWS
+            )?
+            .is_none()
+        );
         assert_eq!(package_name("windows", "x86_64"), Some(WINDOWS));
         assert_eq!(package_name("linux", "x86_64"), Some(LINUX));
         assert_eq!(package_name("linux", "aarch64"), None);
@@ -424,15 +459,20 @@ mod tests {
                 let first =
                     request.uri().to_string() == format!("{RELEASES_API}?per_page=100&page=1");
                 if first {
-                    let stable = serde_json::json!([{
+                    let previous = serde_json::json!([{
                         "tag_name": "v2026.12.14",
                         "draft": false,
                         "prerelease": false,
                         "assets": []
+                    }, {
+                        "tag_name": "v2026.12.13-pre.2",
+                        "draft": false,
+                        "prerelease": true,
+                        "assets": [{"name": LINUX, "size": 7}]
                     }]);
                     return Ok(Response::builder()
                         .header("Link", r#"<https://example.org/untrusted>; rel="next""#)
-                        .body(stable.to_string().into())?);
+                        .body(previous.to_string().into())?);
                 }
                 assert_eq!(
                     request.uri().to_string(),
@@ -459,6 +499,66 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[test]
+    fn stable_release_selection_compares_every_page_before_validating_the_package() -> Result<()> {
+        smol::block_on(async {
+            let client = FakeHttpClient::create(|request| async move {
+                let (tag, next) = match request.uri().query() {
+                    Some("per_page=100&page=1") => ("v2026.12.16", Some(2)),
+                    Some("per_page=100&page=2") => ("v2026.12.19", Some(3)),
+                    Some("per_page=100&page=3") => ("v2026.12.14", None),
+                    other => anyhow::bail!("unexpected query {other:?}"),
+                };
+                let mut response = Response::builder();
+                if let Some(next) = next {
+                    response = response
+                        .header("Link", r#"<https://example.org/first>; rel="first""#)
+                        .header(
+                            "Link",
+                            format!(r#"<{RELEASES_API}?page={next}>; rel="next""#),
+                        );
+                }
+                let assets = if next.is_some() {
+                    serde_json::json!([{"name": WINDOWS, "size": 7}])
+                } else {
+                    serde_json::json!([])
+                };
+                let page = serde_json::json!([{
+                    "tag_name":tag, "draft":false, "prerelease":false, "assets":assets
+                }]);
+                Ok(response.body(page.to_string().into())?)
+            });
+            let release = EditorRelease::latest(client.as_ref(), UpdateChannel::Stable, WINDOWS)
+                .await?
+                .context("expected a stable release")?;
+            assert_eq!(release.display_version(), "2026.12.19");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn rejects_a_repeated_next_link_instead_of_polling_forever() {
+        smol::block_on(async {
+            let client = FakeHttpClient::create(|request| async move {
+                assert!(matches!(
+                    request.uri().query(),
+                    Some("per_page=100&page=1" | "per_page=100&page=2")
+                ));
+                Ok(Response::builder()
+                    .header("Link", format!(r#"<{RELEASES_API}?page=2>; rel="next""#))
+                    .body("[]".into())?)
+            });
+            let result =
+                EditorRelease::latest(client.as_ref(), UpdateChannel::Preview, LINUX).await;
+            assert!(
+                result
+                    .expect_err("repeated page")
+                    .to_string()
+                    .contains("pagination")
+            );
+        });
     }
 
     fn package_release() -> EditorRelease {
