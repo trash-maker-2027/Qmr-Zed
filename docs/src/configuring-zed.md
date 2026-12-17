@@ -25,6 +25,8 @@ Search by name, description or JSON key. Prefix a key with # to match a path, su
 - Open **Languages & Tools**, then choose **Configure** next to a language to edit only that language. Search for `#languages.Rust.tab_size` to find the Rust configuration. Use `#tab_size` for the shared value.
 - For lists, maps and other structured values, choose **Edit in settings.json**. QMR Zed selects the value if it exists. Otherwise, it takes you to the nearest existing object and offers to copy the key. Opening the file does not add the setting.
 
+For example, on the [Network page in Windows](./images/settings-network.png), you can switch **Read SSH Config** on or off directly. Choose **Edit in settings.json** next to **SSH Connections** to edit individual hosts.
+
 ## Settings Files
 
 ### User Settings

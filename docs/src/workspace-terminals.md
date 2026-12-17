@@ -84,6 +84,8 @@ to set an initial fixed width of at least 300 pixels. A saved size takes
 precedence. Leave the startup command empty to start only the configured shell.
 Remote terminal sessions continue to use their project's remote connection.
 
+[See a 640-pixel fixed panel with the interface in Simplified Chinese](./images/workspace-terminals-zh-CN.png).
+
 ### Bell notifications {#bell-notifications}
 
 The **Terminal → System Bell** setting (`terminal.bell`) asks the operating
