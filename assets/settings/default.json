@@ -2284,10 +2284,10 @@
   },
   // REPL settings.
   "repl": {
-    // Maximum number of columns in the REPL scrollback buffer. This also
+    // Number of columns in the REPL output buffer (1–512). This also
     // limits image width. Zero keeps the default text width without limiting images.
     "max_columns": 128,
-    // Maximum number of lines to keep in the REPL output buffer (minimum 1).
+    // Number of lines to keep in the REPL output buffer (1–256).
     "max_lines": 32,
     // Maximum number of lines of output to display before scrolling.
     // Set to 0 to disable output height limits.

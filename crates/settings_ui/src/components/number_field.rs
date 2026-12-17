@@ -29,6 +29,9 @@ pub trait NumberFieldType: Display + Copy + Clone + Sized + PartialOrd + FromStr
     fn default_format(value: &Self) -> String {
         format!("{}", value)
     }
+    fn is_finite(self) -> bool {
+        true
+    }
     fn default_step() -> Self;
     fn large_step() -> Self;
     fn small_step() -> Self;
@@ -59,6 +62,10 @@ macro_rules! impl_newtype_numeric_stepper_float {
 
             fn max_value() -> Self {
                 $max.into()
+            }
+
+            fn is_finite(self) -> bool {
+                self.0.is_finite()
             }
 
             fn saturating_add(self, rhs: Self) -> Self {
@@ -212,6 +219,10 @@ macro_rules! impl_numeric_stepper_nonzero_int {
 macro_rules! impl_numeric_stepper_float {
     ($type:ident) => {
         impl NumberFieldType for $type {
+            fn is_finite(self) -> bool {
+                <$type>::is_finite(self)
+            }
+
             fn default_format(value: &Self) -> String {
                 format!("{:.2}", value)
             }
@@ -417,14 +428,13 @@ fn numeric_field_value<T: NumberFieldType>(value: f64) -> Option<T> {
         .parse::<T>()
         .ok()
         .or_else(|| format!("{}", value.round()).parse::<T>().ok())
+        .filter(|parsed| parsed.is_finite())
 }
 
 fn parse_input<T: NumberFieldType>(text: &str, min: T, max: T) -> Option<T> {
     let text = text.trim();
     if let Ok(value) = text.parse::<T>() {
-        return value
-            .partial_cmp(&value)
-            .map(|_| clamp_value(value, min, max));
+        return value.is_finite().then(|| clamp_value(value, min, max));
     }
     // NonZero and unsigned types reject zero or negative numbers before
     // they can be clamped. Keep other invalid input from changing the value.
@@ -436,6 +446,15 @@ fn parse_input<T: NumberFieldType>(text: &str, min: T, max: T) -> Option<T> {
     } else {
         None
     }
+}
+
+#[test]
+fn numeric_input_rejects_non_finite_values() {
+    for text in ["NaN", "inf", "-inf", "1e50", "1e999"] {
+        assert_eq!(parse_input(text, 0.01_f32, f32::MAX), None, "{text}");
+    }
+    assert_eq!(numeric_field_value::<f32>(f64::MAX), None);
+    assert_eq!(parse_input("150", 0.0_f32, 106.0), Some(106.0));
 }
 
 impl<T: NumberFieldType> RenderOnce for NumberField<T> {

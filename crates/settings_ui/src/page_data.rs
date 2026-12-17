@@ -3583,7 +3583,7 @@ pub(super) fn languages_and_tools_page(cx: &App) -> SettingsPage {
                     SettingsPageItem::SectionHeader("Interactive Output"),
                     SettingsPageItem::SettingItem(SettingItem {
                         title: "Output Buffer Lines",
-                        description: "Number of lines in the interactive output buffer (minimum 1).",
+                        description: "Number of lines in the interactive output buffer (1–256).",
                         field: Box::new(SettingField {
                             json_path: Some("repl.max_lines"),
                             pick: |content| content.repl.as_ref()?.max_lines.as_ref(),
@@ -3592,20 +3592,33 @@ pub(super) fn languages_and_tools_page(cx: &App) -> SettingsPage {
                             },
                         }),
                         metadata: Some(Box::new(SettingsFieldMetadata {
-                            number_range: Some((1.0, None)),
+                            number_range: Some((
+                                1.0,
+                                Some(settings::ReplSettingsContent::MAX_LINES as f64)
+                            )),
                             ..Default::default()
                         })),
                         files: USER,
                     }),
-                    setting(
-                        "Output Buffer Columns",
-                        "Column count for text and maximum width for images. Set to 0 to keep the default text width without limiting images.",
-                        USER,
-                        "repl.max_columns",
-                        |content| content.repl.as_ref()?.max_columns.as_ref(),
-                        |content, value, _| content.repl.get_or_insert_default().max_columns =
-                            value,
-                    ),
+                    SettingsPageItem::SettingItem(SettingItem {
+                        title: "Output Buffer Columns",
+                        description: "Column count for text and maximum width for images (1–512). Set to 0 to keep the default text width without limiting images.",
+                        field: Box::new(SettingField {
+                            json_path: Some("repl.max_columns"),
+                            pick: |content| content.repl.as_ref()?.max_columns.as_ref(),
+                            write: |content, value, _| {
+                                content.repl.get_or_insert_default().max_columns = value;
+                            },
+                        }),
+                        metadata: Some(Box::new(SettingsFieldMetadata {
+                            number_range: Some((
+                                0.0,
+                                Some(settings::ReplSettingsContent::MAX_COLUMNS as f64)
+                            )),
+                            ..Default::default()
+                        })),
+                        files: USER,
+                    }),
                     setting(
                         "Inline Output",
                         "Display short single-line results next to the code instead of in a separate block.",

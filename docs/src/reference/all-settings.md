@@ -4857,7 +4857,7 @@ Processing stops at the first regex that matches the terminal line, even if the 
 
 ## REPL
 
-- Description: Open **Languages & Tools → Interactive Output** in the Settings Editor to configure Jupyter results. `max_columns` also sets the maximum image width. Set it to `0` to remove the image width limit and keep the default width of 128 columns for text. Set `max_lines` to at least 1. Short single-line results appear inline when `inline_output` is enabled. Set `output_max_height_lines` to `0` to remove the height limit.
+- Description: Open **Languages & Tools → Interactive Output** in the Settings Editor to configure Jupyter results. Set `max_lines` to 1–256 and `max_columns` to 1–512. The column count also limits image width. Set `max_columns` to `0` to remove the image width limit and keep the default width of 128 columns for text. Short single-line results appear inline when `inline_output` is enabled. Set `output_max_height_lines` to `0` to remove the height limit.
 - Setting: `repl`
 - Default:
 

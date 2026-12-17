@@ -93,12 +93,7 @@ pub fn terminal_size(window: &mut Window, cx: &mut App) -> terminal::TerminalBou
     // Zero removes the image width limit. Passing it to the text terminal
     // would create a one-column grid and wrap after almost every character.
     let columns = if settings.max_columns == 0 {
-        cx.global::<settings::SettingsStore>()
-            .raw_default_settings()
-            .repl
-            .as_ref()
-            .and_then(|repl| repl.max_columns)
-            .unwrap_or(128)
+        settings::ReplSettingsContent::DEFAULT_COLUMNS
     } else {
         settings.max_columns
     };
@@ -287,6 +282,22 @@ mod tests {
             let bounds = terminal_size(window, cx);
             assert_eq!(bounds.num_columns(), default_width);
             assert_eq!(bounds.num_lines(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn oversized_output_is_bounded_before_allocating_the_terminal_grid(cx: &mut TestAppContext) {
+        let cx = init_test(cx);
+        cx.update(|window, cx| {
+            let settings = serde_json::json!({
+                "repl": { "max_columns": usize::MAX, "max_lines": usize::MAX }
+            });
+            SettingsStore::update(cx, |store, cx| {
+                store.set_user_settings(&settings.to_string(), cx).unwrap();
+            });
+            let bounds = terminal_size(window, cx);
+            assert_eq!(bounds.num_columns(), 512);
+            assert_eq!(bounds.num_lines(), 256);
         });
     }
 

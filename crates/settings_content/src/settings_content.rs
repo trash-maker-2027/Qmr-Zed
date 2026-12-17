@@ -1555,12 +1555,13 @@ pub struct ReplSettingsContent {
     /// Maximum number of lines to keep in REPL's scrollback buffer.
     ///
     /// Default: 32
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = ReplSettingsContent::MAX_LINES))]
     pub max_lines: Option<usize>,
     /// Maximum number of columns to keep in REPL's scrollback buffer.
     /// Zero removes the image width limit and keeps the default text width.
     ///
     /// Default: 128
+    #[schemars(range(max = ReplSettingsContent::MAX_COLUMNS))]
     pub max_columns: Option<usize>,
     /// Whether to show small single-line outputs inline instead of in a block.
     ///
@@ -1576,6 +1577,13 @@ pub struct ReplSettingsContent {
     ///
     /// Default: 0
     pub output_max_height_lines: Option<usize>,
+}
+
+impl ReplSettingsContent {
+    // A display-only terminal allocates the entire grid before receiving any output.
+    pub const MAX_LINES: usize = 256;
+    pub const MAX_COLUMNS: usize = 512;
+    pub const DEFAULT_COLUMNS: usize = 128;
 }
 
 /// Settings for configuring the which-key popup behaviour.

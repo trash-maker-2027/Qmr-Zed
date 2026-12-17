@@ -702,6 +702,8 @@ async fn numeric_fields_clamp_on_focus_out_and_show_what_was_saved(cx: &mut Test
         ("terminal.minimum_contrast", "150", 106.0),
         ("terminal.max_scroll_history_lines", "150000", 100000.0),
         ("repl.max_lines", "0", 1.0),
+        ("repl.max_lines", "100000", 256.0),
+        ("repl.max_columns", "100000", 512.0),
         ("repl.max_columns", "0", 0.0),
         ("terminal.scroll_multiplier", "0", 0.01),
         ("scroll_sensitivity", "-12", 0.01),
