@@ -387,12 +387,42 @@ pub enum DisplayLanguage {
     English,
 }
 
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    #[strum(serialize = "Stable Releases")]
+    Stable,
+    #[serde(alias = "pre")]
+    #[strum(serialize = "Preview Releases")]
+    Preview,
+}
+
 #[with_fallible_options]
 #[derive(Debug, PartialEq, Default, Clone, Serialize, JsonSchema, MergeFrom)]
 pub struct SettingsContent {
     /// Display language of the application interface. Changes require a restart.
     /// Default: zh-CN
     pub display_language: Option<DisplayLanguage>,
+
+    /// Automatically check for and download QMR Zed updates. Ask before installing.
+    pub auto_update: Option<bool>,
+
+    /// Which QMR Zed releases to check for. Defaults to the installed channel.
+    pub update_channel: Option<UpdateChannel>,
 
     #[serde(flatten)]
     pub project: ProjectSettingsContent,
@@ -602,7 +632,7 @@ impl SettingsContent {
 fallible_options::flattened_deserialize!(SettingsContent {
     sections: { project, theme, extension, workspace, editor, remote },
     options: {
-        display_language, call_hierarchy, command_palette, file_finder, git_panel, tabs, tab_bar, status_bar, preview_tabs, workspace_sidebar, workspace_terminal, audio, base_keymap, diagnostics,
+        display_language, auto_update, update_channel, call_hierarchy, command_palette, file_finder, git_panel, tabs, tab_bar, status_bar, preview_tabs, workspace_sidebar, workspace_terminal, audio, base_keymap, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, outline_panel, project_panel,

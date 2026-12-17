@@ -574,8 +574,8 @@ fn main() {
         AppState::set_global(app_state.clone(), cx);
 
         watcher_debug::init(app_state.clone(), cx);
-        auto_update::init(cx);
-        auto_update_ui::init(cx);
+        let updater = auto_update::init(cx);
+        auto_update_ui::init(&updater, cx);
         reliability::init(app_state.workspace_store.clone(), cx);
         extension_host::init(
             extension_host_proxy.clone(),

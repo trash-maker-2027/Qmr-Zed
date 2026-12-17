@@ -63,10 +63,10 @@ use gpui::{
     Action, AnyEntity, AnyView, AnyWeakView, App, AppContext, AsyncApp, AsyncWindowContext, Axis,
     Bounds, ClipboardItem, Context, CursorStyle, Decorations, DragMoveEvent, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior, Hsla, KeyContext, Keystroke,
-    ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel, Render, ResizeEdge, Size,
-    Stateful, Subscription, SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity,
-    WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas, point, relative, size,
-    transparent_black,
+    ManagedView, MouseButton, PathPromptOptions, Point, PromptButton, PromptLevel, Render,
+    ResizeEdge, Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt, Tiling,
+    WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas, point,
+    relative, size, transparent_black,
 };
 pub use history_manager::*;
 pub use item::{
@@ -10206,6 +10206,16 @@ fn deserialize_remote_project(
 }
 
 pub fn reload(cx: &mut App) {
+    let prepared = prepare_to_restart(cx);
+    cx.spawn(async move |cx| {
+        if prepared.await {
+            cx.update(|cx| cx.restart());
+        }
+    })
+    .detach();
+}
+
+pub fn prepare_to_restart(cx: &mut App) -> Task<bool> {
     let should_confirm = WorkspaceSettings::get_global(cx).confirm_quit;
     let mut workspace_windows = cx
         .windows()
@@ -10226,8 +10236,8 @@ pub fn reload(cx: &mut App) {
                     i18n::static_text("Are you sure you want to restart?", cx),
                     None,
                     &[
-                        i18n::static_text("Restart", cx),
-                        i18n::static_text("Cancel", cx),
+                        PromptButton::new(i18n::text("Restart", cx)),
+                        PromptButton::cancel(i18n::text("Cancel", cx)),
                     ],
                     cx,
                 )
@@ -10236,20 +10246,13 @@ pub fn reload(cx: &mut App) {
     }
 
     cx.spawn(async move |cx| {
-        if let Some(prompt) = prompt {
-            let answer = prompt.await?;
-            if answer != 0 {
-                return anyhow::Ok(());
-            }
+        if let Some(prompt) = prompt
+            && prompt.await.log_err() != Some(0)
+        {
+            return false;
         }
-
-        if !prepare_windows_to_quit(&workspace_windows, cx).await {
-            return anyhow::Ok(());
-        }
-        cx.update(|cx| cx.restart());
-        anyhow::Ok(())
+        prepare_windows_to_quit(&workspace_windows, cx).await
     })
-    .detach_and_log_err(cx);
 }
 
 pub async fn prepare_windows_to_quit(

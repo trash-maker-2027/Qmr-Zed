@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use strum::{EnumMessage, IntoDiscriminant as _, VariantArray};
 use theme::SystemAppearance;
 use ui::IntoElement;
+use util::ResultExt as _;
 
 use crate::{
     ActionLink, DynamicItem, PROJECT, PROJECT_ROOT, SettingField, SettingItem,
@@ -111,7 +112,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
 
 pub(super) fn settings_data_for_platform(cx: &App, os: &str) -> Vec<SettingsPage> {
     let mut pages = vec![
-        general_page(cx),
+        general_page(cx, os),
         appearance_page(),
         keymap_page(),
         editor_page(),
@@ -191,7 +192,7 @@ fn developer_page(cx: &App) -> SettingsPage {
     }
 }
 
-fn general_page(cx: &App) -> SettingsPage {
+fn general_page(cx: &App, os: &str) -> SettingsPage {
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
@@ -367,6 +368,52 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
         ]
     }
+    fn updates_section(os: &str) -> Vec<SettingsPageItem> {
+        if !cfg!(target_arch = "x86_64") || !matches!(os, "linux" | "windows") {
+            return Vec::new();
+        }
+        vec![
+            SettingsPageItem::SectionHeader("Application Updates"),
+            setting(
+                "Automatic Updates",
+                "Automatically check for and download QMR Zed updates. Ask before installing.",
+                USER,
+                "auto_update",
+                |content| content.auto_update.as_ref(),
+                |content, value, _| content.auto_update = value,
+            ),
+            setting(
+                "Update Channel",
+                "Which QMR Zed releases to check for. Defaults to the installed channel.",
+                USER,
+                "update_channel",
+                |content| content.update_channel.as_ref(),
+                |content, value, _| content.update_channel = value,
+            ),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Check for Updates".into(),
+                description: None,
+                button_text: "Check Now".into(),
+                on_click: Arc::new(|settings_window, _, cx| {
+                    let check = |window: &mut gpui::Window, cx: &mut App| {
+                        window.activate_window();
+                        window.dispatch_action(zed_actions::auto_update::Check.boxed_clone(), cx);
+                    };
+                    if let Some(window) = settings_window.workspace_window(cx) {
+                        window
+                            .update(cx, |_, window, cx| check(window, cx))
+                            .log_err();
+                    } else {
+                        workspace::with_active_or_new_workspace(cx, move |_, window, cx| {
+                            check(window, cx);
+                        });
+                    }
+                }),
+                files: USER,
+            }),
+        ]
+    }
+
     fn security_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("Security"),
@@ -568,6 +615,7 @@ fn general_page(cx: &App) -> SettingsPage {
         items: concat_sections!(
             @vec,
             general_settings_section(cx),
+            updates_section(os),
             security_section(),
             workspace_restoration_section(),
             scoped_settings_section(),

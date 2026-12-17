@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 futures-lite.workspace = true
 gpui.workspace = true
 http_client.workspace = true
@@ -21,10 +22,18 @@ log.workspace = true
 paths.workspace = true
 release_channel.workspace = true
 semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+settings.workspace = true
+sha2.workspace = true
 smol.workspace = true
 tempfile.workspace = true
+util.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
 ctor.workspace = true

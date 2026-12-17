@@ -3514,6 +3514,69 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    ))]
+    #[gpui::test]
+    async fn check_for_updates_uses_the_selected_channel_and_clears_stale_notifications(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let updater = cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.auto_update = Some(false);
+                    settings.update_channel = Some(settings::UpdateChannel::Preview);
+                });
+            });
+            cx.set_http_client(http_client::FakeHttpClient::create(|request| async move {
+                assert_eq!(request.uri().host(), Some("api.github.com"));
+                Ok(http_client::Response::new(
+                    json!([{
+                        "tag_name": "v2027.1.2pre2",
+                        "prerelease": true,
+                        "draft": false,
+                        "assets": [
+                            {"name":"QMRZed-x86_64.exe","size":42},
+                            {"name":"zed-linux-x86_64.tar.gz","size":42}
+                        ]
+                    }])
+                    .to_string()
+                    .into(),
+                ))
+            }));
+            let updater = auto_update::init(cx);
+            auto_update_ui::init(&updater, cx);
+            updater
+        });
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.run_until_parked();
+        let workspace = window
+            .read_with(cx, |window, _| window.workspace().clone())
+            .expect("workspace");
+        let id = NotificationId::unique::<auto_update::AutoUpdater>();
+        cx.dispatch_action(*window, auto_update::Check);
+        cx.run_until_parked();
+        updater.read_with(cx, |updater, _| {
+            assert!(
+                matches!(updater.status(), auto_update::UpdateStatus::Available(release)
+                if release.display_version() == "2027.1.2pre2")
+            );
+        });
+        assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.update_channel = Some(settings::UpdateChannel::Stable);
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert!(!workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
+    }
+
     #[gpui::test]
     async fn test_new_window_launchpad_opens_without_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);

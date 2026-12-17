@@ -35,8 +35,9 @@ file name or language. The suggestion is local. **Download and Install**
 contacts Zed Marketplace. Choose **Don't Suggest Again** to dismiss that
 recommendation or turn off `suggest_extensions` to disable suggestions.
 
-QMR Zed doesn't periodically check for updates or install recommended
-extensions when a project opens. Old `auto_install_extensions` and
+QMR Zed doesn't periodically check for extension updates or install recommended
+extensions when a project opens. [Editor updates](../update.md) are separate.
+Old `auto_install_extensions` and
 `auto_update_extensions` settings and extension lists in development
 container configurations don't trigger installation.
 

@@ -265,6 +265,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::CurrentLineHighlight>(render_dropdown)
         .add_basic_renderer::<settings::ShowWhitespaceSetting>(render_dropdown)
         .add_basic_renderer::<settings::DisplayLanguage>(render_dropdown)
+        .add_basic_renderer::<settings::UpdateChannel>(render_dropdown)
         .add_basic_renderer::<settings::SoftWrap>(render_dropdown)
         .add_basic_renderer::<settings::SoftWrapIndent>(render_dropdown)
         .add_basic_renderer::<settings::AutoIndentMode>(render_dropdown)
@@ -3871,6 +3872,16 @@ impl SettingsWindow {
         self.open_settings_json(keys, window, cx);
     }
 
+    fn workspace_window(&self, cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
+        self.original_window
+            .filter(|handle| handle.read(cx).is_ok())
+            .or_else(|| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|window| window.downcast::<MultiWorkspace>())
+            })
+    }
+
     fn open_settings_json(
         &mut self,
         keys: Option<Vec<String>>,
@@ -3879,15 +3890,7 @@ impl SettingsWindow {
     ) {
         match &self.current_file {
             SettingsUiFile::User => {
-                let original = self
-                    .original_window
-                    .filter(|handle| handle.read(cx).is_ok())
-                    .or_else(|| {
-                        cx.windows()
-                            .into_iter()
-                            .find_map(|window| window.downcast::<MultiWorkspace>())
-                    });
-                let Some(original) = original else {
+                let Some(original) = self.workspace_window(cx) else {
                     return;
                 };
                 if original

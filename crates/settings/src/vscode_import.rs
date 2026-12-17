@@ -181,6 +181,8 @@ impl VsCodeSettings {
     pub fn settings_content(&self) -> SettingsContent {
         SettingsContent {
             display_language: None,
+            auto_update: None,
+            update_channel: None,
             workspace_sidebar: None,
             workspace_terminal: None,
 

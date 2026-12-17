@@ -1,12 +1,16 @@
-use auto_update::release_notes_url;
+use auto_update::{AutoUpdater, UpdateStage, UpdateStatus, release_notes_url};
 use editor::{Editor, MultiBuffer};
 use gpui::{App, Entity, Window, actions, prelude::*};
 use markdown_preview::markdown_preview_view::{MarkdownPreviewMode, MarkdownPreviewView};
-use release_channel::AppVersion;
+use release_channel::{AppVersion, REPOSITORY_URL, ReleaseChannel};
 use ui::prelude::*;
 use util::{ResultExt as _, maybe};
 use workspace::{
     Workspace,
+    notifications::{
+        NotificationId, dismiss_app_notification, show_app_notification,
+        simple_message_notification::MessageNotification,
+    },
     workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
 
@@ -18,13 +22,142 @@ actions!(
     ]
 );
 
-pub fn init(cx: &mut App) {
+pub fn init(updater: &Entity<AutoUpdater>, cx: &mut App) {
+    cx.observe(updater, show_update_status).detach();
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(|workspace, _: &ViewReleaseNotesLocally, window, cx| {
             view_release_notes_locally(workspace, window, cx);
         });
     })
     .detach();
+}
+
+fn show_update_status(updater: Entity<AutoUpdater>, cx: &mut App) {
+    type UpdateAction = fn(&mut AutoUpdater, &mut Context<AutoUpdater>);
+    let id = NotificationId::unique::<AutoUpdater>();
+    let state = updater.read(cx);
+    let channel = state.channel();
+    let app = channel.display_name();
+    let mut detail = None;
+    let mut action: Option<(&str, UpdateAction)> = None;
+    let releases = || ("QMR Zed Releases", format!("{REPOSITORY_URL}/releases"));
+    let mut link = None;
+    let message = match state.status() {
+        UpdateStatus::Idle => return dismiss_app_notification(&id, cx),
+        UpdateStatus::Unsupported => {
+            link = Some(releases());
+            i18n::text(
+                "QMR Zed updates are available for x86_64 Windows and Linux only.",
+                cx,
+            )
+        }
+        UpdateStatus::Checking => i18n::format("Checking for {app} updates…", &[("app", app)], cx),
+        UpdateStatus::NoUpdate(None) => {
+            link = Some(releases());
+            i18n::format("No releases found for {app}.", &[("app", app)], cx)
+        }
+        UpdateStatus::NoUpdate(Some(latest)) => {
+            link = Some(("View Release Notes", latest.notes_url()));
+            let versions = if channel == ReleaseChannel::Preview {
+                "Installed: {current} · Latest preview: {latest}"
+            } else {
+                "Installed: {current} · Latest stable: {latest}"
+            };
+            detail = Some(i18n::format(
+                versions,
+                &[
+                    ("current", &state.current_version()),
+                    ("latest", &latest.display_version()),
+                ],
+                cx,
+            ));
+            i18n::format(
+                "No newer version of {app} is available.",
+                &[("app", app)],
+                cx,
+            )
+        }
+        UpdateStatus::Available(release) => {
+            action = Some(("Download", AutoUpdater::download));
+            link = Some(("View Release Notes", release.notes_url()));
+            i18n::format(
+                "{app} {version} is available.",
+                &[("app", app), ("version", &release.display_version())],
+                cx,
+            )
+        }
+        UpdateStatus::Downloading(release) => i18n::format(
+            "Downloading {app} {version}…",
+            &[("app", app), ("version", &release.display_version())],
+            cx,
+        ),
+        UpdateStatus::Ready(update) => {
+            let label = if cfg!(target_os = "windows") {
+                "Quit and Install"
+            } else {
+                "Install and Restart"
+            };
+            action = Some((label, AutoUpdater::install));
+            link = Some(("View Release Notes", update.release.notes_url()));
+            if channel != ReleaseChannel::global(cx) {
+                detail = Some(i18n::text(
+                    "This channel installs separately from your current editor.",
+                    cx,
+                ));
+            }
+            i18n::format(
+                "{app} {version} is ready to install.",
+                &[("app", app), ("version", &update.release.display_version())],
+                cx,
+            )
+        }
+        UpdateStatus::Installing => i18n::text("Preparing to install the update…", cx),
+        UpdateStatus::RestartRequired => {
+            action = Some(("Restart Now", AutoUpdater::install));
+            i18n::text(
+                "Update installed. Restart QMR Zed to use the new version.",
+                cx,
+            )
+        }
+        UpdateStatus::Failed(stage, error) => {
+            action = Some(("Retry", AutoUpdater::check));
+            link = Some(releases());
+            detail = Some(error.clone().into());
+            let message = match stage {
+                UpdateStage::Check => "Could not check for QMR Zed updates.",
+                UpdateStage::Download => "Could not download or verify the QMR Zed update.",
+                UpdateStage::Install => "Could not install the QMR Zed update.",
+            };
+            i18n::text(message, cx)
+        }
+    };
+    let updater = updater.downgrade();
+    show_app_notification(id, cx, move |cx| {
+        cx.new(|cx| {
+            MessageNotification::new(message.clone(), cx)
+                .show_suppress_button(false)
+                .when_some(detail.clone(), |notification, detail| {
+                    notification.secondary_content(detail)
+                })
+                .when_some(link.clone(), |notification, (label, url)| {
+                    notification
+                        .more_info_message(i18n::text(label, cx))
+                        .more_info_url(url)
+                })
+                .when_some(action, |notification, (label, action)| {
+                    let updater = updater.clone();
+                    notification
+                        .primary_message(i18n::text(label, cx))
+                        .primary_on_click(move |_, cx| {
+                            // The button dismisses this notification before we show the next one.
+                            let updater = updater.clone();
+                            cx.defer(move |cx| {
+                                updater.update(cx, action).log_err();
+                            });
+                        })
+                })
+        })
+    });
 }
 
 util::fs_embed! {
