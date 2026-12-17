@@ -700,6 +700,22 @@ fn translated_labels_cover_new_controls_and_enum_variants(cx: &mut TestAppContex
                     if let SettingsPageItem::SectionHeader(title) = item {
                         check(title);
                     }
+                    if let SettingsPageItem::DynamicItem(dynamic) = item {
+                        assert_eq!(dynamic.fields.len(), dynamic.variant_names.len());
+                        for (index, fields) in dynamic.fields.iter().enumerate() {
+                            if fields.is_empty() {
+                                continue;
+                            }
+                            check(&dynamic.variant_names[index].to_title_case());
+                            for child in fields {
+                                let path = child.field.json_path().unwrap();
+                                assert!(
+                                    dynamic.inactive_hint(path, Some(index), cx).is_none(),
+                                    "{path}"
+                                );
+                            }
+                        }
+                    }
                 }
             }
             for item in fields(&pages) {
@@ -999,6 +1015,46 @@ fn canonical_paths_cover_dynamic_fields_and_legacy_links(cx: &mut TestAppContext
             let target = view.filter_by_json_path(previous);
             assert_eq!(target.len(), 1, "{previous}");
             assert_eq!(target, view.filter_by_json_path(key));
+        }
+    });
+}
+
+#[gpui::test]
+fn inactive_settings_name_the_required_choice(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(make_view);
+    view.update(cx, |view, cx| {
+        SettingsStore::update(cx, |store, cx| {
+            store
+                .set_user_settings(
+                    r#"{"git":{"disable_git":true},"workspace_terminal":{"flexible":true}}"#,
+                    cx,
+                )
+                .unwrap();
+        });
+        for (locale, option, off) in [
+            (i18n::Locale::English, "With Arguments", "Off"),
+            (i18n::Locale::SimplifiedChinese, "带参数", "关"),
+        ] {
+            cx.set_global(locale);
+            for (path, choice) in [
+                ("terminal.shell.with_arguments.program", option),
+                ("workspace_terminal.default_width", off),
+                ("git.enable_status", off),
+            ] {
+                let [index] = view.filter_by_json_path(path)[..] else {
+                    panic!("expected one result for {path}");
+                };
+                let entry = &view.search_index.as_ref().unwrap().key_lut[index];
+                let SettingsPageItem::DynamicItem(item) =
+                    &view.pages[entry.page_index].items[entry.item_index]
+                else {
+                    panic!("expected a dynamic setting for {path}");
+                };
+                let selected =
+                    (item.pick_discriminant)(SettingsStore::global(cx).merged_settings());
+                let hint = item.inactive_hint(path, selected, cx).unwrap();
+                assert!(hint.contains(choice), "{path}: {hint}");
+            }
         }
     });
 }

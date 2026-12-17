@@ -12,6 +12,7 @@ use crate::{
     fields::{JsonSetting, LanguageSettingField, ShellField, project_terminal},
 };
 
+const SWITCH_STATES: &[&str] = &["Off", "On"];
 const DEFAULT_STRING: String = String::new();
 /// A default empty string reference. Useful in `pick` functions for cases either in dynamic item fields, or when dealing with `settings::Maybe`
 /// to avoid the "NO DEFAULT" case.
@@ -638,6 +639,7 @@ fn markdown_preview_theme() -> SettingsPageItem {
             }),
             metadata: None,
         },
+        variant_names: <PreviewThemeMode as strum::VariantNames>::VARIANTS,
         pick_discriminant: |content| mode(content).map(|mode| *mode as usize),
         fields: vec![
             vec![],
@@ -795,6 +797,7 @@ fn appearance_page() -> SettingsPage {
                     }),
                     metadata: None,
                 },
+                variant_names: dynamic_variant_names::<settings::ThemeSelection>(),
                 pick_discriminant: |settings_content| {
                     Some(settings_content.theme.theme.as_ref()?.discriminant() as usize)
                 },
@@ -971,6 +974,7 @@ fn appearance_page() -> SettingsPage {
                     }),
                     metadata: None,
                 },
+                variant_names: dynamic_variant_names::<settings::IconThemeSelection>(),
                 pick_discriminant: |settings_content| {
                     Some(settings_content.theme.icon_theme.as_ref()?.discriminant() as usize)
                 },
@@ -1185,6 +1189,7 @@ fn appearance_page() -> SettingsPage {
                     }),
                     metadata: None,
                 },
+                variant_names: dynamic_variant_names::<settings::BufferLineHeight>(),
                 pick_discriminant: |settings_content| {
                     Some(
                         settings_content
@@ -1794,6 +1799,7 @@ fn editor_page() -> SettingsPage {
                     }),
                     metadata: None,
                 },
+                variant_names: dynamic_variant_names::<settings::AutosaveSetting>(),
                 pick_discriminant: |settings_content| {
                     Some(settings_content.workspace.autosave.as_ref()?.discriminant() as usize)
                 },
@@ -2398,6 +2404,7 @@ fn editor_page() -> SettingsPage {
                     metadata: None,
                     files: USER,
                 },
+                variant_names: dynamic_variant_names::<settings::GitGutterWidth>(),
                 pick_discriminant: |settings_content| {
                     Some(
                         settings_content
@@ -4394,6 +4401,7 @@ fn window_and_layout_page() -> SettingsPage {
                     }),
                     metadata: None,
                 },
+                variant_names: dynamic_variant_names::<settings::WindowButtonLayoutContent>(),
                 pick_discriminant: |settings_content| {
                     Some(
                         settings_content
@@ -5224,6 +5232,7 @@ fn panels_page() -> SettingsPage {
                     metadata: None,
                     files: USER,
                 },
+                variant_names: dynamic_variant_names::<settings::ProjectPanelTitleTooltipDelay>(),
                 pick_discriminant: |settings_content| {
                     Some(
                         settings_content
@@ -6598,6 +6607,7 @@ fn terminal_page() -> SettingsPage {
                     }),
                     metadata: None,
                 },
+                variant_names: dynamic_variant_names::<Shell>(),
                 pick_discriminant: |content| {
                     Some(project_terminal(content)?.shell.as_ref()?.discriminant() as usize)
                 },
@@ -6646,6 +6656,7 @@ fn terminal_page() -> SettingsPage {
                     }),
                     metadata: None,
                 },
+                variant_names: dynamic_variant_names::<WorkingDirectory>(),
                 pick_discriminant: |content| {
                     Some(
                         project_terminal(content)?
@@ -7102,6 +7113,7 @@ fn version_control_page() -> SettingsPage {
                     }),
                     metadata: None,
                 },
+                variant_names: SWITCH_STATES,
                 pick_discriminant: |settings_content| {
                     let disabled = settings_content
                         .git
@@ -7109,10 +7121,9 @@ fn version_control_page() -> SettingsPage {
                         .enabled
                         .as_ref()?
                         .disable_git?;
-                    Some(usize::from(!disabled))
+                    Some(usize::from(disabled))
                 },
                 fields: vec![
-                    vec![],
                     vec![
                         SettingItem {
                             files: USER,
@@ -7167,6 +7178,7 @@ fn version_control_page() -> SettingsPage {
                             metadata: None,
                         },
                     ],
+                    vec![],
                 ],
             }),
         ]
@@ -8443,6 +8455,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                     }),
                     metadata: None,
                 },
+                variant_names: SWITCH_STATES,
                 pick_discriminant: |settings_content| {
                     let enabled = settings_content
                         .markdown_preview
@@ -8775,6 +8788,14 @@ fn editor_scrollbar(content: &SettingsContent) -> Option<&settings::ShowScrollba
     content.editor.scrollbar.as_ref()?.show.as_ref()
 }
 
+fn dynamic_variant_names<T>() -> &'static [&'static str]
+where
+    T: strum::IntoDiscriminant,
+    T::Discriminant: strum::VariantNames,
+{
+    <T::Discriminant as strum::VariantNames>::VARIANTS
+}
+
 fn dynamic_variants<T>() -> &'static [T::Discriminant]
 where
     T: strum::IntoDiscriminant,
@@ -8928,6 +8949,7 @@ fn workspace_terminals_page() -> SettingsPage {
                     metadata: None,
                     files: USER,
                 },
+                variant_names: SWITCH_STATES,
                 pick_discriminant: |content| {
                     content
                         .workspace_terminal

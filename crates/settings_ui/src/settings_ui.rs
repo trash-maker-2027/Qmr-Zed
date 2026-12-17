@@ -961,35 +961,16 @@ impl SettingsPageItem {
                 )
                 .when(bottom_border, |this| this.child(Divider::horizontal()))
                 .into_any_element(),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: discriminant_setting_item,
-                pick_discriminant,
-                fields,
-            }) => {
-                let file = file.to_settings();
+            SettingsPageItem::DynamicItem(dynamic) => {
                 let discriminant = SettingsStore::global(cx)
-                    .get_value_from_file(file, cx, *pick_discriminant)
+                    .get_value_from_file(file.to_settings(), cx, dynamic.pick_discriminant)
                     .1;
-
                 let discriminant_element =
-                    render_setting_item_inner(discriminant_setting_item, true, false, cx);
-                let sub_fields = discriminant.and_then(|index| fields.get(index));
+                    render_setting_item_inner(&dynamic.discriminant, true, false, cx);
+                let sub_fields = discriminant.and_then(|index| dynamic.fields.get(index));
                 let has_sub_fields = sub_fields.is_some_and(|fields| !fields.is_empty());
                 let query = settings_window.search_bar.read(cx).text(cx);
-                let path = canonical_path(&query);
-                let inactive = if discriminant_setting_item.field.json_path() != Some(path)
-                    && !sub_fields.is_some_and(|fields| {
-                        fields
-                            .iter()
-                            .any(|field| field.field.json_path() == Some(path))
-                    }) {
-                    fields
-                        .iter()
-                        .flatten()
-                        .find(|field| field.field.json_path() == Some(path))
-                } else {
-                    None
-                };
+                let hint = dynamic.inactive_hint(canonical_path(&query), discriminant, cx);
 
                 let mut content = v_flex()
                     .id("dynamic-item")
@@ -999,18 +980,7 @@ impl SettingsPageItem {
                             .px_8()
                             .child(discriminant_element.when(has_sub_fields, |this| this.pb_4())),
                     )
-                    .when_some(inactive, |this, child| {
-                        let message = i18n::format(
-                            "Change {parent} to make {child} available.",
-                            &[
-                                (
-                                    "parent",
-                                    i18n::static_text(discriminant_setting_item.title, cx),
-                                ),
-                                ("child", i18n::static_text(child.title, cx)),
-                            ],
-                            cx,
-                        );
+                    .when_some(hint, |this, message| {
                         this.child(
                             div().px_8().pb_3().child(
                                 Label::new(message)
@@ -1296,13 +1266,45 @@ struct SettingItem {
 
 struct DynamicItem {
     discriminant: SettingItem,
+    variant_names: &'static [&'static str],
     pick_discriminant: fn(&SettingsContent) -> Option<usize>,
     fields: Vec<Vec<SettingItem>>,
 }
 
+impl DynamicItem {
+    fn inactive_hint(&self, path: &str, selected: Option<usize>, cx: &App) -> Option<SharedString> {
+        use heck::ToTitleCase as _;
+
+        if path.is_empty() || self.discriminant.field.json_path() == Some(path) {
+            return None;
+        }
+        let (index, child) = self.fields.iter().enumerate().find_map(|(index, fields)| {
+            let child = fields
+                .iter()
+                .find(|item| item.field.json_path() == Some(path))?;
+            Some((index, child))
+        })?;
+        if selected == Some(index) {
+            return None;
+        }
+        let value = i18n::text(self.variant_names.get(index)?.to_title_case(), cx);
+        Some(i18n::format(
+            "To edit {child}, set {parent} to {value}.",
+            &[
+                ("parent", i18n::static_text(self.discriminant.title, cx)),
+                ("child", i18n::static_text(child.title, cx)),
+                ("value", &value),
+            ],
+            cx,
+        ))
+    }
+}
+
 impl PartialEq for DynamicItem {
     fn eq(&self, other: &Self) -> bool {
-        self.discriminant == other.discriminant && self.fields == other.fields
+        self.discriminant == other.discriminant
+            && self.variant_names == other.variant_names
+            && self.fields == other.fields
     }
 }
 
