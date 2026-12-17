@@ -17,9 +17,16 @@ when to close the editor.
 2. If **Automatic Updates** is off, choose **Download** to get the new version.
 3. On Windows, choose **Quit and Install** and follow the installer. On Linux, choose **Install and Restart** to install in `~/.local`. Save any changes when prompted.
 
-To check your installed version, run {#action zed::About} or
-`qmrzed --version`. If the update fails, retry or open **Help → QMR Zed Releases**
-and follow the [manual installation instructions](./installation.md).
+To check your installed version, run {#action zed::About} or `qmrzed --version`.
+
+If a later check fails while the editor is open, you can still install the
+verified package for the selected channel. QMR Zed checks the file again
+before installing it.
+
+If the Windows installer doesn't start, choose **Quit and Install** again.
+On Linux, if the update was installed but the editor didn't restart, choose
+**Restart Now**. You can also open **Help → QMR Zed Releases** and follow
+the [manual installation instructions](./installation.md).
 
 ## Choose a channel {#choose-a-channel}
 
