@@ -4,10 +4,11 @@ use gpui::{App, AppContext as _, Context, Task};
 use release_channel::{AppVersion, ReleaseChannel, display_version};
 use semver::Version;
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore, UpdateChannel};
-use std::{env::consts, path::PathBuf, time::Duration};
+use std::{env::consts, ffi::OsString, path::PathBuf, time::Duration};
 use util::ResultExt as _;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const RESTART_GRACE_PERIOD: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq, RegisterSetting)]
 struct UpdateSettings {
@@ -24,44 +25,80 @@ impl Settings for UpdateSettings {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum UpdateStage {
     Check,
     Download,
     Install,
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingUpdate {
+    pub package: DownloadedUpdate,
+    pub warning: Option<UpdateStage>,
+    // On Linux the bundle may already have been replaced before a save prompt was cancelled.
+    restart_path: Option<PathBuf>,
+}
+
+impl PendingUpdate {
+    pub fn is_installed(&self) -> bool {
+        self.restart_path.is_some()
+    }
+
+    fn matches_latest(&self, latest: Option<&EditorRelease>) -> bool {
+        if self.is_installed() {
+            latest.is_none_or(|release| release.version <= self.package.release.version)
+        } else {
+            latest == Some(&self.package.release)
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum UpdateStatus {
     Idle,
     Unsupported,
-    Checking,
+    Checking(Option<PendingUpdate>),
     NoUpdate(Option<EditorRelease>),
     Available(EditorRelease),
     Downloading(EditorRelease),
-    Ready(DownloadedUpdate),
+    Ready(PendingUpdate),
     Installing,
-    RestartRequired,
     Failed(UpdateStage, String),
+}
+
+impl UpdateStatus {
+    fn pending_update(&self) -> Option<&PendingUpdate> {
+        match self {
+            Self::Ready(update) | Self::Checking(Some(update)) => Some(update),
+            _ => None,
+        }
+    }
 }
 
 pub struct AutoUpdater {
     settings: UpdateSettings,
     current: Version,
     cache_dir: PathBuf,
+    restart_arguments: Vec<OsString>,
     status: UpdateStatus,
     timer: Option<Task<()>>,
     operation: Option<Task<()>>,
 }
 
 impl AutoUpdater {
-    pub(crate) fn new(cache_dir: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        cache_dir: PathBuf,
+        restart_arguments: Vec<OsString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut current = AppVersion::global(cx);
         current.build = semver::BuildMetadata::EMPTY;
         let mut updater = Self {
             current,
             settings: *UpdateSettings::get_global(cx),
             cache_dir,
+            restart_arguments,
             status: UpdateStatus::Idle,
             timer: None,
             operation: None,
@@ -94,19 +131,19 @@ impl AutoUpdater {
 
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let next = *UpdateSettings::get_global(cx);
-        if next == self.settings
-            || matches!(
-                self.status,
-                UpdateStatus::Installing | UpdateStatus::RestartRequired
-            )
-        {
+        if next == self.settings || matches!(self.status, UpdateStatus::Installing) {
             return;
         }
         // Dropping both tasks cancels the previous channel's in-flight check or download.
         self.timer = None;
         self.operation = None;
+        let pending = self
+            .status
+            .pending_update()
+            .filter(|_| self.settings.channel == next.channel)
+            .cloned();
         self.settings = next;
-        self.set_status(UpdateStatus::Idle, cx);
+        self.set_status(pending.map_or(UpdateStatus::Idle, UpdateStatus::Ready), cx);
         self.start_polling(cx);
     }
 
@@ -138,16 +175,20 @@ impl AutoUpdater {
         };
         if matches!(
             self.status,
-            UpdateStatus::Downloading(_) | UpdateStatus::Installing | UpdateStatus::RestartRequired
+            UpdateStatus::Downloading(_) | UpdateStatus::Installing
         ) {
             if manual {
                 cx.notify();
             }
             return;
         }
-        // A manual check can join an automatic check without making another request.
+        // A manual check can join an automatic one. Neither should discard an installer
+        // that has already been verified if GitHub is temporarily unreachable.
         if manual {
-            self.set_status(UpdateStatus::Checking, cx);
+            self.set_status(
+                UpdateStatus::Checking(self.status.pending_update().cloned()),
+                cx,
+            );
         }
         if self.operation.is_some() {
             return;
@@ -168,23 +209,32 @@ impl AutoUpdater {
 
     fn finish_check(&mut self, result: Result<Option<EditorRelease>>, cx: &mut Context<Self>) {
         self.operation = None;
-        let manual = matches!(self.status, UpdateStatus::Checking);
-        match result {
-            Err(error) if !manual => log::warn!("QMR Zed update check failed: {error:#}"),
-            Err(error) => self.fail(UpdateStage::Check, error, cx),
-            Ok(Some(release)) if release.version > self.current => {
-                if matches!(&self.status, UpdateStatus::Ready(update) if update.release == release)
-                {
-                    return;
+        let manual = matches!(self.status, UpdateStatus::Checking(_));
+        match (result, self.status.pending_update()) {
+            (Err(error), _) if !manual => log::warn!("QMR Zed update check failed: {error:#}"),
+            (Err(error), Some(pending)) => {
+                log::warn!("QMR Zed update check failed: {error:#}");
+                let mut pending = pending.clone();
+                pending.warning = Some(UpdateStage::Check);
+                self.set_status(UpdateStatus::Ready(pending), cx);
+            }
+            (Err(error), None) => self.fail(UpdateStage::Check, error, cx),
+            (Ok(latest), Some(pending)) if pending.matches_latest(latest.as_ref()) => {
+                if manual || matches!(pending.warning, Some(UpdateStage::Check)) {
+                    let mut pending = pending.clone();
+                    pending.warning = None;
+                    self.set_status(UpdateStatus::Ready(pending), cx);
                 }
+            }
+            (Ok(Some(release)), _) if release.version > self.current => {
                 if self.settings.enabled {
                     self.start_download(release, cx);
                 } else {
                     self.set_status(UpdateStatus::Available(release), cx);
                 }
             }
-            Ok(latest) if manual => self.set_status(UpdateStatus::NoUpdate(latest), cx),
-            Ok(_) => self.set_status(UpdateStatus::Idle, cx),
+            (Ok(latest), _) if manual => self.set_status(UpdateStatus::NoUpdate(latest), cx),
+            (Ok(_), _) => self.set_status(UpdateStatus::Idle, cx),
         }
     }
 
@@ -207,7 +257,14 @@ impl AutoUpdater {
             this.update(cx, |updater, cx| {
                 updater.operation = None;
                 match result {
-                    Ok(update) => updater.set_status(UpdateStatus::Ready(update), cx),
+                    Ok(package) => updater.set_status(
+                        UpdateStatus::Ready(PendingUpdate {
+                            package,
+                            warning: None,
+                            restart_path: None,
+                        }),
+                        cx,
+                    ),
                     Err(error) => updater.fail(UpdateStage::Download, error, cx),
                 }
             })
@@ -216,44 +273,62 @@ impl AutoUpdater {
     }
 
     pub fn install(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.status, UpdateStatus::RestartRequired) {
-            workspace::reload(cx);
-            return;
-        }
-        let UpdateStatus::Ready(update) = &self.status else {
+        let UpdateStatus::Ready(pending) = &self.status else {
             return;
         };
-        let update = update.clone();
+        let mut pending = pending.clone();
         self.set_status(UpdateStatus::Installing, cx);
         self.operation = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn({
-                    let update = update.clone();
-                    async move { prepare_install(&update).await }
-                })
-                .await;
-            // Verify and unpack before the final save prompts: edits can still be made
-            // while that work is running in the background.
-            let restart = result.is_ok() && cx.update(workspace::prepare_to_restart).await;
-            this.update(cx, |updater, cx| {
-                updater.operation = None;
-                match result {
-                    Ok(install) if restart => restart_to_install(install.restart_path, cx),
-                    Ok(install) if cfg!(target_os = "linux") => {
-                        // The Linux bundle is already in place, even if restart was cancelled.
-                        cx.set_restart_path(install.restart_path);
-                        updater.timer = None;
-                        updater.set_status(UpdateStatus::RestartRequired, cx);
-                    }
-                    Ok(_) => {
-                        updater.set_status(UpdateStatus::Ready(update), cx);
-                        updater.settings_changed(cx);
-                    }
+            let prepared = if let Some(path) = &pending.restart_path {
+                PreparedInstall {
+                    restart_path: path.clone(),
+                    _package: None,
+                }
+            } else {
+                let package = pending.package.clone();
+                match cx
+                    .background_spawn(async move { prepare_install(&package).await })
+                    .await
+                {
+                    Ok(install) => install,
                     Err(error) => {
-                        updater.fail(UpdateStage::Install, error, cx);
-                        updater.settings_changed(cx);
+                        this.update(cx, |updater, cx| {
+                            updater.operation = None;
+                            updater.fail(UpdateStage::Install, error, cx);
+                            updater.settings_changed(cx);
+                        })
+                        .log_err();
+                        return;
                     }
                 }
+            };
+            // Verify and unpack before the final save prompts: edits can still be made
+            // while that work is running in the background.
+            let restart = cx.update(workspace::prepare_to_restart).await;
+            if restart {
+                cx.update(|cx| restart_to_install(prepared.restart_path.clone(), cx));
+                // GPUI has no restart failure callback. If the helper could not start,
+                // the editor stays open and must remain usable.
+                cx.background_executor().timer(RESTART_GRACE_PERIOD).await;
+            }
+            this.update(cx, |updater, cx| {
+                updater.operation = None;
+                if restart {
+                    log::warn!("QMR Zed is still running after requesting a restart");
+                    // App::restart consumes the original --user-data-dir arguments.
+                    cx.set_restart_arguments(updater.restart_arguments.clone());
+                }
+                if cfg!(target_os = "linux") {
+                    // Only replace the ordinary reload path when we replaced this
+                    // editor's bundle, not when installing a different channel.
+                    if pending.package.release.channel() == ReleaseChannel::global(cx) {
+                        cx.set_restart_path(prepared.restart_path.clone());
+                    }
+                    pending.restart_path = Some(prepared.restart_path);
+                }
+                pending.warning = restart.then_some(UpdateStage::Install);
+                updater.set_status(UpdateStatus::Ready(pending), cx);
+                updater.settings_changed(cx);
             })
             .log_err();
         }));
@@ -267,7 +342,7 @@ impl AutoUpdater {
 
 struct PreparedInstall {
     restart_path: PathBuf,
-    _package: smol::fs::File,
+    _package: Option<smol::fs::File>,
 }
 
 async fn prepare_install(update: &DownloadedUpdate) -> Result<PreparedInstall> {
@@ -278,7 +353,7 @@ async fn prepare_install(update: &DownloadedUpdate) -> Result<PreparedInstall> {
     let restart_path = path.to_owned();
     Ok(PreparedInstall {
         restart_path,
-        _package: package,
+        _package: Some(package),
     })
 }
 
@@ -371,7 +446,7 @@ mod tests {
             settings::init(cx);
             configure(enabled, channel, cx);
             cx.set_http_client(client);
-            cx.new(|cx| AutoUpdater::new(cache.path().to_owned(), cx))
+            cx.new(|cx| AutoUpdater::new(cache.path().to_owned(), Vec::new(), cx))
         });
         (updater, cache)
     }
@@ -522,19 +597,8 @@ mod tests {
         })
     }
 
-    #[gpui::test]
-    async fn automatic_download_waits_for_explicit_install(cx: &mut TestAppContext) {
-        cx.background_executor.allow_parking();
-        let package = package_name(consts::OS, consts::ARCH).expect("supported platform");
-        let mut restart = cx.expect_restart();
-        let (updater, cache) = init_updater(
-            "2027.1.2-pre.9+preview.2",
-            true,
-            "preview",
-            preview_client(package),
-            cx,
-        );
-        cx.condition(&updater, |updater, _| {
+    async fn wait_for_download(updater: &Entity<AutoUpdater>, cx: &mut TestAppContext) {
+        cx.condition(updater, |updater, _| {
             matches!(
                 updater.status(),
                 UpdateStatus::Ready(_) | UpdateStatus::Failed(..)
@@ -548,6 +612,21 @@ mod tests {
                 updater.status()
             );
         });
+    }
+
+    #[gpui::test]
+    async fn automatic_download_waits_for_explicit_install(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        let package = package_name(consts::OS, consts::ARCH).expect("supported platform");
+        let mut restart = cx.expect_restart();
+        let (updater, cache) = init_updater(
+            "2027.1.2-pre.9+preview.2",
+            true,
+            "preview",
+            preview_client(package),
+            cx,
+        );
+        wait_for_download(&updater, cx).await;
         let path = cache.path().join("preview").join(package);
         assert_eq!(std::fs::read(&path).expect("verified package"), b"package");
         assert_eq!(restart.try_recv(), Ok(None));
@@ -562,6 +641,169 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_failed_restart_preserves_retry_arguments_and_applies_settings(
+        cx: &mut TestAppContext,
+    ) {
+        cx.background_executor.allow_parking();
+        let package = package_name(consts::OS, consts::ARCH).expect("supported platform");
+        let (updater, cache) =
+            init_updater("2027.1.1", true, "preview", preview_client(package), cx);
+        wait_for_download(&updater, cx).await;
+        let arguments = vec![
+            OsString::from("--user-data-dir"),
+            cache.path().join("Test Profile").into_os_string(),
+        ];
+        let mut expected_path = cache.path().join("preview").join(package);
+        updater.update(cx, |updater, cx| {
+            updater.restart_arguments = arguments.clone();
+            cx.set_restart_arguments(arguments.clone());
+            if cfg!(target_os = "linux") {
+                // The previous Linux install completed, but its save prompt was cancelled.
+                expected_path = cache
+                    .path()
+                    .join("qmrzed-preview.app/libexec/qmrzed-editor");
+                let UpdateStatus::Ready(pending) = &mut updater.status else {
+                    unreachable!()
+                };
+                pending.restart_path = Some(expected_path.clone());
+            }
+        });
+        for attempt in 1..=2 {
+            let restart = cx.expect_restart();
+            updater.update(cx, AutoUpdater::install);
+            let (path, actual_arguments) = restart.await.expect("restart requested");
+            assert_eq!(path.as_ref(), Some(&expected_path));
+            if cfg!(target_os = "linux") {
+                assert_eq!(actual_arguments, arguments);
+            } else {
+                assert!(!actual_arguments.contains(&OsString::from("--user-data-dir")));
+            }
+            if attempt == 2 {
+                cx.update(|cx| configure(false, "stable", cx));
+            }
+            cx.executor().advance_clock(RESTART_GRACE_PERIOD);
+            cx.run_until_parked();
+            if attempt == 1 {
+                updater.read_with(cx, |updater, _| {
+                    assert!(matches!(
+                        updater.status(),
+                        UpdateStatus::Ready(PendingUpdate {
+                            warning: Some(UpdateStage::Install),
+                            ..
+                        })
+                    ));
+                });
+                updater.update(cx, AutoUpdater::check);
+                cx.run_until_parked();
+                updater.read_with(cx, |updater, _| {
+                    assert!(matches!(updater.status(), UpdateStatus::Ready(pending)
+                        if pending.is_installed() == cfg!(target_os = "linux")));
+                });
+            }
+        }
+        updater.read_with(cx, |updater, _| {
+            assert_eq!(updater.channel(), ReleaseChannel::Stable);
+            assert!(matches!(updater.status(), UpdateStatus::Idle));
+        });
+        let reload = cx.expect_restart();
+        cx.update(|cx| cx.restart());
+        assert_eq!(reload.await.expect("ordinary reload"), (None, arguments));
+    }
+
+    #[gpui::test]
+    async fn joined_rechecks_preserve_only_the_selected_channels_package(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        let package = package_name(consts::OS, consts::ARCH).expect("supported platform");
+        let (updater, _cache) =
+            init_updater("2027.1.1", true, "preview", preview_client(package), cx);
+        wait_for_download(&updater, cx).await;
+        let checks = Arc::new(AtomicUsize::new(0));
+        let executor = cx.executor();
+        cx.update(|cx| {
+            let checks = checks.clone();
+            cx.set_http_client(FakeHttpClient::create(move |request| {
+                assert_eq!(request.uri().host(), Some("api.github.com"));
+                checks.fetch_add(1, Ordering::SeqCst);
+                let executor = executor.clone();
+                async move {
+                    executor.timer(Duration::from_secs(2)).await;
+                    anyhow::bail!("offline")
+                }
+            }));
+        });
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        updater.update(cx, AutoUpdater::check);
+        updater.update(cx, AutoUpdater::check);
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+        updater.read_with(cx, |updater, _| {
+            assert!(matches!(
+                updater.status(),
+                UpdateStatus::Ready(PendingUpdate {
+                    warning: Some(UpdateStage::Check),
+                    ..
+                })
+            ));
+        });
+        updater.update(cx, AutoUpdater::check);
+        cx.run_until_parked();
+        cx.update(|cx| configure(false, "preview", cx));
+        updater.read_with(cx, |updater, _| {
+            assert!(matches!(updater.status(), UpdateStatus::Ready(_)))
+        });
+        updater.update(cx, AutoUpdater::check);
+        cx.run_until_parked();
+        cx.update(|cx| configure(false, "stable", cx));
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        updater.read_with(cx, |updater, _| {
+            assert!(matches!(updater.status(), UpdateStatus::Idle));
+            assert_eq!(updater.channel(), ReleaseChannel::Stable);
+        });
+    }
+
+    #[gpui::test]
+    async fn rechecking_keeps_a_verified_update_available(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        let package = package_name(consts::OS, consts::ARCH).expect("supported platform");
+        let (updater, _cache) =
+            init_updater("2027.1.1", false, "preview", preview_client(package), cx);
+        updater.update(cx, AutoUpdater::check);
+        cx.run_until_parked();
+        updater.update(cx, AutoUpdater::download);
+        wait_for_download(&updater, cx).await;
+        updater.update(cx, AutoUpdater::check);
+        cx.run_until_parked();
+        updater.read_with(cx, |updater, _| {
+            assert!(matches!(updater.status(), UpdateStatus::Ready(_)));
+        });
+        cx.update(|cx| {
+            cx.set_http_client(FakeHttpClient::create(|_| async {
+                Ok(Response::builder().status(503).body(Default::default())?)
+            }));
+        });
+        updater.update(cx, AutoUpdater::check);
+        cx.run_until_parked();
+        updater.read_with(cx, |updater, _| {
+            assert!(matches!(
+                updater.status(),
+                UpdateStatus::Ready(PendingUpdate {
+                    warning: Some(UpdateStage::Check),
+                    ..
+                })
+            ));
+        });
+        #[cfg(windows)]
+        {
+            let restart = cx.expect_restart();
+            updater.update(cx, AutoUpdater::install);
+            assert!(restart.await.expect("restart").0.is_some());
+        }
+    }
+
+    #[gpui::test]
     async fn manual_download_rejects_a_package_changed_after_notification(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
         let package = package_name(consts::OS, consts::ARCH).expect("supported platform");
@@ -570,10 +812,7 @@ mod tests {
         updater.update(cx, AutoUpdater::check);
         cx.run_until_parked();
         updater.update(cx, AutoUpdater::download);
-        cx.condition(&updater, |updater, _| {
-            matches!(updater.status(), UpdateStatus::Ready(_))
-        })
-        .await;
+        wait_for_download(&updater, cx).await;
         let path = cache.path().join("preview").join(package);
         std::fs::write(path, b"changed").expect("change cached package");
         let mut restart = cx.expect_restart();

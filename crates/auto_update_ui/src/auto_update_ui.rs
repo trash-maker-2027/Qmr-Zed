@@ -51,7 +51,9 @@ fn show_update_status(updater: Entity<AutoUpdater>, cx: &mut App) {
                 cx,
             )
         }
-        UpdateStatus::Checking => i18n::format("Checking for {app} updates…", &[("app", app)], cx),
+        UpdateStatus::Checking(_) => {
+            i18n::format("Checking for {app} updates…", &[("app", app)], cx)
+        }
         UpdateStatus::NoUpdate(None) => {
             link = Some(releases());
             i18n::format("No releases found for {app}.", &[("app", app)], cx)
@@ -91,44 +93,57 @@ fn show_update_status(updater: Entity<AutoUpdater>, cx: &mut App) {
             &[("app", app), ("version", &release.display_version())],
             cx,
         ),
-        UpdateStatus::Ready(update) => {
-            let label = if cfg!(target_os = "windows") {
+        UpdateStatus::Ready(pending) => {
+            let release = &pending.package.release;
+            let label = if pending.is_installed() {
+                "Restart Now"
+            } else if cfg!(target_os = "windows") {
                 "Quit and Install"
             } else {
                 "Install and Restart"
             };
             action = Some((label, AutoUpdater::install));
-            link = Some(("View Release Notes", update.release.notes_url()));
-            if channel != ReleaseChannel::global(cx) {
+            link = Some(("View Release Notes", release.notes_url()));
+            if !pending.is_installed() && channel != ReleaseChannel::global(cx) {
                 detail = Some(i18n::text(
                     "This channel installs separately from your current editor.",
                     cx,
                 ));
             }
+            if let Some(stage) = &pending.warning {
+                let warning = match stage {
+                    UpdateStage::Install if pending.is_installed() => i18n::text(
+                        "QMR Zed did not restart. Try again or restart it manually.",
+                        cx,
+                    ),
+                    UpdateStage::Install => i18n::text(
+                        "The installer did not start. Try again or install from the release page.",
+                        cx,
+                    ),
+                    _ => i18n::text(failure_message(stage), cx),
+                };
+                detail = Some(match detail {
+                    Some(note) => format!("{warning}\n{note}").into(),
+                    None => warning,
+                });
+            }
+            let message = if pending.is_installed() {
+                "{app} {version} is installed. Restart to use it."
+            } else {
+                "{app} {version} is ready to install."
+            };
             i18n::format(
-                "{app} {version} is ready to install.",
-                &[("app", app), ("version", &update.release.display_version())],
+                message,
+                &[("app", app), ("version", &release.display_version())],
                 cx,
             )
         }
         UpdateStatus::Installing => i18n::text("Preparing to install the update…", cx),
-        UpdateStatus::RestartRequired => {
-            action = Some(("Restart Now", AutoUpdater::install));
-            i18n::text(
-                "Update installed. Restart QMR Zed to use the new version.",
-                cx,
-            )
-        }
         UpdateStatus::Failed(stage, error) => {
             action = Some(("Retry", AutoUpdater::check));
             link = Some(releases());
             detail = Some(error.clone().into());
-            let message = match stage {
-                UpdateStage::Check => "Could not check for QMR Zed updates.",
-                UpdateStage::Download => "Could not download or verify the QMR Zed update.",
-                UpdateStage::Install => "Could not install the QMR Zed update.",
-            };
-            i18n::text(message, cx)
+            i18n::text(failure_message(stage), cx)
         }
     };
     let updater = updater.downgrade();
@@ -158,6 +173,14 @@ fn show_update_status(updater: Entity<AutoUpdater>, cx: &mut App) {
                 })
         })
     });
+}
+
+fn failure_message(stage: &UpdateStage) -> &'static str {
+    match stage {
+        UpdateStage::Check => "Could not check for QMR Zed updates.",
+        UpdateStage::Download => "Could not download or verify the QMR Zed update.",
+        UpdateStage::Install => "Could not install the QMR Zed update.",
+    }
 }
 
 util::fs_embed! {

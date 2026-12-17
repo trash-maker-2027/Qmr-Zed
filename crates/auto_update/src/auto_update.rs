@@ -10,7 +10,7 @@ use semver::Version;
 use smol::fs::File;
 use smol::{fs, io::AsyncWriteExt};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
@@ -34,8 +34,9 @@ struct ReleaseAsset {
     pub url: String,
 }
 
-pub fn init(cx: &mut App) -> Entity<AutoUpdater> {
-    let updater = cx.new(|cx| AutoUpdater::new(paths::data_dir().join("updates"), cx));
+pub fn init(restart_arguments: Vec<OsString>, cx: &mut App) -> Entity<AutoUpdater> {
+    let updater =
+        cx.new(|cx| AutoUpdater::new(paths::data_dir().join("updates"), restart_arguments, cx));
     let shared = updater.clone();
     cx.observe_new(move |workspace: &mut Workspace, _window, _cx| {
         let updater = shared.clone();

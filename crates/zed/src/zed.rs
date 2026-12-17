@@ -3547,7 +3547,7 @@ mod tests {
                     .into(),
                 ))
             }));
-            let updater = auto_update::init(cx);
+            let updater = auto_update::init(Vec::new(), cx);
             auto_update_ui::init(&updater, cx);
             updater
         });

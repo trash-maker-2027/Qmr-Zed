@@ -341,7 +341,7 @@ fn main() {
             monospace: "Maple Mono NF CN".into(),
             asset_directory: "fonts/maple-mono-nf-cn/".into(),
         })
-        .with_restart_arguments(restart_arguments);
+        .with_restart_arguments(restart_arguments.clone());
 
     let app_db = db::AppDatabase::new();
     let background_executor = app.background_executor();
@@ -574,7 +574,7 @@ fn main() {
         AppState::set_global(app_state.clone(), cx);
 
         watcher_debug::init(app_state.clone(), cx);
-        let updater = auto_update::init(cx);
+        let updater = auto_update::init(restart_arguments, cx);
         auto_update_ui::init(&updater, cx);
         reliability::init(app_state.workspace_store.clone(), cx);
         extension_host::init(
