@@ -97,6 +97,7 @@ pub struct EditorSettingsContent {
     ///
     /// Default: 1.0
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.01))]
     pub scroll_sensitivity: Option<f32>,
     /// Whether to zoom the editor font size with the mouse wheel
     /// while holding the primary modifier key (Cmd on macOS, Ctrl on other platforms).
@@ -109,6 +110,7 @@ pub struct EditorSettingsContent {
     ///
     /// Default: 4.0
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.01))]
     pub fast_scroll_sensitivity: Option<f32>,
     /// Settings for sticking scopes to the top of the editor.
     ///
@@ -994,7 +996,7 @@ pub enum DiffViewStyle {
 #[with_fallible_options]
 #[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
 pub struct SearchSettingsContent {
-    /// Whether to show the project search button in the tools navigation.
+    /// Show Project Search in the title bar's More menu.
     pub button: Option<bool>,
     /// Whether to only match on whole words.
     pub whole_word: Option<bool>,

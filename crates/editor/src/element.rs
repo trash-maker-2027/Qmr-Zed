@@ -11976,7 +11976,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_status_bar_blame_location_reserves_no_scroll_width(cx: &mut TestAppContext) {
+    async fn test_legacy_status_bar_blame_preserves_inline_scroll_width(cx: &mut TestAppContext) {
         struct FixedWidthBlameRenderer;
 
         impl BlameRenderer for FixedWidthBlameRenderer {
@@ -12141,8 +12141,6 @@ mod tests {
             "inline blame on a long line should reserve horizontal scroll room"
         );
 
-        // Moving blame to the status bar paints nothing inline, so the reservation
-        // must be dropped and the scroll range shrink accordingly.
         cx.update(|_, cx| {
             cx.update_global::<settings::SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
@@ -12159,9 +12157,9 @@ mod tests {
         let (_, state) = cx.draw(Default::default(), size(px(226.), px(500.)), |_, _| {
             EditorElement::new(&editor, style.clone())
         });
-        assert!(
-            state.position_map.scroll_max.x < scroll_max_with_inline_blame,
-            "Blame in the status bar should not reserve horizontal scroll room"
+        assert_eq!(
+            state.position_map.scroll_max.x, scroll_max_with_inline_blame,
+            "The legacy status_bar value is rendered inline"
         );
     }
 

@@ -89,6 +89,9 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn pane(&self) -> Option<Entity<Pane>> {
         None
     }
+    fn focused_item(&self, _window: &Window, cx: &App) -> Option<Box<dyn crate::item::ItemHandle>> {
+        self.pane()?.read(cx).active_item()
+    }
     fn activation_priority(&self) -> u32;
     fn enabled(&self, _cx: &App) -> bool {
         true
@@ -115,6 +118,7 @@ pub trait PanelHandle: Send + Sync {
     fn set_zoomed(&self, zoomed: bool, window: &mut Window, cx: &mut App);
     fn set_active(&self, active: bool, window: &mut Window, cx: &mut App);
     fn pane(&self, cx: &App) -> Option<Entity<Pane>>;
+    fn focused_item(&self, window: &Window, cx: &App) -> Option<Box<dyn crate::item::ItemHandle>>;
     fn default_size(&self, window: &Window, cx: &App) -> Pixels;
     fn min_size(&self, window: &Window, cx: &App) -> Option<Pixels>;
     fn initial_size_state(&self, window: &Window, cx: &App) -> PanelSizeState;
@@ -195,6 +199,9 @@ where
 
     fn pane(&self, cx: &App) -> Option<Entity<Pane>> {
         self.read(cx).pane()
+    }
+    fn focused_item(&self, window: &Window, cx: &App) -> Option<Box<dyn crate::item::ItemHandle>> {
+        self.read(cx).focused_item(window, cx)
     }
 
     fn default_size(&self, window: &Window, cx: &App) -> Pixels {

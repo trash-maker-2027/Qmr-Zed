@@ -1659,8 +1659,11 @@ fn watch_languages(fs: Arc<dyn fs::Fs>, languages: Arc<LanguageRegistry>, cx: &m
     use std::time::Duration;
 
     cx.background_spawn(async move {
-        let languages_src = Path::new("crates/grammars/src");
-        let Some(languages_src) = fs.canonicalize(languages_src).await.log_err() else {
+        let Some(root) = util::dev_repo_root() else {
+            return;
+        };
+        let languages_src = root.join("crates/grammars/src");
+        let Some(languages_src) = fs.canonicalize(&languages_src).await.log_err() else {
             return;
         };
 

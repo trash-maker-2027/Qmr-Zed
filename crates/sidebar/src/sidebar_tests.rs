@@ -183,7 +183,7 @@ async fn a_terminal_behind_a_zoomed_editor_is_not_the_visible_terminal(cx: &mut 
     let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
     cx.update(|_, cx| {
         let mut settings = workspace::WorkspaceTerminalSettings::get_global(cx).clone();
-        settings.dock = settings::DockPosition::Right;
+        settings.dock = settings::DockSide::Right;
         workspace::WorkspaceTerminalSettings::override_global(settings, cx);
     });
     let panel = add_terminal_panel(&workspace, cx);

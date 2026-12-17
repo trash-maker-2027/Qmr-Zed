@@ -21,6 +21,8 @@
     "dark": "Claude Dark",
   },
   "icon_theme": "Claude Icons",
+  // Experimental spacing: compact, default or comfortable.
+  "unstable.ui_density": "default",
   // The name of a base set of key bindings to use.
   // This setting can take the following values:
   //
@@ -595,7 +597,7 @@
     "button_layout": "platform_default",
   },
   "audio": {
-    // Select specific output audio device.
+    // Audio output device for workspace terminal notifications. This does not affect the system bell.
     // `null` means use system default.
     // Any unrecognized output device will fall back to system default.
     "experimental.output_audio_device": null,
@@ -760,7 +762,7 @@
   "search_wrap": true,
   // Search options to enable by default when opening new project and buffer searches.
   "search": {
-    // Whether to show the project search button in the tools navigation.
+    // Show Project Search in the title bar's More menu.
     "button": true,
     // Whether to only match on whole words.
     "whole_word": false,
@@ -948,7 +950,7 @@
     },
   },
   "outline_panel": {
-    // Whether to show the outline panel button in the tools navigation
+    // Show the Outline Panel in the title bar's More menu.
     "button": true,
     // Default width of the outline panel.
     "default_width": 300,
@@ -1014,7 +1016,7 @@
     "multi_buffer_hide_symbols": false,
   },
   "git_panel": {
-    // Where to dock the git panel. Can be 'left' or 'right'.
+    // Where to dock the Git panel: left, bottom or right.
     "dock": "right",
     // Default width of the git panel.
     "default_width": 360,
@@ -1096,14 +1098,19 @@
   "workspace_sidebar": {
     "auto_open": true,
     "position": "left",
+    // Initial width in pixels (200–800). A saved size takes precedence.
     "default_width": 300
   },
   "workspace_terminal": {
+    // Left or right.
     "dock": "left",
     "flexible": true,
+    // Initial fixed width in pixels (minimum 300). Only used when flexible is false.
     "default_width": 640,
     "init_command": "",
+    // Show a popup for a new unread bell if the terminal and sidebar status are hidden.
     "notify_on_bell": "primary_screen",
+    // Notification sound is independent of terminal.bell (the system bell).
     "play_sound_on_bell": "never"
   },
   // Whether to use language servers to provide code intelligence.
@@ -1350,7 +1357,6 @@
   //
   // 1. Prefer a single line generally, unless an overly long line is encountered.
   //      "soft_wrap": "none",
-  //      "soft_wrap": "prefer_line", // (deprecated, same as "none")
   // 2. Soft wrap lines that overflow the editor.
   //      "soft_wrap": "editor_width",
   // 3. Soft wrap lines at the preferred line length or the editor width (whichever is smaller).
@@ -1402,7 +1408,7 @@
   "lsp_document_links": true,
   // Diagnostics configuration.
   "diagnostics": {
-    // Whether to show the project diagnostics button in the tools navigation.
+    // Show Diagnostics in the title bar's More menu.
     "button": true,
     // Whether to show warnings or not by default.
     //
@@ -1478,9 +1484,8 @@
   "read_only_files": [],
   // Git gutter behavior configuration.
   "git": {
-    // Global switch to enable or disable all git integration features.
-    // If set to true, disables all git integration features.
-    // If set to false, individual git integration features below will be independently enabled or disabled.
+    // Disable status tracking and diff decorations together. The Git panel
+    // and the branch name in the workspace sidebar remain available.
     "disable_git": false,
     // Whether to enable git status tracking.
     "enable_status": true,
@@ -1496,14 +1501,13 @@
     //
     // Default: 0
     "gutter_debounce": 0,
-    // Control whether the git blame information is shown for the currently
-    // focused line, and where it is rendered.
+    // Show Git blame inline on the focused line.
     "inline_blame": {
       "enabled": true,
       // Sets a delay after which the inline blame information is shown.
       // Delay is restarted with every cursor movement.
       "delay_ms": 0,
-      // Where to render the blame information when it is enabled.
+      // Older debug builds require this key. Blame is always shown inline.
       "location": "inline",
       // The amount of padding between the end of the source line and the start
       // of the inline blame in units of em widths.
@@ -1708,12 +1712,9 @@
         "conda_manager": "auto",
       },
     },
+    // Older debug builds still require this value at startup. Workspace
+    // terminals use the sidebar for session names, not toolbar breadcrumbs.
     "toolbar": {
-      // Whether to display the terminal title in its toolbar's breadcrumbs.
-      // Only shown if the terminal title is not empty.
-      //
-      // The shell running in the terminal needs to be configured to emit the title.
-      // Example: `echo -e "\e]2;New Title\007";`
       "breadcrumbs": false,
     },
     // Scrollbar-related settings
@@ -1749,7 +1750,7 @@
     // Default: 10_000, maximum: 100_000 (all bigger values set will be treated as 100_000), 0 disables the scrolling.
     // Existing terminals will not pick up this change until they are recreated.
     "max_scroll_history_lines": 10000,
-    // The multiplier for scrolling speed in the terminal.
+    // The multiplier for scrolling speed in the terminal (minimum 0.01).
     "scroll_multiplier": 1.0,
     // The minimum APCA perceptual contrast between foreground and background colors.
     // APCA (Accessible Perceptual Contrast Algorithm) is more accurate than WCAG 2.x,
@@ -1823,7 +1824,7 @@
     // Timeout for hover and Cmd-click path hyperlink discovery in milliseconds. Specifying a
     // timeout of `0` will disable path hyperlinking in terminal.
     "path_hyperlink_timeout_ms": 1,
-    // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
+    // Request a system alert for every BEL character, independent of workspace notification sounds.
     "bell": "off",
   },
   "code_actions_on_format": {},
@@ -2283,18 +2284,17 @@
   },
   // REPL settings.
   "repl": {
-    // Maximum number of columns to keep in REPL's scrollback buffer.
-    // Clamped with [20, 512] range.
+    // Number of columns in the REPL output buffer (1–512). This also
+    // limits image width. Zero keeps the default text width without limiting images.
     "max_columns": 128,
-    // Maximum number of lines to keep in REPL's scrollback buffer.
-    // Clamped with [4, 256] range.
+    // Number of lines to keep in the REPL output buffer (1–256).
     "max_lines": 32,
     // Maximum number of lines of output to display before scrolling.
     // Set to 0 to disable output height limits.
     "output_max_height_lines": 0,
-    // Maximum number of columns of output to display before scaling images.
-    // Set to 0 to disable output width limits.
-    "output_max_width_columns": 0,
+    // Display short single-line results alongside the code.
+    "inline_output": true,
+    "inline_output_max_length": 50,
   },
   // Vim settings
   "vim": {
@@ -2375,9 +2375,10 @@
   // Default: long
   "line_indicator_format": "long",
   // Set a proxy to use. The proxy protocol is specified by the URI scheme.
+  // Restart QMR Zed after changing this setting.
   //
   // Supported URI scheme: `http`, `https`, `socks4`, `socks4a`, `socks5`,
-  // `socks5h`. `http` will be used when no scheme is specified.
+  // `socks5h`. Include the URI scheme in the proxy URL.
   //
   // By default no proxy will be used, or QMR Zed will try get proxy settings from
   // environment variables. If certain hosts should not be proxied,
@@ -2413,6 +2414,10 @@
   "ssh_connections": [],
   // Whether to read ~/.ssh/config for ssh connection sources.
   "read_ssh_config": true,
+  // Use Podman instead of Docker for development containers.
+  "use_podman": false,
+  // Auto-detect BuildKit unless explicitly enabled or disabled.
+  "dev_container_use_buildkit": null,
   // Configures any number of settings profiles that are temporarily applied
   // when selected from `settings profile selector: toggle`.
   //

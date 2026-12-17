@@ -353,8 +353,9 @@ pub enum InlineBlameLocation {
 impl From<settings::InlineBlameLocation> for InlineBlameLocation {
     fn from(location: settings::InlineBlameLocation) -> Self {
         match location {
-            settings::InlineBlameLocation::Inline => InlineBlameLocation::Inline,
-            settings::InlineBlameLocation::StatusBar => InlineBlameLocation::StatusBar,
+            settings::InlineBlameLocation::Inline | settings::InlineBlameLocation::StatusBar => {
+                Self::Inline
+            }
         }
     }
 }
@@ -503,7 +504,7 @@ impl Settings for ProjectSettings {
                 InlineBlameSettings {
                     enabled: inline.enabled.unwrap(),
                     delay_ms: inline.delay_ms.unwrap(),
-                    location: inline.location.unwrap().into(),
+                    location: inline.location.unwrap_or_default().into(),
                     padding: inline.padding.unwrap(),
                     min_column: inline.min_column.unwrap(),
                     show_commit_summary: inline.show_commit_summary.unwrap(),
@@ -588,7 +589,7 @@ impl Settings for ProjectSettings {
             },
             git: git_settings,
             node: content.node.clone().unwrap().into(),
-            load_direnv: project.load_direnv.clone().unwrap(),
+            load_direnv: project.load_direnv.unwrap(),
             session: SessionSettings {
                 restore_unsaved_buffers: content.session.unwrap().restore_unsaved_buffers.unwrap(),
                 trust_all_worktrees: content.session.unwrap().trust_all_worktrees.unwrap(),

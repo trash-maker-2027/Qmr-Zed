@@ -16,7 +16,9 @@ Select sessions in the [workspace sidebar](./workspace-terminals.md).
 
 ## Configuring the Shell
 
-By default, QMR Zed uses your system's default shell (from `/etc/passwd` on Unix systems). To use a different shell:
+In the Settings Editor, open **Terminal → Environment**. Choose **System** to use your default shell, **Program** for a different shell or **With Arguments** to pass startup arguments. Select a project to configure its shell separately. The shell settings come from the root of the project containing the starting directory. If you choose a directory outside your projects, the terminal uses your global shell settings.
+
+Or add this to your settings.json:
 
 ```json [settings]
 {
@@ -43,9 +45,11 @@ To pass arguments to your shell:
 }
 ```
 
+For local shells, `terminal.shell.with_arguments.title_override` supplies a fallback if the shell does not report a title. A name you set in the [workspace sidebar](./workspace-terminals.md) takes precedence. Remote shells ignore this fallback.
+
 ## Working Directory
 
-Control where new terminals start:
+Under **Terminal → Environment**, set **Working Directory** for new terminals. QMR Zed uses the active project's setting, falling back to the first project if no project is active. An explicit folder, such as **Open in Terminal**, or a restored session's recorded folder takes precedence.
 
 | Value                                         | Behavior                                                                                                          |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -53,7 +57,7 @@ Control where new terminals start:
 | `"current_project_directory"`                 | Uses the current file's project directory (default)                                                               |
 | `"first_project_directory"`                   | Uses the first project in your workspace                                                                          |
 | `"always_home"`                               | Always starts in your home directory                                                                              |
-| `{ "always": { "directory": "~/projects" } }` | Always starts in a specific directory                                                                             |
+| `{ "always": { "directory": "~/projects" } }` | Uses a shell-expanded local folder. Remote shells use their own default folder                                    |
 
 ```json [settings]
 {

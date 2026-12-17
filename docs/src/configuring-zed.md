@@ -18,9 +18,14 @@ To open it:
 - Press {#kb zed::OpenSettings}
 - Or run {#action zed::OpenSettings} from the command palette
 
-As you type in the search box, matching settings appear with descriptions and controls to modify them. Changes save automatically to your settings file.
+Search by name, description or JSON key. Prefix a key with # to match a path, such as `#terminal.shell`. The Settings Editor saves changes to the selected file.
 
-> **Note:** Not all settings are available in the Settings Editor yet. Some advanced options, like language formatters, require editing the JSON file directly.
+- Select **User** for global preferences or a project for its `.zed/settings.json`. A project inherits settings even before you create the file. If a subdirectory has its own settings, you can select it separately. Set file scanning rules and terminal preferences at the project root. Subdirectories can override editor settings and read-only file patterns.
+- Use the reset arrow to remove an override from the selected file and inherit the value again. If a platform, release channel or active profile overrides a setting, the editor names that source and keeps your edits in the base file.
+- Open **Languages & Tools**, then choose **Configure** next to a language to edit only that language. Search for `#languages.Rust.tab_size` to find the Rust configuration. Use `#tab_size` for the shared value.
+- For lists, maps and other structured values, choose **Edit in settings.json**. QMR Zed selects the value if it exists. Otherwise, it takes you to the nearest existing object and offers to copy the key. Opening the file does not add the setting.
+
+For example, on the [Network page in Windows](./images/settings-network.png), you can switch **Read SSH Config** on or off directly. Choose **Edit in settings.json** next to **SSH Connections** to edit individual hosts.
 
 ## Settings Files
 
@@ -53,7 +58,7 @@ Project settings take precedence over user settings for that project only.
 
 You can also add settings files in subdirectories for more granular control.
 
-**Limitation:** Not all settings can be set at the project level. Settings that affect the editor globally (like `theme` or `vim_mode`) only work in user settings. Project settings are limited to editor behavior and language tooling options like `tab_size`, `formatter`, and `format_on_save`.
+**Limitation:** Not all settings can be set at the project level. Settings that affect the editor globally (like `theme` or `vim_mode`) only work in user settings. Projects can configure editor behavior, language tools, file scanning and [terminal settings](./terminal.md#working-directory). Some project settings require a trusted project.
 
 ## How Settings Merge
 
@@ -63,7 +68,9 @@ Settings are applied in layers:
 2. **User settings** — Your global preferences
 3. **Project settings** — Project-specific overrides
 
-Later layers override earlier ones. For object settings (like `terminal`), properties merge rather than replace entirely.
+Later layers override earlier ones. For object settings like `terminal`, properties merge rather than replace the whole object.
+
+Within user settings, QMR Zed applies the current release channel, then the platform (`windows`, `linux` or `macos`), then the active settings profile. A profile with `"base": "default"` skips your user settings and their channel and platform overrides. The Settings Editor shows the base value and identifies the active override. Edit **General → Scoped Settings** to change an override instead.
 
 ## Per-file Settings
 
@@ -71,7 +78,7 @@ QMR Zed has some compatibility support for Emacs and Vim [modelines](./modelines
 
 ## Per-Release Channel Overrides
 
-Use different settings for Stable, Preview, or Nightly builds by adding top-level channel keys:
+Use top-level channel keys to apply settings to specific builds: `stable`, `preview`, `nightly` or `dev`.
 
 ```json [settings]
 {
@@ -93,7 +100,7 @@ With this configuration:
 - **Preview** uses Catppuccin Mocha with vim mode off
 - **Nightly** uses Rosé Pine with vim mode on
 
-Changes made in the Settings Editor apply across all channels.
+Changes to a base value apply to all channels that do not override it.
 
 ## Settings Deep Links
 
@@ -103,9 +110,12 @@ QMR Zed supports deep links that open specific settings directly:
 qmrzed://settings/theme
 qmrzed://settings/vim_mode
 qmrzed://settings/buffer_font_size
+qmrzed://settings/terminal.shell.with_arguments.program
+qmrzed://settings/languages.Rust.format_on_save
+qmrzed://settings/languages.C%23.tab_size
 ```
 
-Use `qmrzed-preview://` for a preview build. QMR Zed doesn't register the upstream editor's protocol.
+Hover over a setting and choose **Copy Link** to use the current build's protocol. For example, Preview uses `qmrzed-preview://`. The link includes the language for a language-specific setting. QMR Zed still reads legacy `zed://` links but does not register that protocol.
 
 ## Example Configuration
 

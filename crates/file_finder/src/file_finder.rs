@@ -159,10 +159,8 @@ impl FileFinder {
         })
     }
 
-    /// The query to pre-fill the finder with from the user's latest selection,
-    /// when `prefill_query_from_selection` is enabled. The focused pane's item
-    /// (e.g. a terminal in a dock) is consulted before the active center pane's
-    /// item, so the selection next to the focus wins.
+    /// A focused panel may own a searchable item without a pane (workspace terminals).
+    /// Prefer its selection to the one in the active center pane.
     fn seed_query(
         workspace: &mut Workspace,
         window: &mut Window,
@@ -172,7 +170,7 @@ impl FileFinder {
             return None;
         }
 
-        let focused_item = workspace.focused_pane(window, cx).read(cx).active_item();
+        let focused_item = workspace.focused_panel_item(window, cx);
         let active_item = workspace
             .active_item(cx)
             .filter(|active| match &focused_item {

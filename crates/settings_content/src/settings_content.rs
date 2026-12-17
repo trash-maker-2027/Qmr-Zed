@@ -168,15 +168,40 @@ pub struct CommandPermissionRule<T> {
     pub command: T,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourcePermission {
     Allowed,
     Denied,
+    #[strum(serialize = "AskEachTime")]
     Prompt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceManagement {
     /// QMR Zed may check for, install, and update its managed binaries.
@@ -737,7 +762,7 @@ impl strum::VariantNames for BaseKeymapContent {
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
 pub struct AudioSettingsContent {
-    /// Select specific output audio device.
+    /// Audio output device for workspace terminal notifications. This does not affect the system bell.
     #[serde(rename = "experimental.output_audio_device")]
     pub output_audio_device: Option<AudioOutputDeviceName>,
 }
@@ -1207,7 +1232,7 @@ pub struct CursorShapeSettings {
 
 /// Settings specific to journaling
 #[with_fallible_options]
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
+#[derive(Default, Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 pub struct JournalSettingsContent {
     /// The path of the directory where journal entries are stored.
     ///
@@ -1219,18 +1244,32 @@ pub struct JournalSettingsContent {
     pub hour_format: Option<HourFormat>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    PartialEq,
+    Copy,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum HourFormat {
     #[default]
+    #[strum(serialize = "12-hour")]
     Hour12,
+    #[strum(serialize = "24-hour")]
     Hour24,
 }
 
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct OutlinePanelSettingsContent {
-    /// Whether to show the outline panel button in the tools navigation.
+    /// Show the Outline Panel in the title bar's More menu.
     ///
     /// Default: true
     pub button: Option<bool>,
@@ -1336,7 +1375,19 @@ pub struct IndentGuidesSettingsContent {
     pub show: Option<ShowIndentGuides>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Debug, JsonSchema, MergeFrom, Deserialize, Serialize)]
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Debug,
+    JsonSchema,
+    MergeFrom,
+    Deserialize,
+    Serialize,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LineIndicatorFormat {
     Short,
@@ -1499,17 +1550,18 @@ pub struct SshPortForwardOption {
 
 /// Settings for configuring REPL display and behavior.
 #[with_fallible_options]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct ReplSettingsContent {
     /// Maximum number of lines to keep in REPL's scrollback buffer.
-    /// Clamped with [4, 256] range.
     ///
     /// Default: 32
+    #[schemars(range(min = 1, max = ReplSettingsContent::MAX_LINES))]
     pub max_lines: Option<usize>,
     /// Maximum number of columns to keep in REPL's scrollback buffer.
-    /// Clamped with [20, 512] range.
+    /// Zero removes the image width limit and keeps the default text width.
     ///
     /// Default: 128
+    #[schemars(range(max = ReplSettingsContent::MAX_COLUMNS))]
     pub max_columns: Option<usize>,
     /// Whether to show small single-line outputs inline instead of in a block.
     ///
@@ -1525,6 +1577,13 @@ pub struct ReplSettingsContent {
     ///
     /// Default: 0
     pub output_max_height_lines: Option<usize>,
+}
+
+impl ReplSettingsContent {
+    // A display-only terminal allocates the entire grid before receiving any output.
+    pub const MAX_LINES: usize = 256;
+    pub const MAX_COLUMNS: usize = 512;
+    pub const DEFAULT_COLUMNS: usize = 128;
 }
 
 /// Settings for configuring the which-key popup behaviour.

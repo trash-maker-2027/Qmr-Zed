@@ -1,9 +1,12 @@
 mod components;
+mod fields;
 mod page_data;
 pub mod pages;
+#[cfg(test)]
+mod settings_tests;
 
 use anyhow::{Context as _, Result};
-use editor::{Editor, EditorEvent};
+use editor::{Editor, EditorEvent, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
@@ -24,13 +27,13 @@ use settings::{
     IntoGpui, Settings, SettingsContent, SettingsStore, initial_project_settings_content,
 };
 use std::{
-    any::{Any, TypeId, type_name},
+    any::{Any, TypeId},
     cell::RefCell,
     collections::HashMap,
     num::{NonZero, NonZeroU32},
     ops::Range,
     rc::Rc,
-    sync::{Arc, LazyLock, RwLock},
+    sync::Arc,
 };
 use theme_settings::ThemeSettings;
 use ui::{
@@ -41,8 +44,8 @@ use ui::{
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
 use workspace::{
-    AppState, MultiWorkspace, OpenOptions, OpenVisible, Workspace, WorkspaceSettings,
-    client_side_decorations,
+    AppState, MultiWorkspace, Toast, Workspace, WorkspaceSettings, client_side_decorations,
+    notifications::NotificationId,
 };
 use zed_actions::{
     OpenProjectSettings, OpenSettings, OpenSettingsAt, OpenSettingsAtTarget, OpenSettingsPage,
@@ -52,6 +55,7 @@ use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
     SettingsSectionHeader, font_picker, icon_theme_picker, text_field_a11y_state, theme_picker,
 };
+use crate::fields::{AnySettingField, FieldControl, FieldState, JsonSetting, SettingField};
 use crate::pages::render_output_audio_device_dropdown;
 
 const NAVBAR_CONTAINER_TAB_INDEX: isize = 0;
@@ -102,173 +106,11 @@ actions!(
 #[action(namespace = settings_editor)]
 struct FocusFile(pub u32);
 
-struct SettingField<T: 'static> {
-    pick: fn(&SettingsContent) -> Option<&T>,
-    write: fn(&mut SettingsContent, Option<T>, &App),
-    /// A json-path-like string that gives a unique-ish string that identifies
-    /// where in the JSON the setting is defined.
-    ///
-    /// The syntax is `jq`-like, but modified slightly to be URL-safe (and
-    /// without the leading dot), e.g. `foo.bar`.
-    ///
-    /// They are URL-safe (this is important since links are the main use-case
-    /// for these paths).
-    ///
-    /// There are a couple of special cases:
-    /// - discrimminants are represented with a trailing `$`, for example
-    /// `terminal.working_directory$`. This is to distinguish the discrimminant
-    /// setting (i.e. the setting that changes whether the value is a string or
-    /// an object) from the setting in the case that it is a string.
-    /// - language-specific settings begin `languages.$(language)`. Links
-    /// targeting these settings should take the form `languages/Rust/...`, for
-    /// example, but are not currently supported.
-    json_path: Option<&'static str>,
-}
-
-impl<T: 'static> Clone for SettingField<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-// manual impl because derive puts a Copy bound on T, which is inaccurate in our case
-impl<T: 'static> Copy for SettingField<T> {}
-
-/// Helper for unimplemented settings, used in combination with `SettingField::unimplemented`
-/// to keep the setting around in the UI with valid pick and write implementations, but don't actually try to render it.
-/// TODO(settings_ui): In non-dev builds (`#[cfg(not(debug_assertions))]`) make this render as edit-in-json
-#[derive(Clone, Copy)]
-struct UnimplementedSettingField;
-
-impl PartialEq for UnimplementedSettingField {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl<T: 'static> SettingField<T> {
-    /// Helper for settings with types that are not yet implemented.
-    #[allow(unused)]
-    fn unimplemented(self) -> SettingField<UnimplementedSettingField> {
-        SettingField {
-            pick: |_| Some(&UnimplementedSettingField),
-            write: |_, _, _| unreachable!(),
-            json_path: self.json_path,
-        }
-    }
-}
-
-trait AnySettingField {
-    fn as_any(&self) -> &dyn Any;
-    fn type_name(&self) -> &'static str;
-    fn type_id(&self) -> TypeId;
-    // Returns the file this value was set in and true, or File::Default and false to indicate it was not found in any file (missing default)
-    fn file_set_in(&self, file: SettingsUiFile, cx: &App) -> (settings::SettingsFile, bool);
-    fn reset_to_default_fn(
-        &self,
-        current_file: &SettingsUiFile,
-        file_set_in: &settings::SettingsFile,
-        cx: &App,
-    ) -> Option<Box<dyn Fn(&mut Window, &mut App)>>;
-
-    fn json_path(&self) -> Option<&'static str>;
-}
-
-impl<T: PartialEq + Clone + Send + Sync + 'static> AnySettingField for SettingField<T> {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn type_name(&self) -> &'static str {
-        type_name::<T>()
-    }
-
-    fn type_id(&self) -> TypeId {
-        TypeId::of::<T>()
-    }
-
-    fn file_set_in(&self, file: SettingsUiFile, cx: &App) -> (settings::SettingsFile, bool) {
-        let (file, value) = cx
-            .global::<SettingsStore>()
-            .get_value_from_file(file.to_settings(), self.pick);
-        return (file, value.is_some());
-    }
-
-    fn reset_to_default_fn(
-        &self,
-        current_file: &SettingsUiFile,
-        file_set_in: &settings::SettingsFile,
-        cx: &App,
-    ) -> Option<Box<dyn Fn(&mut Window, &mut App)>> {
-        if file_set_in == &settings::SettingsFile::Default {
-            return None;
-        }
-        if file_set_in != &current_file.to_settings() {
-            return None;
-        }
-        let this = *self;
-        let store = SettingsStore::global(cx);
-        let default_value = (this.pick)(store.raw_default_settings());
-        let is_default = store
-            .get_content_for_file(file_set_in.clone())
-            .map_or(None, this.pick)
-            == default_value;
-        if is_default {
-            return None;
-        }
-        let current_file = current_file.clone();
-
-        return Some(Box::new(move |window, cx| {
-            let store = SettingsStore::global(cx);
-            let default_value = (this.pick)(store.raw_default_settings());
-            let is_set_somewhere_other_than_default = store
-                .get_value_up_to_file(current_file.to_settings(), this.pick)
-                .0
-                != settings::SettingsFile::Default;
-            let value_to_set = if is_set_somewhere_other_than_default {
-                default_value.cloned()
-            } else {
-                None
-            };
-            update_settings_file(
-                current_file.clone(),
-                None,
-                window,
-                cx,
-                move |settings, app| {
-                    (this.write)(settings, value_to_set, app);
-                },
-            )
-            // todo(settings_ui): Don't log err
-            .log_err();
-        }));
-    }
-
-    fn json_path(&self) -> Option<&'static str> {
-        self.json_path
-    }
-}
+type RenderControl = dyn Fn(Box<dyn Any>, &SettingItem, &mut Window, &mut App) -> AnyElement;
 
 #[derive(Default, Clone)]
 struct SettingFieldRenderer {
-    renderers: Rc<
-        RefCell<
-            HashMap<
-                TypeId,
-                Box<
-                    dyn Fn(
-                        &SettingsWindow,
-                        &SettingItem,
-                        SettingsUiFile,
-                        Option<&SettingsFieldMetadata>,
-                        bool,
-                        &mut Window,
-                        &mut Context<SettingsWindow>,
-                    ) -> Stateful<Div>,
-                >,
-            >,
-        >,
-    >,
+    renderers: Rc<RefCell<HashMap<TypeId, Box<RenderControl>>>>,
 }
 
 impl Global for SettingFieldRenderer {}
@@ -277,8 +119,7 @@ impl SettingFieldRenderer {
     fn add_basic_renderer<T: 'static>(
         &mut self,
         render_control: impl Fn(
-            SettingField<T>,
-            SettingsUiFile,
+            FieldControl<T>,
             Option<&SettingsFieldMetadata>,
             &'static str,
             &'static str,
@@ -287,90 +128,22 @@ impl SettingFieldRenderer {
         ) -> AnyElement
         + 'static,
     ) -> &mut Self {
-        self.add_renderer(
-            move |settings_window: &SettingsWindow,
-                  item: &SettingItem,
-                  field: SettingField<T>,
-                  settings_file: SettingsUiFile,
-                  metadata: Option<&SettingsFieldMetadata>,
-                  sub_field: bool,
-                  window: &mut Window,
-                  cx: &mut Context<SettingsWindow>| {
-                let control = render_control(
-                    field,
-                    settings_file.clone(),
-                    metadata,
+        self.renderers.borrow_mut().insert(
+            TypeId::of::<FieldControl<T>>(),
+            Box::new(move |control, item, window, cx| {
+                let field = control
+                    .downcast::<FieldControl<T>>()
+                    .expect("renderer is keyed by its control type");
+                render_control(
+                    *field,
+                    item.metadata.as_deref(),
                     i18n::static_text(item.title, cx),
                     i18n::static_text(item.description, cx),
                     window,
                     cx,
-                );
-                render_settings_item(settings_window, item, settings_file, control, sub_field, cx)
-            },
-        )
-    }
-
-    fn add_renderer<T: 'static>(
-        &mut self,
-        renderer: impl Fn(
-            &SettingsWindow,
-            &SettingItem,
-            SettingField<T>,
-            SettingsUiFile,
-            Option<&SettingsFieldMetadata>,
-            bool,
-            &mut Window,
-            &mut Context<SettingsWindow>,
-        ) -> Stateful<Div>
-        + 'static,
-    ) -> &mut Self {
-        self.add_renderer_erased(
-            TypeId::of::<T>(),
-            Box::new(
-                move |settings_window: &SettingsWindow,
-                      item: &SettingItem,
-                      settings_file: SettingsUiFile,
-                      metadata: Option<&SettingsFieldMetadata>,
-                      sub_field: bool,
-                      window: &mut Window,
-                      cx: &mut Context<SettingsWindow>| {
-                    let field = *item
-                        .field
-                        .as_ref()
-                        .as_any()
-                        .downcast_ref::<SettingField<T>>()
-                        .unwrap();
-                    renderer(
-                        settings_window,
-                        item,
-                        field,
-                        settings_file,
-                        metadata,
-                        sub_field,
-                        window,
-                        cx,
-                    )
-                },
-            ),
-        )
-    }
-
-    fn add_renderer_erased(
-        &mut self,
-        key: TypeId,
-        renderer: Box<
-            dyn Fn(
-                &SettingsWindow,
-                &SettingItem,
-                SettingsUiFile,
-                Option<&SettingsFieldMetadata>,
-                bool,
-                &mut Window,
-                &mut Context<SettingsWindow>,
-            ) -> Stateful<Div>,
-        >,
-    ) -> &mut Self {
-        self.renderers.borrow_mut().insert(key, renderer);
+                )
+            }),
+        );
         self
     }
 }
@@ -415,6 +188,7 @@ struct SettingsFieldMetadata {
     display_clear_button: bool,
     confirm_on_focus_out: bool,
     treat_missing_text_as_empty: bool,
+    number_range: Option<(f64, Option<f64>)>,
 }
 
 pub fn init(cx: &mut App) {
@@ -470,30 +244,6 @@ pub fn init(cx: &mut App) {
 
 fn init_renderers(cx: &mut App) {
     cx.default_global::<SettingFieldRenderer>()
-        .add_renderer::<UnimplementedSettingField>(
-            |settings_window, item, _, settings_file, _, sub_field, _, cx| {
-                render_settings_item(
-                    settings_window,
-                    item,
-                    settings_file,
-                    Button::localized("open-in-settings-file", "Edit in settings.json")
-                        .style(ButtonStyle::Outlined)
-                        .size(ButtonSize::Medium)
-                        .tab_index(0_isize)
-                        .tooltip(Tooltip::localized_for_action_title_in(
-                            "Edit in settings.json",
-                            &OpenCurrentFile,
-                            &settings_window.focus_handle,
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_current_settings_file(window, cx);
-                        }))
-                        .into_any_element(),
-                    sub_field,
-                    cx,
-                )
-            },
-        )
         .add_basic_renderer::<bool>(render_toggle_button)
         .add_basic_renderer::<String>(render_text_field)
         .add_basic_renderer::<SharedString>(render_text_field)
@@ -528,7 +278,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::GitHunkStyleSetting>(render_dropdown)
         .add_basic_renderer::<settings::GitDiffBaseSetting>(render_dropdown)
         .add_basic_renderer::<settings::GitPathStyle>(render_dropdown)
-        .add_basic_renderer::<settings::InlineBlameLocation>(render_dropdown)
         .add_basic_renderer::<settings::DiagnosticSeverityContent>(render_dropdown)
         .add_basic_renderer::<settings::SeedQuerySetting>(render_dropdown)
         .add_basic_renderer::<settings::DoubleClickInMultibuffer>(render_dropdown)
@@ -617,11 +366,21 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::DocumentSymbols>(render_dropdown)
         .add_basic_renderer::<settings::AudioOutputDeviceName>(render_output_audio_device_dropdown)
         .add_basic_renderer::<settings::TerminalBell>(render_dropdown)
+        .add_basic_renderer::<settings::ResourcePermission>(render_dropdown)
+        .add_basic_renderer::<settings::ResourceManagement>(render_dropdown)
+        .add_basic_renderer::<settings::LineIndicatorFormat>(render_dropdown)
+        .add_basic_renderer::<settings::UiDensity>(render_dropdown)
+        .add_basic_renderer::<settings::ModalWidthContent>(render_dropdown)
+        .add_basic_renderer::<settings::DirenvSettings>(render_dropdown)
+        .add_basic_renderer::<settings::HourFormat>(render_dropdown)
+        .add_basic_renderer::<page_data::BuildkitPreference>(render_dropdown)
+        .add_basic_renderer::<page_data::PreviewThemeMode>(render_dropdown)
+        .add_basic_renderer::<Vec<settings::DockPosition>>(render_linked_docks)
         // please semicolon stay on next line
         ;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsFileTarget {
     User,
     Project(WorktreeId),
@@ -663,7 +422,9 @@ fn select_settings_file_target(
         .iter()
         .position(|(file, _)| match target_file {
             SettingsFileTarget::User => matches!(file, SettingsUiFile::User),
-            SettingsFileTarget::Project(worktree_id) => file.worktree_id() == Some(worktree_id),
+            SettingsFileTarget::Project(worktree_id) => {
+                matches!(file, SettingsUiFile::Project((id, path)) if *id == worktree_id && path.is_empty())
+            }
         });
     if let Some(file_index) = file_index {
         settings_window.change_file(file_index, window, cx);
@@ -717,57 +478,18 @@ fn open_settings_editor_at_target(
     workspace_handle: Option<WindowHandle<MultiWorkspace>>,
     cx: &mut App,
 ) {
-    /// Assumes a settings GUI window is already open
-    fn open_path(
-        path: &str,
-        settings_window: &mut SettingsWindow,
-        window: &mut Window,
-        cx: &mut Context<SettingsWindow>,
-    ) {
-        if path.starts_with("languages.$(language)") {
-            log::error!("language-specific settings links are not currently supported");
-            return;
-        }
-
-        let query = format!("#{path}");
-        let indices = settings_window.filter_by_json_path(&query);
-
-        settings_window.opening_link = true;
-        settings_window.search_bar.update(cx, |editor, cx| {
-            editor.set_text(query.clone(), window, cx);
-        });
-        settings_window.apply_match_indices(indices.iter().copied(), &query);
-
-        if indices.len() == 1
-            && let Some(search_index) = settings_window.search_index.as_ref()
-        {
-            let SearchKeyLUTEntry {
-                page_index,
-                item_index,
-                header_index,
-                ..
-            } = search_index.key_lut[indices[0]];
-            let page = &settings_window.pages[page_index];
-            let item = &page.items[item_index];
-
-            if settings_window.filter_table[page_index][item_index]
-                && let SettingsPageItem::SubPageLink(link) = item
-                && let SettingsPageItem::SectionHeader(header) = page.items[header_index]
-            {
-                settings_window.push_sub_page(link.clone(), SharedString::from(header), window, cx);
-            }
-        }
-
-        cx.notify();
-    }
-
     let path = path.map(ToOwned::to_owned);
     open_settings_editor_with(workspace_handle, cx, move |settings_window, window, cx| {
         if let Some(target_file) = target_file {
             select_settings_file_target(target_file, settings_window, window, cx);
         }
         if let Some(path) = path {
-            open_path(&path, settings_window, window, cx);
+            if target_file.is_none()
+                && let Some(target) = settings_window.fallback_target_for_path(&path)
+            {
+                select_settings_file_target(target, settings_window, window, cx);
+            }
+            settings_window.open_path(&path, window, cx);
         } else if target_file.is_some() {
             cx.notify();
         }
@@ -905,26 +627,6 @@ fn open_settings_editor_with(
     });
 }
 
-/// The current sub page path that is selected.
-/// If this is empty the selected page is rendered,
-/// otherwise the last sub page gets rendered.
-///
-/// Global so that `pick` and `write` callbacks can access it
-/// and use it to dynamically render sub pages (e.g. for language settings)
-static ACTIVE_LANGUAGE: LazyLock<RwLock<Option<SharedString>>> =
-    LazyLock::new(|| RwLock::new(Option::None));
-
-fn active_language() -> Option<SharedString> {
-    ACTIVE_LANGUAGE
-        .read()
-        .ok()
-        .and_then(|language| language.clone())
-}
-
-fn active_language_mut() -> Option<std::sync::RwLockWriteGuard<'static, Option<SharedString>>> {
-    ACTIVE_LANGUAGE.write().ok()
-}
-
 pub struct SettingsWindow {
     title_bar: Option<Entity<PlatformTitleBar>>,
     original_window: Option<WindowHandle<MultiWorkspace>>,
@@ -936,6 +638,7 @@ pub struct SettingsWindow {
     opening_link: bool,
     search_bar: Entity<Editor>,
     search_task: Option<Task<()>>,
+    language_observer: Option<Task<()>>,
     /// Cached settings file buffers to avoid repeated disk I/O on each settings change
     project_setting_file_buffers: HashMap<ProjectPath, Entity<Buffer>>,
     /// Index into navbar_entries
@@ -957,7 +660,7 @@ pub struct SettingsWindow {
     list_state: ListState,
     bottom_spacer_height: Pixels,
 
-    last_copied_link_path: Option<&'static str>,
+    last_copied_link_path: Option<SharedString>,
 }
 
 struct SearchDocument {
@@ -969,13 +672,15 @@ struct SearchIndex {
     documents: Vec<SearchDocument>,
     fuzzy_match_candidates: Vec<StringMatchCandidate>,
     key_lut: Vec<SearchKeyLUTEntry>,
+    language_fields: HashMap<&'static str, FileMask>,
 }
 
 struct SearchKeyLUTEntry {
     page_index: usize,
     header_index: usize,
     item_index: usize,
-    json_path: Option<&'static str>,
+    json_path: Option<SharedString>,
+    child_paths: Vec<&'static str>,
 }
 
 struct SubPage {
@@ -986,29 +691,10 @@ struct SubPage {
 
 impl SubPage {
     fn new(link: SubPageLink, section_header: SharedString) -> Self {
-        if link.r#type == SubPageType::Language
-            && let Some(mut active_language_global) = active_language_mut()
-        {
-            active_language_global.replace(link.title.clone());
-        }
-
         SubPage {
             link,
             section_header,
             scroll_handle: ScrollHandle::new(),
-        }
-    }
-}
-
-impl Drop for SubPage {
-    fn drop(&mut self) {
-        if self.link.r#type == SubPageType::Language
-            && let Some(mut active_language_global) = active_language_mut()
-            && active_language_global
-                .as_ref()
-                .is_some_and(|language_name| language_name == &self.link.title)
-        {
-            active_language_global.take();
         }
     }
 }
@@ -1058,6 +744,16 @@ impl std::fmt::Debug for SettingsPageItem {
 }
 
 impl SettingsPageItem {
+    fn files(&self) -> Option<FileMask> {
+        match self {
+            Self::SectionHeader(_) => None,
+            Self::SettingItem(item) => Some(item.files),
+            Self::DynamicItem(item) => Some(item.discriminant.files),
+            Self::SubPageLink(link) => Some(link.files),
+            Self::ActionLink(link) => Some(link.files),
+        }
+    }
+
     fn header_text(&self) -> Option<&'static str> {
         match self {
             SettingsPageItem::SectionHeader(header) => Some(header),
@@ -1091,56 +787,74 @@ impl SettingsPageItem {
              sub_field: bool,
              cx: &mut Context<SettingsWindow>| {
                 let renderer = cx.default_global::<SettingFieldRenderer>().clone();
-                let (_, found) = setting_item.field.file_set_in(file.clone(), cx);
-
+                let field_type = setting_item.field.control_type();
+                let mut field =
+                    setting_item
+                        .field
+                        .resolve(&file, settings_window.current_language(), cx);
+                // Required members of a tagged setting (theme.dark, shell.program,
+                // etc.) cannot be removed independently. Other dependent controls
+                // such as git.enable_status have their own reset action.
+                if sub_field
+                    && let Self::DynamicItem(dynamic) = self
+                    && let Some(parent) = dynamic.discriminant.field.json_path()
+                    && let Some(child) = setting_item.field.json_path()
+                    && (child == parent
+                        || child
+                            .strip_prefix(parent)
+                            .is_some_and(|rest| rest.starts_with('.')))
+                {
+                    field.state.reset = None;
+                }
                 let renderers = renderer.renderers.borrow();
-
-                let field_renderer =
-                    renderers.get(&AnySettingField::type_id(setting_item.field.as_ref()));
-                let field_renderer_or_warning =
-                    field_renderer.ok_or("NO RENDERER").and_then(|renderer| {
-                        if cfg!(debug_assertions) && !found {
-                            Err("NO DEFAULT")
-                        } else {
-                            Ok(renderer)
-                        }
-                    });
-
-                let field = match field_renderer_or_warning {
-                    Ok(field_renderer) => window.with_id(item_index, |window| {
-                        field_renderer(
-                            settings_window,
-                            setting_item,
-                            file.clone(),
-                            setting_item.metadata.as_deref(),
-                            sub_field,
-                            window,
-                            cx,
-                        )
-                    }),
-                    Err(warning) => render_settings_item(
-                        settings_window,
-                        setting_item,
-                        file.clone(),
-                        Button::new("error-warning", warning)
-                            .style(ButtonStyle::Outlined)
-                            .size(ButtonSize::Medium)
-                            .start_icon(Icon::new(IconName::Debug).color(Color::Error))
-                            .tab_index(0_isize)
-                            .tooltip(Tooltip::text(setting_item.field.type_name()))
-                            .into_any_element(),
-                        sub_field,
+                let control = if field_type == TypeId::of::<JsonSetting>() {
+                    let key = setting_item.field.json_path().unwrap_or_default();
+                    let language = settings_window
+                        .current_language()
+                        .filter(|_| setting_item.field.is_language());
+                    let keys = json_key_path(key, language.map(AsRef::as_ref));
+                    let label = i18n::format(
+                        "Open in settings.json: {path}",
+                        &[("path", &keys.join("."))],
                         cx,
-                    ),
+                    );
+                    Button::localized("open-in-settings-file", "Edit in settings.json")
+                        .style(ButtonStyle::Outlined)
+                        .size(ButtonSize::Medium)
+                        .tab_index(0_isize)
+                        .aria_label(label.clone())
+                        .tooltip(Tooltip::text(label))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_settings_json(Some(keys.clone()), window, cx);
+                        }))
+                        .into_any_element()
+                } else if let Some(render) = renderers.get(&field_type) {
+                    let id = settings_window.control_id(setting_item);
+                    window.with_id(id, |window| render(field.control, setting_item, window, cx))
+                } else {
+                    log::error!(
+                        "Missing settings control for {}",
+                        setting_item.field.type_name()
+                    );
+                    Label::localized("No renderer available")
+                        .color(Color::Error)
+                        .into_any_element()
                 };
+                let field = render_settings_item(
+                    settings_window,
+                    setting_item,
+                    field.state,
+                    control,
+                    sub_field,
+                    window,
+                    cx,
+                );
 
-                let field = if padding {
+                if padding {
                     field.map(apply_padding)
                 } else {
                     field
-                };
-
-                (field, field_renderer_or_warning.is_ok())
+                }
             };
 
         match self {
@@ -1149,8 +863,7 @@ impl SettingsPageItem {
                     .into_any_element()
             }
             SettingsPageItem::SettingItem(setting_item) => {
-                let (field_with_padding, _) =
-                    render_setting_item_inner(setting_item, true, false, cx);
+                let field_with_padding = render_setting_item_inner(setting_item, true, false, cx);
 
                 v_flex()
                     .group("setting-item")
@@ -1193,11 +906,15 @@ impl SettingsPageItem {
                                 ),
                         )
                         .child(
-                            Button::new(
+                            Button::localized(
                                 ("sub-page".into(), sub_page_link.title.clone()),
                                 "Configure",
                             )
-                            .aria_label(format!("Configure {}", sub_page_link.title))
+                            .aria_label(i18n::format(
+                                "Configure {name}",
+                                &[("name", &sub_page_link.title)],
+                                cx,
+                            ))
                             .tab_index(0_isize)
                             .end_icon(
                                 Icon::new(IconName::ChevronRight)
@@ -1236,7 +953,7 @@ impl SettingsPageItem {
                         )
                         .child(render_settings_item_link(
                             sub_page_link.title.clone(),
-                            sub_page_link.json_path,
+                            sub_page_link.json_path.clone(),
                             false,
                             settings_window,
                             cx,
@@ -1244,21 +961,16 @@ impl SettingsPageItem {
                 )
                 .when(bottom_border, |this| this.child(Divider::horizontal()))
                 .into_any_element(),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: discriminant_setting_item,
-                pick_discriminant,
-                fields,
-            }) => {
-                let file = file.to_settings();
+            SettingsPageItem::DynamicItem(dynamic) => {
                 let discriminant = SettingsStore::global(cx)
-                    .get_value_from_file(file, *pick_discriminant)
+                    .get_value_from_file(file.to_settings(), cx, dynamic.pick_discriminant)
                     .1;
-
-                let (discriminant_element, rendered_ok) =
-                    render_setting_item_inner(discriminant_setting_item, true, false, cx);
-
-                let has_sub_fields =
-                    rendered_ok && discriminant.is_some_and(|d| !fields[d].is_empty());
+                let discriminant_element =
+                    render_setting_item_inner(&dynamic.discriminant, true, false, cx);
+                let sub_fields = discriminant.and_then(|index| dynamic.fields.get(index));
+                let has_sub_fields = sub_fields.is_some_and(|fields| !fields.is_empty());
+                let query = settings_window.search_bar.read(cx).text(cx);
+                let hint = dynamic.inactive_hint(canonical_path(&query), discriminant, cx);
 
                 let mut content = v_flex()
                     .id("dynamic-item")
@@ -1268,19 +980,25 @@ impl SettingsPageItem {
                             .px_8()
                             .child(discriminant_element.when(has_sub_fields, |this| this.pb_4())),
                     )
+                    .when_some(hint, |this, message| {
+                        this.child(
+                            div().px_8().pb_3().child(
+                                Label::new(message)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        )
+                    })
                     .when(!has_sub_fields && bottom_border, |this| {
                         this.child(h_flex().px_8().child(Divider::horizontal()))
                     });
 
-                if rendered_ok {
-                    let discriminant =
-                        discriminant.expect("This should be Some if rendered_ok is true");
-                    let sub_fields = &fields[discriminant];
+                if let Some(sub_fields) = sub_fields {
                     let sub_field_count = sub_fields.len();
 
                     for (index, field) in sub_fields.iter().enumerate() {
                         let is_last_sub_field = index == sub_field_count - 1;
-                        let (raw_field, _) = render_setting_item_inner(field, false, true, cx);
+                        let raw_field = render_setting_item_inner(field, false, true, cx);
 
                         content = content.child(
                             raw_field
@@ -1329,7 +1047,7 @@ impl SettingsPageItem {
                                 ),
                         )
                         .child(
-                            Button::new(
+                            Button::localized(
                                 ("action-link".into(), action_link.title.clone()),
                                 action_link.button_text.clone(),
                             )
@@ -1359,45 +1077,61 @@ impl SettingsPageItem {
 ///
 /// Renders title + description on the left, control on the right, with
 /// optional reset button and copy-link icon.
-fn render_settings_item_layout(
+fn render_settings_item(
     settings_window: &SettingsWindow,
-    title: &'static str,
-    description: &'static str,
+    setting_item: &SettingItem,
+    state: FieldState,
     control: AnyElement,
-    reset_fn: Option<Box<dyn Fn(&mut Window, &mut App)>>,
-    modified_in: Option<String>,
-    json_path: Option<&'static str>,
     sub_field: bool,
+    window: &Window,
     cx: &mut Context<'_, SettingsWindow>,
 ) -> Stateful<Div> {
+    let compact = window.viewport_size().width < SIDEBAR_WIDTH + window.rem_size() * 36.;
+    let file = &settings_window.current_file;
+    let title = setting_item.title;
+    let description = setting_item.description;
+    let json_path = settings_window.field_path(setting_item);
+    let modified_in = state
+        .source
+        .and_then(SettingsUiFile::from_settings)
+        .filter(|source| source != file)
+        .and_then(|source| settings_window.display_name(&source, cx));
     // Note: the row itself is intentionally not exposed as a labeled group.
     // Each control names and describes itself (via the setting title and
     // description), so adding a group with the same label here would make
     // screen readers announce the setting name twice.
     h_flex()
-        .id(title)
+        .id(settings_window.control_id(setting_item))
         .min_w_0()
         .justify_between()
+        .flex_wrap()
+        .gap_x_3()
+        .gap_y_2()
         .child(
             v_flex()
                 .relative()
-                .w_full()
-                .max_w_2_3()
-                .min_w_0()
+                .flex_1()
+                .min_w_48()
+                .when(!compact, |this| this.max_w_2_3())
                 .child(
                     h_flex()
                         .w_full()
                         .gap_1()
                         .child(Label::localized(SharedString::new_static(title)))
-                        .when_some(reset_fn, |this, reset_to_default| {
+                        .when_some(state.reset, |this, remove_override| {
                             this.child(
                                 IconButton::new("reset-to-default-btn", IconName::Undo)
                                     .icon_color(Color::Muted)
                                     .icon_size(IconSize::Small)
-                                    .aria_label(i18n::text("Reset to Default", cx))
-                                    .tooltip(Tooltip::localized_text("Reset to Default"))
+                                    .aria_label(i18n::text(
+                                        "Remove this setting and inherit its value",
+                                        cx,
+                                    ))
+                                    .tooltip(Tooltip::localized_text(
+                                        "Remove this setting and inherit its value",
+                                    ))
                                     .on_click(move |_, window, cx| {
-                                        reset_to_default(window, cx);
+                                        remove_override(window, cx);
                                     }),
                             )
                         })
@@ -1413,6 +1147,17 @@ fn render_settings_item_layout(
                             )
                         }),
                 )
+                .when_some(state.overridden_by, |this, scope| {
+                    this.child(
+                        Label::new(i18n::format(
+                            "Overridden by {scope}. Editing the base value.",
+                            &[("scope", &scope)],
+                            cx,
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Warning),
+                    )
+                })
                 .child(
                     Label::localized(SharedString::new_static(description))
                         .size(LabelSize::Small)
@@ -1421,7 +1166,7 @@ fn render_settings_item_layout(
                 ),
         )
         .child(control)
-        .when(settings_window.sub_page_stack.is_empty(), |this| {
+        .when(json_path.is_some(), |this| {
             this.child(render_settings_item_link(
                 description,
                 json_path,
@@ -1432,45 +1177,42 @@ fn render_settings_item_layout(
         })
 }
 
-fn render_settings_item(
-    settings_window: &SettingsWindow,
-    setting_item: &SettingItem,
-    file: SettingsUiFile,
-    control: AnyElement,
-    sub_field: bool,
-    cx: &mut Context<'_, SettingsWindow>,
-) -> Stateful<Div> {
-    let (found_in_file, _) = setting_item.field.file_set_in(file.clone(), cx);
-    let file_set_in = SettingsUiFile::from_settings(found_in_file.clone());
-
-    let reset_fn = if sub_field {
-        None
-    } else {
-        setting_item
-            .field
-            .reset_to_default_fn(&file, &found_in_file, cx)
-    };
-
-    let modified_in = file_set_in
-        .filter(|f| f != &file)
-        .and_then(|f| settings_window.display_name(&f, cx));
-
-    render_settings_item_layout(
-        settings_window,
-        setting_item.title,
-        setting_item.description,
-        control,
-        reset_fn,
-        modified_in,
-        setting_item.field.json_path(),
-        sub_field,
-        cx,
+fn settings_link(channel: ReleaseChannel, path: &str) -> String {
+    format!(
+        "{}://settings/{}",
+        channel.url_scheme(),
+        urlencoding::encode(path)
     )
+}
+
+fn canonical_path(path: &str) -> &str {
+    let path = path.strip_prefix('#').unwrap_or(path);
+    let path = path.strip_prefix("languages.$(language).").unwrap_or(path);
+    match path.trim_end_matches('$') {
+        "session.trust_all_projects" => "session.trust_all_worktrees",
+        "preview_channel_settings" => "preview",
+        "settings_profiles" => "profiles",
+        "file_type_associations" => "file_types",
+        "prettier.options" => "prettier",
+        "icon_theme$string" => "icon_theme",
+        "editor.search.center_on_match" => "search.center_on_match",
+        "editor.search.search_on_type" => "search.search_on_type",
+        "editor.completion_menu_scrollbar" => "completion_menu_scrollbar",
+        "editor.completion_detail_alignment" => "completion_detail_alignment",
+        "editor.completion_menu_item_kind" => "completion_menu_item_kind",
+        "editor.middle_click_paste" => "middle_click_paste",
+        "jsx_tag_auto_close" => "jsx_tag_auto_close.enabled",
+        "terminal.shell.args" => "terminal.shell.with_arguments.args",
+        "terminal.shell.title_override" => "terminal.shell.with_arguments.title_override",
+        "terminal.working_directory.always" => "terminal.working_directory.always.directory",
+        "git.inline_blame.location" => "git.inline_blame.enabled",
+        path => path,
+    }
 }
 
 fn render_settings_item_link(
     id: impl Into<ElementId>,
-    json_path: Option<&'static str>,
+    json_path: Option<SharedString>,
     sub_field: bool,
     settings_window: &SettingsWindow,
     cx: &mut Context<'_, SettingsWindow>,
@@ -1505,9 +1247,9 @@ fn render_settings_item_link(
                 .tooltip(Tooltip::localized_text("Copy Link"))
                 .when_some(json_path, |this, path| {
                     this.on_click(cx.listener(move |this, _, _, cx| {
-                        let link = format!("zed://settings/{}", path);
+                        let link = settings_link(ReleaseChannel::global(cx), &path);
                         cx.write_to_clipboard(ClipboardItem::new_string(link));
-                        this.last_copied_link_path = Some(path);
+                        this.last_copied_link_path = Some(path.clone());
                         cx.notify();
                     }))
                 }),
@@ -1524,13 +1266,45 @@ struct SettingItem {
 
 struct DynamicItem {
     discriminant: SettingItem,
+    variant_names: &'static [&'static str],
     pick_discriminant: fn(&SettingsContent) -> Option<usize>,
     fields: Vec<Vec<SettingItem>>,
 }
 
+impl DynamicItem {
+    fn inactive_hint(&self, path: &str, selected: Option<usize>, cx: &App) -> Option<SharedString> {
+        use heck::ToTitleCase as _;
+
+        if path.is_empty() || self.discriminant.field.json_path() == Some(path) {
+            return None;
+        }
+        let (index, child) = self.fields.iter().enumerate().find_map(|(index, fields)| {
+            let child = fields
+                .iter()
+                .find(|item| item.field.json_path() == Some(path))?;
+            Some((index, child))
+        })?;
+        if selected == Some(index) {
+            return None;
+        }
+        let value = i18n::text(self.variant_names.get(index)?.to_title_case(), cx);
+        Some(i18n::format(
+            "To edit {child}, set {parent} to {value}.",
+            &[
+                ("parent", i18n::static_text(self.discriminant.title, cx)),
+                ("child", i18n::static_text(child.title, cx)),
+                ("value", &value),
+            ],
+            cx,
+        ))
+    }
+}
+
 impl PartialEq for DynamicItem {
     fn eq(&self, other: &Self) -> bool {
-        self.discriminant == other.discriminant && self.fields == other.fields
+        self.discriminant == other.discriminant
+            && self.variant_names == other.variant_names
+            && self.fields == other.fields
     }
 }
 
@@ -1545,8 +1319,11 @@ impl std::fmt::Debug for FileMask {
         if self.contains(USER) {
             items.push("USER");
         }
-        if self.contains(PROJECT) {
-            items.push("LOCAL");
+        if self.contains(PROJECT_ROOT) {
+            items.push("PROJECT_ROOT");
+        }
+        if self.contains(SUBDIRECTORY) {
+            items.push("SUBDIRECTORY");
         }
         if self.contains(SERVER) {
             items.push("SERVER");
@@ -1557,7 +1334,10 @@ impl std::fmt::Debug for FileMask {
 }
 
 const USER: FileMask = FileMask(1 << 0);
-const PROJECT: FileMask = FileMask(1 << 2);
+// Worktree scanning and terminal startup only read the root settings.
+const PROJECT_ROOT: FileMask = FileMask(1 << 1);
+const SUBDIRECTORY: FileMask = FileMask(1 << 2);
+const PROJECT: FileMask = FileMask(PROJECT_ROOT.0 | SUBDIRECTORY.0);
 const SERVER: FileMask = FileMask(1 << 3);
 
 impl std::ops::BitAnd for FileMask {
@@ -1608,8 +1388,7 @@ struct SubPageLink {
     r#type: SubPageType,
     description: Option<SharedString>,
     search_aliases: &'static [&'static str],
-    /// See [`SettingField.json_path`]
-    json_path: Option<&'static str>,
+    json_path: Option<SharedString>,
     /// Whether or not the settings in this sub page are configurable in settings.json
     /// Removes the "Edit in settings.json" button from the page.
     in_json: bool,
@@ -1667,23 +1446,11 @@ impl SettingsUiFile {
         }
     }
 
-    fn is_server(&self) -> bool {
-        matches!(self, SettingsUiFile::Server(_))
-    }
-
-    fn worktree_id(&self) -> Option<WorktreeId> {
-        match self {
-            SettingsUiFile::User => None,
-            SettingsUiFile::Project((worktree_id, _)) => Some(*worktree_id),
-            SettingsUiFile::Server(_) => None,
-        }
-    }
-
     fn from_settings(file: settings::SettingsFile) -> Option<Self> {
         Some(match file {
             settings::SettingsFile::User => SettingsUiFile::User,
             settings::SettingsFile::Project(location) => SettingsUiFile::Project(location),
-            settings::SettingsFile::Server => SettingsUiFile::Server("todo: server name"),
+            settings::SettingsFile::Server => SettingsUiFile::Server("Server"),
             settings::SettingsFile::Default => return None,
             settings::SettingsFile::Global => return None,
         })
@@ -1700,13 +1467,43 @@ impl SettingsUiFile {
     fn mask(&self) -> FileMask {
         match self {
             SettingsUiFile::User => USER,
-            SettingsUiFile::Project(_) => PROJECT,
+            SettingsUiFile::Project((_, path)) if path.is_empty() => PROJECT_ROOT,
+            SettingsUiFile::Project(_) => SUBDIRECTORY,
             SettingsUiFile::Server(_) => SERVER,
         }
     }
 }
 
 impl SettingsWindow {
+    fn field_path(&self, setting: &SettingItem) -> Option<SharedString> {
+        let key = setting.field.json_path()?;
+        if setting.field.is_language()
+            && let Some(language) = self.current_language()
+        {
+            Some(format!("languages.{language}.{key}").into())
+        } else {
+            Some(SharedString::new_static(key))
+        }
+    }
+
+    fn control_id(&self, setting: &SettingItem) -> ElementId {
+        // Numeric editors and picker menus keep state across frames. Keys must
+        // distinguish the same field in two files or two language subpages.
+        let path = self.field_path(setting).unwrap_or_default();
+        (
+            setting.title.into(),
+            SharedString::from(format!("{:?}:{path}", self.current_file)),
+        )
+            .into()
+    }
+
+    fn current_language(&self) -> Option<&SharedString> {
+        self.sub_page_stack
+            .last()
+            .filter(|page| page.link.r#type == SubPageType::Language)
+            .map(|page| &page.link.title)
+    }
+
     fn new(
         original_window: Option<WindowHandle<MultiWorkspace>>,
         window: &mut Window,
@@ -1882,6 +1679,7 @@ impl SettingsWindow {
             navbar_scroll_handle: UniformListScrollHandle::default(),
             search_bar,
             search_task: None,
+            language_observer: None,
             filter_table: vec![],
             has_query: false,
             content_handles: vec![],
@@ -1913,12 +1711,64 @@ impl SettingsWindow {
         this.fetch_files(window, cx);
         this.build_ui(window, cx);
         this.build_search_index(cx);
+        this.observe_languages(window, cx);
 
         this.search_bar.update(cx, |editor, cx| {
             editor.focus_handle(cx).focus(window, cx);
         });
 
         this
+    }
+
+    fn observe_languages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changes = AppState::global(cx).languages.subscribe();
+        self.language_observer = Some(cx.spawn_in(window, async move |this, cx| {
+            while changes.next().await.is_some() {
+                if this
+                    .update_in(cx, |this, window, cx| this.refresh_languages(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn refresh_languages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .pages
+            .iter()
+            .position(|page| page.title == "Languages & Tools")
+        else {
+            return;
+        };
+        let names = all_language_names(cx);
+        let previous = self.pages[index]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SubPageLink(link) if link.r#type == SubPageType::Language => {
+                    Some(&link.title)
+                }
+                _ => None,
+            });
+        if previous.eq(&names) {
+            return;
+        }
+        if self
+            .current_language()
+            .is_some_and(|name| !names.contains(name))
+        {
+            self.sub_page_stack.clear();
+        }
+        let page = page_data::languages_and_tools_page(cx);
+        self.content_handles[index].resize_with(page.items.len(), || {
+            NonFocusableHandle::new(0, false, window, cx)
+        });
+        self.pages[index] = page;
+        self.build_search_index(cx);
+        self.reset_file_filter(cx);
+        cx.notify();
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
@@ -2086,68 +1936,119 @@ impl SettingsWindow {
     fn filter_matches_to_file(&mut self) {
         let current_file = self.current_file.mask();
         for (page, page_filter) in std::iter::zip(&self.pages, &mut self.filter_table) {
-            let mut header_index = 0;
-            let mut any_found_since_last_header = true;
-
-            for (index, item) in page.items.iter().enumerate() {
-                match item {
-                    SettingsPageItem::SectionHeader(_) => {
-                        if !any_found_since_last_header {
-                            page_filter[header_index] = false;
-                        }
-                        header_index = index;
-                        any_found_since_last_header = false;
-                    }
-                    SettingsPageItem::SettingItem(SettingItem { files, .. })
-                    | SettingsPageItem::SubPageLink(SubPageLink { files, .. })
-                    | SettingsPageItem::DynamicItem(DynamicItem {
-                        discriminant: SettingItem { files, .. },
-                        ..
-                    }) => {
-                        if !files.contains(current_file) {
-                            page_filter[index] = false;
-                        } else {
-                            any_found_since_last_header = true;
-                        }
-                    }
-                    SettingsPageItem::ActionLink(ActionLink { files, .. }) => {
-                        if !files.contains(current_file) {
-                            page_filter[index] = false;
-                        } else {
-                            any_found_since_last_header = true;
-                        }
-                    }
+            let mut section_visible = false;
+            for (item, visible) in page.items.iter().zip(page_filter).rev() {
+                if let Some(files) = item.files() {
+                    *visible &= files.contains(current_file);
+                    section_visible |= *visible;
+                } else {
+                    *visible &= section_visible;
+                    section_visible = false;
                 }
-            }
-            if let Some(last_header) = page_filter.get_mut(header_index)
-                && !any_found_since_last_header
-            {
-                *last_header = false;
             }
         }
     }
 
-    fn filter_by_json_path(&self, query: &str) -> Vec<usize> {
-        let Some(path) = query.strip_prefix('#') else {
-            return vec![];
-        };
-        let Some(search_index) = self.search_index.as_ref() else {
-            return vec![];
-        };
-        let mut indices = vec![];
-        for (index, SearchKeyLUTEntry { json_path, .. }) in search_index.key_lut.iter().enumerate()
+    fn fallback_target_for_path(&self, path: &str) -> Option<SettingsFileTarget> {
+        if self.current_file == SettingsUiFile::User {
+            return None;
+        }
+        let index = self.search_index.as_ref()?;
+        let files = self
+            .filter_by_json_path(path)
+            .into_iter()
+            .filter_map(|id| {
+                let entry = &index.key_lut[id];
+                self.pages[entry.page_index].items[entry.item_index].files()
+            })
+            .reduce(|files, other| files | other)?;
+        if files.contains(self.current_file.mask()) {
+            return None;
+        }
+        if files.contains(PROJECT_ROOT)
+            && let SettingsUiFile::Project((id, _)) = &self.current_file
         {
-            let Some(json_path) = json_path else {
-                continue;
-            };
+            return Some(SettingsFileTarget::Project(*id));
+        }
+        files.contains(USER).then_some(SettingsFileTarget::User)
+    }
 
-            if let Some(post) = json_path.strip_prefix(path)
-                && (post.is_empty() || post.starts_with('.'))
+    fn open_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<SettingsWindow>) {
+        self.search_task.take();
+        self.sub_page_stack.clear();
+        let path = canonical_path(path);
+        let query = format!("#{path}");
+        let indices = self.filter_by_json_path(&query);
+
+        if self.search_bar.read(cx).text(cx) != query {
+            self.opening_link = true;
+            self.search_bar.update(cx, |editor, cx| {
+                editor.set_text(query.clone(), window, cx);
+            });
+        }
+        self.apply_match_indices(indices.iter().copied(), &query);
+
+        if indices.len() == 1
+            && let Some(search_index) = self.search_index.as_ref()
+        {
+            let SearchKeyLUTEntry {
+                page_index,
+                item_index,
+                header_index,
+                ..
+            } = search_index.key_lut[indices[0]];
+            let page = &self.pages[page_index];
+            let item = &page.items[item_index];
+
+            if self.filter_table[page_index][item_index]
+                && let SettingsPageItem::SubPageLink(link) = item
+                && link
+                    .json_path
+                    .as_deref()
+                    .is_some_and(|prefix| path.starts_with(prefix))
+                && let SettingsPageItem::SectionHeader(header) = page.items[header_index]
             {
-                indices.push(index);
+                self.push_sub_page(link.clone(), SharedString::from(header), window, cx);
             }
         }
-        indices
+
+        cx.notify();
+    }
+
+    fn filter_by_json_path(&self, query: &str) -> Vec<usize> {
+        let Some(search_index) = self.search_index.as_ref() else {
+            return Vec::new();
+        };
+        let path = canonical_path(query);
+        let mut exact = Vec::new();
+        let mut descendants = Vec::new();
+        for (index, entry) in search_index.key_lut.iter().enumerate() {
+            let Some(key) = entry.json_path.as_deref() else {
+                continue;
+            };
+            if path == key || entry.child_paths.contains(&path) {
+                exact.push(index);
+            } else if key.starts_with("languages.")
+                && let Some(field) = path
+                    .strip_prefix(key)
+                    .and_then(|path| path.strip_prefix('.'))
+                && search_index
+                    .language_fields
+                    .get(field)
+                    .is_some_and(|files| files.contains(self.current_file.mask()))
+            {
+                exact.push(index);
+            } else if std::iter::once(key)
+                .chain(entry.child_paths.iter().copied())
+                .any(|key| {
+                    key.strip_prefix(path)
+                        .is_some_and(|suffix| suffix.starts_with('.'))
+                })
+            {
+                descendants.push(index);
+            }
+        }
+        if exact.is_empty() { descendants } else { exact }
     }
 
     fn apply_match_indices(&mut self, match_indices: impl Iterator<Item = usize>, query: &str) {
@@ -2174,7 +2075,9 @@ impl SettingsWindow {
         self.filter_matches_to_file();
         let query_lower = query.to_lowercase();
         let query_words: Vec<&str> = query_lower.split_whitespace().collect();
-        self.open_best_matching_nav_page(&query_words);
+        if self.sub_page_stack.is_empty() {
+            self.open_best_matching_nav_page(&query_words);
+        }
         self.reset_list_state();
         self.scroll_content_to_best_match(&query_words);
     }
@@ -2193,10 +2096,9 @@ impl SettingsWindow {
             return;
         }
 
-        let is_json_link_query = query.starts_with("#");
-        if is_json_link_query {
+        if query.starts_with('#') || query.contains(['.', '_']) {
             let indices = self.filter_by_json_path(&query);
-            if !indices.is_empty() {
+            if query.starts_with('#') || !indices.is_empty() {
                 self.apply_match_indices(indices.into_iter(), &query);
                 cx.notify();
                 return;
@@ -2266,6 +2168,15 @@ impl SettingsWindow {
             .collect::<Vec<_>>();
     }
 
+    fn reset_file_filter(&mut self, cx: &mut Context<SettingsWindow>) {
+        // Fuzzy matching is asynchronous. Do not render controls from the
+        // previous scope while waiting for its results.
+        self.build_filter_table();
+        self.filter_matches_to_file();
+        self.reset_list_state();
+        self.update_matches(cx);
+    }
+
     fn build_search_index(&mut self, cx: &App) {
         let split_into_words = |parts: &[&str]| -> Vec<String> {
             parts
@@ -2280,6 +2191,7 @@ impl SettingsWindow {
         };
 
         let mut key_lut: Vec<SearchKeyLUTEntry> = vec![];
+        let mut language_fields = HashMap::new();
         let mut documents: Vec<SearchDocument> = Vec::default();
         let mut fuzzy_match_candidates = Vec::default();
 
@@ -2303,15 +2215,42 @@ impl SettingsWindow {
             for (item_index, item) in page.items.iter().enumerate() {
                 let key_index = key_lut.len();
                 let mut json_path = None;
+                let mut child_paths = Vec::new();
+                if let SettingsPageItem::DynamicItem(dynamic) = item {
+                    for child in dynamic.fields.iter().flatten() {
+                        if let Some(path) = child.field.json_path() {
+                            if Some(path) != dynamic.discriminant.field.json_path()
+                                && !child_paths.contains(&path)
+                            {
+                                child_paths.push(path);
+                                push_candidates(&mut fuzzy_match_candidates, key_index, path);
+                            }
+                        }
+                        documents.push(SearchDocument {
+                            id: key_index,
+                            words: split_into_words(&[
+                                page.title,
+                                header_str,
+                                dynamic.discriminant.title,
+                                child.title,
+                                child.description,
+                            ]),
+                        });
+                        push_candidates(&mut fuzzy_match_candidates, key_index, child.title);
+                        push_candidates(&mut fuzzy_match_candidates, key_index, child.description);
+                    }
+                }
                 match item {
                     SettingsPageItem::DynamicItem(DynamicItem {
                         discriminant: item, ..
                     })
                     | SettingsPageItem::SettingItem(item) => {
-                        json_path = item
-                            .field
-                            .json_path()
-                            .map(|path| path.trim_end_matches('$'));
+                        if item.field.is_language()
+                            && let Some(path) = item.field.json_path()
+                        {
+                            language_fields.insert(path, item.files);
+                        }
+                        json_path = item.field.json_path().map(SharedString::new_static);
                         documents.push(SearchDocument {
                             id: key_index,
                             words: split_into_words(&[
@@ -2334,7 +2273,7 @@ impl SettingsWindow {
                         header_str = *header;
                     }
                     SettingsPageItem::SubPageLink(sub_page_link) => {
-                        json_path = sub_page_link.json_path;
+                        json_path = sub_page_link.json_path.clone();
                         let mut parts = vec![page.title, header_str, sub_page_link.title.as_ref()];
                         parts.extend(sub_page_link.search_aliases);
                         documents.push(SearchDocument {
@@ -2369,7 +2308,7 @@ impl SettingsWindow {
                 push_candidates(&mut fuzzy_match_candidates, key_index, page.title);
                 push_candidates(&mut fuzzy_match_candidates, key_index, header_str);
 
-                if let Some(path) = json_path {
+                if let Some(path) = json_path.as_deref() {
                     push_candidates(&mut fuzzy_match_candidates, key_index, path);
                 }
                 key_lut.push(SearchKeyLUTEntry {
@@ -2377,12 +2316,14 @@ impl SettingsWindow {
                     header_index,
                     item_index,
                     json_path,
+                    child_paths,
                 });
             }
         }
         self.search_index = Some(Arc::new(SearchIndex {
             documents,
             key_lut,
+            language_fields,
             fuzzy_match_candidates,
         }));
     }
@@ -2418,10 +2359,7 @@ impl SettingsWindow {
             self.build_content_handles(window, cx);
         }
         self.sub_page_stack.clear();
-        // PERF: doesn't have to be rebuilt, can just be filled with true. pages is constant once it is built
-        self.build_filter_table();
-        self.reset_list_state();
-        self.update_matches(cx);
+        self.reset_file_filter(cx);
 
         cx.notify();
     }
@@ -2429,84 +2367,42 @@ impl SettingsWindow {
     #[track_caller]
     fn fetch_files(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
         self.worktree_root_dirs.clear();
-        let prev_files = self.files.clone();
-        let settings_store = cx.global::<SettingsStore>();
-        let mut ui_files = vec![];
-        let mut all_files = settings_store.get_all_files();
-        if !all_files.contains(&settings::SettingsFile::User) {
-            all_files.push(settings::SettingsFile::User);
-        }
-        for file in all_files {
-            let Some(settings_ui_file) = SettingsUiFile::from_settings(file) else {
-                continue;
-            };
-            if settings_ui_file.is_server() {
+        let store = SettingsStore::global(cx);
+        let mut files = vec![SettingsUiFile::User];
+        for worktree in all_projects(self.original_window.as_ref(), cx)
+            .flat_map(|project| project.read(cx).worktrees(cx))
+        {
+            let tree = worktree.read(cx);
+            let id = tree.id();
+            if self.worktree_root_dirs.contains_key(&id) {
                 continue;
             }
-
-            if let Some(worktree_id) = settings_ui_file.worktree_id() {
-                let directory_name = all_projects(self.original_window.as_ref(), cx)
-                    .find_map(|project| project.read(cx).worktree_for_id(worktree_id, cx))
-                    .map(|worktree| worktree.read(cx).root_name());
-
-                let Some(directory_name) = directory_name else {
-                    log::error!(
-                        "No directory name found for settings file at worktree ID: {}",
-                        worktree_id
-                    );
-                    continue;
-                };
-
-                self.worktree_root_dirs
-                    .insert(worktree_id, directory_name.as_unix_str().to_string());
+            let mut paths = store.local_settings(id).map(|(path, _)| path).peekable();
+            // A nested .zed/settings.json must not stand in for a missing
+            // project root. Opening project settings always targets the root.
+            if tree.is_visible() && tree.root_dir().is_some() {
+                if !paths.peek().is_some_and(|path| path.is_empty()) {
+                    files.push(SettingsUiFile::Project((id, RelPath::empty_arc())));
+                }
+            } else if paths.peek().is_none() {
+                continue;
             }
-
-            let focus_handle = prev_files
-                .iter()
-                .find_map(|(prev_file, handle)| {
-                    (prev_file == &settings_ui_file).then(|| handle.clone())
-                })
-                .unwrap_or_else(|| cx.focus_handle().tab_index(0).tab_stop(true));
-            ui_files.push((settings_ui_file, focus_handle));
+            self.worktree_root_dirs
+                .insert(id, tree.root_name().as_unix_str().to_string());
+            files.extend(paths.map(|path| SettingsUiFile::Project((id, path))));
         }
-
-        ui_files.reverse();
-
-        if self.original_window.is_some() {
-            let mut missing_worktrees = Vec::new();
-
-            for worktree in all_projects(self.original_window.as_ref(), cx)
-                .flat_map(|project| project.read(cx).visible_worktrees(cx))
-                .filter(|tree| !self.worktree_root_dirs.contains_key(&tree.read(cx).id()))
-            {
-                let worktree = worktree.read(cx);
-                let worktree_id = worktree.id();
-                let Some(directory_name) = worktree.root_dir().and_then(|file| {
-                    file.file_name()
-                        .map(|os_string| os_string.to_string_lossy().to_string())
-                }) else {
-                    continue;
-                };
-
-                missing_worktrees.push((worktree_id, directory_name));
-                let path = RelPath::empty().to_owned().into_arc();
-
-                let settings_ui_file = SettingsUiFile::Project((worktree_id, path));
-
-                let focus_handle = prev_files
+        self.files = files
+            .into_iter()
+            .map(|file| {
+                let handle = self
+                    .files
                     .iter()
-                    .find_map(|(prev_file, handle)| {
-                        (prev_file == &settings_ui_file).then(|| handle.clone())
-                    })
+                    .find(|(previous, _)| *previous == file)
+                    .map(|(_, handle)| handle.clone())
                     .unwrap_or_else(|| cx.focus_handle().tab_index(0).tab_stop(true));
-
-                ui_files.push((settings_ui_file, focus_handle));
-            }
-
-            self.worktree_root_dirs.extend(missing_worktrees);
-        }
-
-        self.files = ui_files;
+                (file, handle)
+            })
+            .collect();
         let current_file_still_exists = self
             .files
             .iter()
@@ -2517,11 +2413,10 @@ impl SettingsWindow {
     }
 
     fn open_navbar_entry_page(&mut self, navbar_entry: usize) {
-        // Navigating to another page dismisses the transient "copied share
-        // link" checkmark shown on a Skills page row.
-
+        self.last_copied_link_path = None;
         if !self.is_nav_entry_visible(navbar_entry) {
             self.open_first_nav_page();
+            return;
         }
 
         let is_new_page = self.navbar_entries[self.navbar_entry].page_index
@@ -2844,7 +2739,7 @@ impl SettingsWindow {
                         )
                     }
                 }),
-            SettingsUiFile::Server(file) => Some(file.to_string()),
+            SettingsUiFile::Server(file) => Some(i18n::text(*file, cx).to_string()),
         }
     }
 
@@ -3736,7 +3631,7 @@ impl SettingsWindow {
                         v_flex()
                             .my_0p5()
                             .gap_0p5()
-                            .child(Label::new(label))
+                            .child(Label::localized(label))
                             .child(Label::new(error).size(LabelSize::Small).color(Color::Muted)),
                     )
                     .action_slot(
@@ -3766,10 +3661,10 @@ impl SettingsWindow {
                 .map(|this| match &error.migration_status {
                     settings::MigrationStatus::Succeeded => this.child(banner(
                         "Your settings are out of date, and need to be updated.",
-                        match &self.current_file {
+                        i18n::static_text(match &self.current_file {
                             SettingsUiFile::User => "They can be automatically migrated to the latest version.",
                             SettingsUiFile::Server(_) | SettingsUiFile::Project(_)  => "They must be manually migrated to the latest version."
-                        }.to_string(),
+                        }, cx).to_string(),
                         cx,
                     )),
                     settings::MigrationStatus::Failed { error: err } if !parse_failed => this
@@ -3965,20 +3860,37 @@ impl SettingsWindow {
             })
     }
 
-    /// This function will create a new settings file if one doesn't exist
-    /// if the current file is a project settings with a valid worktree id
-    /// We do this because the settings ui allows initializing project settings
     pub(crate) fn open_current_settings_file(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let keys = self
+            .current_language()
+            .map(|language| vec!["languages".into(), language.to_string()]);
+        self.open_settings_json(keys, window, cx);
+    }
+
+    fn open_settings_json(
+        &mut self,
+        keys: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match &self.current_file {
             SettingsUiFile::User => {
-                let Some(original_window) = self.original_window else {
+                let original = self
+                    .original_window
+                    .filter(|handle| handle.read(cx).is_ok())
+                    .or_else(|| {
+                        cx.windows()
+                            .into_iter()
+                            .find_map(|window| window.downcast::<MultiWorkspace>())
+                    });
+                let Some(original) = original else {
                     return;
                 };
-                original_window
+                if original
                     .update(cx, |multi_workspace, window, cx| {
                         multi_workspace
                             .workspace()
@@ -3988,12 +3900,20 @@ impl SettingsWindow {
                                     .with_local_or_wsl_workspace(
                                         window,
                                         cx,
-                                        open_user_settings_in_workspace,
+                                        move |workspace, window, cx| {
+                                            open_user_settings_in_workspace(
+                                                workspace, keys, window, cx,
+                                            );
+                                        },
                                     )
-                                    .detach();
+                                    .detach_and_log_err(cx);
                             });
                     })
-                    .ok();
+                    .log_err()
+                    .is_none()
+                {
+                    return;
+                }
 
                 window.remove_window();
             }
@@ -4001,7 +3921,7 @@ impl SettingsWindow {
                 let settings_path = path.join(paths::local_settings_file_relative_path());
                 let app_state = workspace::AppState::global(cx);
 
-                let Some((workspace_window, worktree, corresponding_workspace)) = app_state
+                let Some((workspace_window, corresponding_workspace)) = app_state
                     .workspace_store
                     .read(cx)
                     .workspaces_with_windows()
@@ -4010,13 +3930,13 @@ impl SettingsWindow {
                         let window = window_handle.downcast::<MultiWorkspace>()?;
                         Some((window, workspace))
                     })
-                    .find_map(|(window, workspace): (_, Entity<Workspace>)| {
+                    .find(|(_, workspace)| {
                         workspace
                             .read(cx)
                             .project()
                             .read(cx)
                             .worktree_for_id(*worktree_id, cx)
-                            .map(|worktree| (window, worktree, workspace))
+                            .is_some()
                     })
                 else {
                     log::error!(
@@ -4027,58 +3947,38 @@ impl SettingsWindow {
                     return;
                 };
 
-                let create_task = if worktree.read(cx).entry_for_path(&settings_path).is_some() {
-                    None
-                } else {
-                    Some(worktree.update(cx, |tree, cx| {
-                        tree.create_entry(
-                            settings_path.clone().into(),
-                            false,
-                            Some(initial_project_settings_content().as_bytes().to_vec()),
-                            cx,
-                        )
-                    }))
-                };
-
                 let worktree_id = *worktree_id;
 
-                // TODO: move zed::open_local_file() APIs to this crate, and
-                // re-implement the "initial_contents" behavior
-                let workspace_weak = corresponding_workspace.downgrade();
-                workspace_window
-                    .update(cx, |_, window, cx| {
+                let workspace = corresponding_workspace.downgrade();
+                if workspace_window
+                    .update(cx, |owner, window, cx| {
+                        if owner.workspace() != &corresponding_workspace {
+                            owner.activate(corresponding_workspace, None, window, cx);
+                        }
                         cx.spawn_in(window, async move |_, cx| {
-                            if let Some(create_task) = create_task {
-                                create_task.await.ok()?;
-                            };
-
-                            workspace_weak
+                            let item = workspace
                                 .update_in(cx, |workspace, window, cx| {
                                     workspace.open_path(
-                                        (worktree_id, settings_path.clone()),
+                                        (worktree_id, settings_path),
                                         None,
                                         true,
                                         window,
                                         cx,
                                     )
-                                })
-                                .ok()?
-                                .await
-                                .log_err()?;
-
-                            workspace_weak
-                                .update_in(cx, |_, window, cx| {
-                                    window.activate_window();
-                                    cx.notify();
-                                })
-                                .ok();
-
-                            Some(())
+                                })?
+                                .await?;
+                            workspace.update_in(cx, |workspace, window, cx| {
+                                initialize_new_project_settings(item.as_ref(), cx);
+                                reveal_setting(workspace, item.as_ref(), keys, window, cx);
+                            })
                         })
-                        .detach();
+                        .detach_and_log_err(cx);
                     })
-                    .ok();
-
+                    .log_err()
+                    .is_none()
+                {
+                    return;
+                }
                 window.remove_window();
             }
             SettingsUiFile::Server(_) => {
@@ -4158,8 +4058,18 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) {
-        self.sub_page_stack
-            .push(SubPage::new(sub_page_link, section_header));
+        let page = SubPage::new(sub_page_link, section_header);
+        if page.link.r#type == SubPageType::Language
+            && let Some(prefix) = page.link.json_path.as_deref()
+            && let Some(path) = canonical_path(&self.search_bar.read(cx).text(cx))
+                .strip_prefix(prefix).and_then(|path| path.strip_prefix('.'))
+            && let Some(index) = page_data::language_subpage(self.current_file.mask()).iter().position(|item| {
+                matches!(item, SettingsPageItem::SettingItem(item) if item.field.json_path() == Some(path))
+            })
+        {
+            page.scroll_handle.scroll_to_top_of_item(index);
+        }
+        self.sub_page_stack.push(page);
         self.content_focus_handle.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -4186,7 +4096,7 @@ impl SettingsWindow {
             r#type: SubPageType::default(),
             description: None,
             search_aliases: &[],
-            json_path,
+            json_path: json_path.map(SharedString::new_static),
             in_json,
             files: USER,
             render,
@@ -4205,7 +4115,7 @@ impl SettingsWindow {
         for page in &self.pages {
             for (item_index, item) in page.items.iter().enumerate() {
                 if let SettingsPageItem::SubPageLink(sub_page_link) = item {
-                    if sub_page_link.json_path == Some(json_path) {
+                    if sub_page_link.json_path.as_deref() == Some(json_path) {
                         let section_header = page
                             .items
                             .iter()
@@ -4233,17 +4143,26 @@ impl SettingsWindow {
         cx: &mut Context<SettingsWindow>,
     ) -> bool {
         self.sub_page_stack.clear();
+        if json_path.starts_with("languages.") && !self.filter_by_json_path(json_path).is_empty() {
+            self.open_path(json_path, window, cx);
+            return !self.sub_page_stack.is_empty();
+        }
 
         for (page_index, page) in self.pages.iter().enumerate() {
             for (item_index, item) in page.items.iter().enumerate() {
-                let item_json_path = match item {
-                    SettingsPageItem::SettingItem(setting_item) => setting_item.field.json_path(),
-                    SettingsPageItem::DynamicItem(dynamic_item) => {
-                        dynamic_item.discriminant.field.json_path()
+                let path = canonical_path(json_path);
+                let found = match item {
+                    SettingsPageItem::SettingItem(setting) => {
+                        setting.field.json_path() == Some(path)
                     }
-                    _ => None,
+                    SettingsPageItem::DynamicItem(dynamic) => {
+                        std::iter::once(&dynamic.discriminant)
+                            .chain(dynamic.fields.iter().flatten())
+                            .any(|setting| setting.field.json_path() == Some(path))
+                    }
+                    _ => false,
                 };
-                if item_json_path == Some(json_path) {
+                if found {
                     if let Some(navbar_entry_index) = self
                         .navbar_entries
                         .iter()
@@ -4472,71 +4391,153 @@ pub(crate) fn all_projects(
         .filter(move |project| seen_project_ids.insert(project.entity_id()))
 }
 
+fn json_key_path(key: &str, language: Option<&str>) -> Vec<String> {
+    let mut path = Vec::new();
+    if let Some(language) = language {
+        path.extend(["languages".into(), language.to_string()]);
+    }
+    match key {
+        "unstable.ui_density" | "experimental.theme_overrides" => path.push(key.into()),
+        "audio.experimental.output_audio_device" => {
+            path.extend(["audio".into(), "experimental.output_audio_device".into()])
+        }
+        _ => path.extend(key.split('.').map(str::to_owned)),
+    }
+    path
+}
+
+fn setting_position(text: &str, keys: &[String]) -> Option<(Range<usize>, bool)> {
+    if let Some(range) = settings::find_value_range_in_json_text(text, keys) {
+        return Some((range, true));
+    }
+
+    // Do not populate missing settings just by opening the editor, especially
+    // for permission lists where writing an empty array changes the policy.
+    for depth in (0..keys.len()).rev() {
+        if let Some(parent) = settings::find_value_range_in_json_text(text, &keys[..depth])
+            && text.get(parent.clone())?.starts_with('{')
+        {
+            let offset = parent.start + 1;
+            return Some((offset..offset, false));
+        }
+    }
+    None
+}
+
+fn initialize_new_project_settings(item: &dyn workspace::item::ItemHandle, cx: &mut App) {
+    let Some(editor) = item.act_as::<Editor>(cx) else {
+        return;
+    };
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return;
+    };
+    buffer.update(cx, |buffer, cx| {
+        // An excluded or not-yet-indexed settings file can already exist on disk.
+        // Only seed a new buffer, and leave the file untouched until it is saved.
+        if buffer.is_empty()
+            && !buffer.read_only()
+            && buffer
+                .file()
+                .is_some_and(|file| file.disk_state() == language::DiskState::New)
+        {
+            buffer.edit([(0..0, initial_project_settings_content())], None, cx);
+        }
+    });
+}
+
+fn reveal_setting(
+    workspace: &mut Workspace,
+    item: &dyn workspace::item::ItemHandle,
+    keys: Option<Vec<String>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    window.activate_window();
+    let Some(keys) = keys else { return };
+    let Some(editor) = item.act_as::<Editor>(cx) else {
+        return;
+    };
+    let found = editor.update(cx, |editor, cx| {
+        let Some((range, found)) = setting_position(&editor.text(cx), &keys) else {
+            return false;
+        };
+        editor.change_selections(
+            SelectionEffects::scroll(Autoscroll::center()).unfold(),
+            window,
+            cx,
+            |selections| {
+                selections.select_ranges(std::iter::once(
+                    MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                ));
+            },
+        );
+        found
+    });
+    if !found {
+        struct MissingSetting;
+        let Some(key) = keys.last().cloned() else {
+            return;
+        };
+        let path = keys.join(" → ");
+        let message = i18n::format(
+            "Add the setting {path} in this file.",
+            &[("path", &path)],
+            cx,
+        );
+        workspace.show_toast(
+            Toast::new(
+                NotificationId::unique::<MissingSetting>(),
+                message.to_string(),
+            )
+            .on_click(i18n::static_text("Copy Key", cx), move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
+            })
+            .autohide(),
+            cx,
+        );
+    }
+}
+
 fn open_user_settings_in_workspace(
     workspace: &mut Workspace,
+    keys: Option<Vec<String>>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     let project = workspace.project().clone();
 
     cx.spawn_in(window, async move |workspace, cx| {
-        let (config_dir, settings_file) = project.update(cx, |project, cx| {
-            (
-                project.try_windows_path_to_wsl(paths::config_dir().as_path(), cx),
-                project.try_windows_path_to_wsl(paths::settings_file().as_path(), cx),
-            )
-        });
-        let config_dir = config_dir.await?;
-        let settings_file = settings_file.await?;
+        let config_dir = project
+            .update(cx, |project, cx| {
+                project.try_windows_path_to_wsl(paths::config_dir().as_path(), cx)
+            })
+            .await?;
         project
             .update(cx, |project, cx| {
                 project.find_or_create_worktree(&config_dir, false, cx)
             })
-            .await
-            .ok();
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                workspace.open_paths(
-                    vec![settings_file],
-                    OpenOptions {
-                        visible: Some(OpenVisible::None),
-                        ..Default::default()
-                    },
-                    None,
-                    window,
-                    cx,
-                )
+            .await?;
+        let item = workspace
+            .update_in(cx, |_, window, cx| {
+                workspace::create_and_open_local_file(paths::settings_file(), window, cx, || {
+                    settings::initial_user_settings_content().as_ref().into()
+                })
             })?
-            .await;
-
-        workspace.update_in(cx, |_, window, cx| {
-            window.activate_window();
-            cx.notify();
+            .await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            reveal_setting(workspace, item.as_ref(), keys, window, cx);
         })
     })
-    .detach();
+    .detach_and_log_err(cx);
 }
+
+type FileUpdate = Box<dyn Send + FnOnce(&mut SettingsContent, &App)>;
 
 fn update_settings_file(
     file: SettingsUiFile,
-    file_name: Option<&'static str>,
     window: &mut Window,
     cx: &mut App,
-    update: impl 'static + Send + FnOnce(&mut SettingsContent, &App),
-) -> Result<()> {
-    let mut update = Some(update);
-    update_settings_file_inner(file, file_name, window, cx, &mut || {
-        Box::new(update.take().expect("called once"))
-    })
-}
-
-#[inline(never)]
-fn update_settings_file_inner(
-    file: SettingsUiFile,
-    _file_name: Option<&'static str>,
-    window: &mut Window,
-    cx: &mut App,
-    update: &mut dyn FnMut() -> Box<dyn Send + FnOnce(&mut SettingsContent, &App)>,
+    update: FileUpdate,
 ) -> Result<()> {
     match file {
         SettingsUiFile::Project((worktree_id, rel_path)) => {
@@ -4548,11 +4549,10 @@ fn update_settings_file_inner(
             update_project_setting_file(worktree_id, rel_path.into(), update, settings_window, cx)
         }
         SettingsUiFile::User => {
-            // todo(settings_ui) error?
-            SettingsStore::global(cx).update_settings_file(<dyn fs::Fs>::global(cx), update());
+            SettingsStore::global(cx).update_settings_file(<dyn fs::Fs>::global(cx), update);
             Ok(())
         }
-        SettingsUiFile::Server(_) => unimplemented!(),
+        SettingsUiFile::Server(_) => anyhow::bail!("Server settings are read-only"),
     }
 }
 
@@ -4603,23 +4603,13 @@ impl ProjectSettingsUpdateQueue {
             update,
         } = entry;
 
+        anyhow::ensure!(worktree.is_upgradable(), "Project folder was closed");
+        // open_buffer reads the file even if it is absent from the worktree
+        // index. Saving a new buffer creates missing parent directories.
         let project_path = ProjectPath {
             worktree_id,
-            path: rel_path.clone(),
+            path: rel_path,
         };
-
-        let needs_creation = worktree.read_with(cx, |worktree, _| {
-            worktree.entry_for_path(&rel_path).is_none()
-        })?;
-
-        if needs_creation {
-            worktree
-                .update(cx, |worktree, cx| {
-                    worktree.create_entry(rel_path.clone(), false, None, cx)
-                })?
-                .await?;
-        }
-
         let buffer_store = project.read_with(cx, |project, _cx| project.buffer_store().clone())?;
 
         let cached_buffer = settings_window
@@ -4646,24 +4636,30 @@ impl ProjectSettingsUpdateQueue {
                 .await
                 .context("Failed to open settings file")?;
 
-            let _ = settings_window.update(cx, |this, _cx| {
-                this.project_setting_file_buffers
-                    .insert(project_path, buffer.clone());
-            });
+            if let Some(settings_window) = settings_window.upgrade() {
+                settings_window.update(cx, |this, _cx| {
+                    this.project_setting_file_buffers
+                        .insert(project_path, buffer.clone());
+                });
+            }
 
             buffer
         };
 
-        buffer.update(cx, |buffer, cx| {
+        let changed = buffer.update(cx, |buffer, cx| {
             let current_text = buffer.text();
-            if let Some(new_text) = cx
+            let new_text = cx
                 .global::<SettingsStore>()
-                .new_text_for_update(current_text, |settings| update(settings, cx))
-                .log_err()
-            {
-                buffer.edit([(0..buffer.len(), new_text)], None, cx);
+                .new_text_for_update(current_text.clone(), |settings| update(settings, cx))?;
+            if current_text == new_text {
+                return anyhow::Ok(false);
             }
-        });
+            buffer.edit([(0..buffer.len(), new_text)], None, cx);
+            Ok(true)
+        })?;
+        if !changed {
+            return Ok(());
+        }
 
         buffer_store
             .update(cx, |store, cx| store.save_buffer(buffer, cx))
@@ -4678,7 +4674,7 @@ impl ProjectSettingsUpdateQueue {
 fn update_project_setting_file(
     worktree_id: WorktreeId,
     rel_path: Arc<RelPath>,
-    update: &mut dyn FnMut() -> Box<dyn Send + FnOnce(&mut SettingsContent, &App)>,
+    update: FileUpdate,
     settings_window: Entity<SettingsWindow>,
     cx: &mut App,
 ) -> Result<()> {
@@ -4699,7 +4695,7 @@ fn update_project_setting_file(
         settings_window: settings_window.downgrade(),
         project: project.downgrade(),
         worktree: worktree.downgrade(),
-        update: update(),
+        update,
     };
 
     ProjectSettingsUpdateQueue::enqueue(cx, entry);
@@ -4707,17 +4703,15 @@ fn update_project_setting_file(
     Ok(())
 }
 
-fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone>(
-    field: SettingField<T>,
-    file: SettingsUiFile,
+fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone + 'static>(
+    field: FieldControl<T>,
     metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
     _window: &mut Window,
-    cx: &mut App,
+    _cx: &mut App,
 ) -> AnyElement {
-    let (_, initial_text) =
-        SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let initial_text = field.value.as_ref();
     let initial_text = if metadata.is_some_and(|metadata| metadata.treat_missing_text_as_empty) {
         Some(
             initial_text
@@ -4757,33 +4751,23 @@ fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone>(
         )
         .on_confirm({
             move |new_text, window, cx| {
-                update_settings_file(
-                    file.clone(),
-                    field.json_path,
-                    window,
-                    cx,
-                    move |settings, app| {
-                        (field.write)(settings, new_text.map(Into::into), app);
-                    },
-                )
-                .log_err(); // todo(settings_ui) don't log err
+                (field.on_change)(new_text.map(Into::into), window, cx);
             }
         })
         .into_any_element()
 }
 
-fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
-    field: SettingField<B>,
-    file: SettingsUiFile,
+fn render_toggle_button<B: Into<bool> + From<bool> + Copy + 'static>(
+    field: FieldControl<B>,
     _metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
     _window: &mut Window,
-    cx: &mut App,
+    _cx: &mut App,
 ) -> AnyElement {
-    let value = SettingsStore::global(cx)
-        .get_value_from_file(file.to_settings(), field.pick)
-        .1
+    let value = field
+        .value
+        .as_ref()
         .copied()
         .unwrap_or_else(|| false.into());
 
@@ -4802,31 +4786,21 @@ fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
         .on_click({
             move |state, window, cx| {
                 let state = *state == ui::ToggleState::Selected;
-                update_settings_file(
-                    file.clone(),
-                    field.json_path,
-                    window,
-                    cx,
-                    move |settings, app| {
-                        (field.write)(settings, Some(state.into()), app);
-                    },
-                )
-                .log_err(); // todo(settings_ui) don't log err
+                (field.on_change)(Some(state.into()), window, cx);
             }
         })
         .into_any_element()
 }
 
 fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
-    field: SettingField<T>,
-    file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
+    field: FieldControl<T>,
+    metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let value = field.value.as_ref();
     let value = value.copied().unwrap_or_else(T::min_value);
 
     let id = field
@@ -4835,6 +4809,10 @@ fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
         .unwrap_or_else(|| "numeric_stepper".to_string());
 
     NumberField::new(id, value, window, cx)
+        .when_some(
+            metadata.and_then(|metadata| metadata.number_range),
+            |field, (min, max)| field.range(min, max),
+        )
         .mode(NumberFieldMode::Edit, cx)
         .tab_index(0_isize)
         .aria_label(title)
@@ -4844,29 +4822,60 @@ fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
         .on_change({
             move |value, window, cx| {
                 let value = *value;
-                update_settings_file(
-                    file.clone(),
-                    field.json_path,
-                    window,
-                    cx,
-                    move |settings, app| {
-                        (field.write)(settings, Some(value), app);
-                    },
-                )
-                .log_err(); // todo(settings_ui) don't log err
+                (field.on_change)(Some(value), window, cx);
             }
         })
         .into_any_element()
 }
 
-fn render_dropdown<T>(
-    field: SettingField<T>,
-    file: SettingsUiFile,
-    metadata: Option<&SettingsFieldMetadata>,
+fn render_linked_docks(
+    field: FieldControl<Vec<settings::DockPosition>>,
+    _metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
     _window: &mut Window,
     cx: &mut App,
+) -> AnyElement {
+    use settings::DockPosition;
+    let selected = field.value.unwrap_or_default();
+    let mut group = h_flex()
+        .id("linked-docks")
+        .role(Role::Group)
+        .aria_label(title)
+        .aria_description(description)
+        .gap_3()
+        .flex_wrap();
+    for (dock, label) in [
+        (DockPosition::Left, "Left"),
+        (DockPosition::Bottom, "Bottom"),
+        (DockPosition::Right, "Right"),
+    ] {
+        let on_change = field.on_change.clone();
+        let mut updated = selected.clone();
+        let checked = selected.contains(&dock);
+        if checked {
+            updated.retain(|side| *side != dock);
+        } else {
+            updated.push(dock);
+        }
+        group = group.child(
+            Switch::new(label, checked.into())
+                .label(i18n::text(label, cx))
+                .label_position(ui::SwitchLabelPosition::End)
+                .tab_index(0_isize)
+                .on_click(move |_, window, cx| on_change(Some(updated.clone()), window, cx)),
+        );
+    }
+    group.into_any_element()
+}
+
+fn render_dropdown<T>(
+    field: FieldControl<T>,
+    metadata: Option<&SettingsFieldMetadata>,
+    title: &'static str,
+    description: &'static str,
+    _window: &mut Window,
+    _cx: &mut App,
 ) -> AnyElement
 where
     T: strum::VariantArray + strum::VariantNames + Copy + PartialEq + Send + Sync + 'static,
@@ -4877,9 +4886,9 @@ where
         .and_then(|metadata| metadata.should_do_titlecase)
         .unwrap_or(true);
 
-    let current_value = SettingsStore::global(cx)
-        .get_value_from_file(file.to_settings(), field.pick)
-        .1
+    let current_value = field
+        .value
+        .as_ref()
         .copied()
         .unwrap_or_else(|| variants()[0]);
 
@@ -4888,16 +4897,7 @@ where
             if value == current_value {
                 return;
             }
-            update_settings_file(
-                file.clone(),
-                field.json_path,
-                window,
-                cx,
-                move |settings, app| {
-                    (field.write)(settings, Some(value), app);
-                },
-            )
-            .log_err(); // todo(settings_ui) don't log err
+            (field.on_change)(Some(value), window, cx);
         }
     })
     .aria_label(title)
@@ -4948,17 +4948,16 @@ fn wire_picker_trigger_a11y<M: gpui::ManagedView>(
 }
 
 fn render_font_picker(
-    field: SettingField<settings::FontFamilyName>,
-    file: SettingsUiFile,
+    field: FieldControl<settings::FontFamilyName>,
     _metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
     _window: &mut Window,
-    cx: &mut App,
+    _cx: &mut App,
 ) -> AnyElement {
-    let current_value = SettingsStore::global(cx)
-        .get_value_from_file(file.to_settings(), field.pick)
-        .1
+    let current_value = field
+        .value
+        .as_ref()
         .cloned()
         .map_or_else(|| SharedString::default(), |value| value.into_gpui());
 
@@ -4976,23 +4975,14 @@ fn render_font_picker(
             handle.clone(),
         ))
         .menu(move |window, cx| {
-            let file = file.clone();
+            let on_change = field.on_change.clone();
             let current_value = current_value.clone();
 
             Some(cx.new(move |cx| {
                 font_picker(
                     current_value,
                     move |font_name, window, cx| {
-                        update_settings_file(
-                            file.clone(),
-                            field.json_path,
-                            window,
-                            cx,
-                            move |settings, app| {
-                                (field.write)(settings, Some(font_name.to_string().into()), app);
-                            },
-                        )
-                        .log_err(); // todo(settings_ui) don't log err
+                        on_change(Some(font_name.to_string().into()), window, cx);
                     },
                     window,
                     cx,
@@ -5009,15 +4999,14 @@ fn render_font_picker(
 }
 
 fn render_theme_picker(
-    field: SettingField<settings::ThemeName>,
-    file: SettingsUiFile,
+    field: FieldControl<settings::ThemeName>,
     _metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let value = field.value.as_ref();
     let current_value = value
         .cloned()
         .map(|theme_name| theme_name.0.into())
@@ -5035,25 +5024,12 @@ fn render_theme_picker(
         ))
         .menu(move |window, cx| {
             Some(cx.new(|cx| {
-                let file = file.clone();
+                let on_change = field.on_change.clone();
                 let current_value = current_value.clone();
                 theme_picker(
                     current_value,
                     move |theme_name, window, cx| {
-                        update_settings_file(
-                            file.clone(),
-                            field.json_path,
-                            window,
-                            cx,
-                            move |settings, app| {
-                                (field.write)(
-                                    settings,
-                                    Some(settings::ThemeName(theme_name.into())),
-                                    app,
-                                );
-                            },
-                        )
-                        .log_err(); // todo(settings_ui) don't log err
+                        on_change(Some(settings::ThemeName(theme_name.into())), window, cx);
                     },
                     window,
                     cx,
@@ -5070,15 +5046,14 @@ fn render_theme_picker(
 }
 
 fn render_icon_theme_picker(
-    field: SettingField<settings::IconThemeName>,
-    file: SettingsUiFile,
+    field: FieldControl<settings::IconThemeName>,
     _metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let value = field.value.as_ref();
     let current_value = value
         .cloned()
         .map(|theme_name| theme_name.0.into())
@@ -5096,25 +5071,12 @@ fn render_icon_theme_picker(
         ))
         .menu(move |window, cx| {
             Some(cx.new(|cx| {
-                let file = file.clone();
+                let on_change = field.on_change.clone();
                 let current_value = current_value.clone();
                 icon_theme_picker(
                     current_value,
                     move |theme_name, window, cx| {
-                        update_settings_file(
-                            file.clone(),
-                            field.json_path,
-                            window,
-                            cx,
-                            move |settings, app| {
-                                (field.write)(
-                                    settings,
-                                    Some(settings::IconThemeName(theme_name.into())),
-                                    app,
-                                );
-                            },
-                        )
-                        .log_err(); // todo(settings_ui) don't log err
+                        on_change(Some(settings::IconThemeName(theme_name.into())), window, cx);
                     },
                     window,
                     cx,
@@ -5178,7 +5140,7 @@ pub mod test {
                 .first()
                 .expect("setting should be searchable in both languages");
             assert_eq!(
-                index.key_lut[first.candidate_id].json_path,
+                index.key_lut[first.candidate_id].json_path.as_deref(),
                 Some("display_language")
             );
         }
@@ -5214,6 +5176,7 @@ pub mod test {
                 has_query: false,
                 content_handles: Vec::default(),
                 search_task: None,
+                language_observer: None,
                 sub_page_stack: Vec::default(),
                 opening_link: false,
                 focus_handle: cx.focus_handle(),
@@ -5342,6 +5305,7 @@ pub mod test {
             has_query: false,
             content_handles: vec![],
             search_task: None,
+            language_observer: None,
             focus_handle: cx.focus_handle(),
             navbar_focus_handle: NonFocusableHandle::new(
                 NAVBAR_CONTAINER_TAB_INDEX,
@@ -5568,7 +5532,7 @@ pub mod test {
             cx.default_global::<SettingFieldRenderer>()
                 .add_basic_renderer::<bool>({
                     let control_handles = control_handles.clone();
-                    move |field, file, metadata, title, description, window, cx| {
+                    move |field, metadata, title, description, window, cx| {
                         let focus_handle = control_handles
                             .borrow_mut()
                             .entry(title)
@@ -5580,7 +5544,6 @@ pub mod test {
                             .debug_selector(move || title.to_string())
                             .child(render_toggle_button(
                                 field,
-                                file,
                                 metadata,
                                 title,
                                 description,
@@ -5595,7 +5558,7 @@ pub mod test {
                 .flat_map(|page| Vec::from(page.items))
                 .find(|item| match item {
                     SettingsPageItem::DynamicItem(item) => {
-                        item.discriminant.title == "Disable Git Integration"
+                        item.discriminant.field.json_path() == Some("git.disable_git")
                     }
                     _ => false,
                 })
@@ -6847,6 +6810,53 @@ mod project_settings_update_tests {
             "Expected updated tab_size in: {}",
             text
         );
+    }
+
+    #[gpui::test]
+    async fn saving_preserves_unindexed_project_settings(cx: &mut TestAppContext) {
+        let setup = init_test(cx, None).await;
+        cx.executor().run_until_parked();
+        setup.fs.pause_events();
+        setup
+            .fs
+            .insert_tree(
+                "/project/.zed",
+                json!({
+                    "settings.json": r#"{ "hard_tabs": true }"#
+                }),
+            )
+            .await;
+        assert!(
+            setup
+                .worktree
+                .read_with(cx, |tree, _| {
+                    tree.entry_for_path(&setup.rel_path).is_none()
+                })
+                .unwrap()
+        );
+
+        let entry = ProjectSettingsUpdateEntry {
+            worktree_id: setup.worktree_id,
+            rel_path: setup.rel_path,
+            settings_window: WeakEntity::new_invalid(),
+            project: setup.project.downgrade(),
+            worktree: setup.worktree,
+            update: Box::new(|content, _| {
+                content.project.all_languages.defaults.tab_size = NonZeroU32::new(8);
+            }),
+        };
+        cx.update(|cx| ProjectSettingsUpdateQueue::enqueue(cx, entry));
+        cx.executor().run_until_parked();
+        setup.fs.unpause_events_and_flush();
+
+        let text = setup
+            .fs
+            .load("/project/.zed/settings.json".as_ref())
+            .await
+            .unwrap();
+        let saved: serde_json::Value = settings::parse_json_with_comments(&text).unwrap();
+        assert_eq!(saved["tab_size"], 8);
+        assert_eq!(saved["hard_tabs"], true, "{text}");
     }
 
     #[gpui::test]

@@ -9137,8 +9137,8 @@ impl Panel for GitPanel {
         GitPanelSettings::get_global(cx).dock
     }
 
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        matches!(position, DockPosition::Left | DockPosition::Right)
+    fn position_is_valid(&self, _: DockPosition) -> bool {
+        true
     }
 
     fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
@@ -9928,6 +9928,34 @@ mod tests {
         await_git_panel_entries(&panel, &mut cx).await;
 
         (fs, project, workspace, panel, cx)
+    }
+
+    #[gpui::test]
+    async fn git_panel_accepts_every_configurable_dock(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_, _project, _workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({".git": {}, "file": "modified"}),
+            &[("file", StatusCode::Modified)],
+        )
+        .await;
+
+        for position in [
+            DockPosition::Left,
+            DockPosition::Bottom,
+            DockPosition::Right,
+        ] {
+            cx.update(|window, cx| {
+                SettingsStore::update(cx, |store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content.git_panel.get_or_insert_default().dock = Some(position.into());
+                    });
+                });
+                let panel = panel.read(cx);
+                assert!(panel.position_is_valid(position));
+                assert_eq!(panel.position(window, cx), position);
+            });
+        }
     }
 
     #[gpui::test]
