@@ -380,7 +380,7 @@ fn init_renderers(cx: &mut App) {
         ;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsFileTarget {
     User,
     Project(WorktreeId),
@@ -485,10 +485,9 @@ fn open_settings_editor_at_target(
         }
         if let Some(path) = path {
             if target_file.is_none()
-                && settings_window.current_file != SettingsUiFile::User
-                && settings_window.is_user_only_path(&path)
+                && let Some(target) = settings_window.fallback_target_for_path(&path)
             {
-                select_settings_file_target(SettingsFileTarget::User, settings_window, window, cx);
+                select_settings_file_target(target, settings_window, window, cx);
             }
             settings_window.open_path(&path, window, cx);
         } else if target_file.is_some() {
@@ -844,10 +843,10 @@ impl SettingsPageItem {
                 let field = render_settings_item(
                     settings_window,
                     setting_item,
-                    &file,
                     field.state,
                     control,
                     sub_field,
+                    window,
                     cx,
                 );
 
@@ -969,7 +968,7 @@ impl SettingsPageItem {
             }) => {
                 let file = file.to_settings();
                 let discriminant = SettingsStore::global(cx)
-                    .get_value_from_file(file, *pick_discriminant)
+                    .get_value_from_file(file, cx, *pick_discriminant)
                     .1;
 
                 let discriminant_element =
@@ -1111,12 +1110,14 @@ impl SettingsPageItem {
 fn render_settings_item(
     settings_window: &SettingsWindow,
     setting_item: &SettingItem,
-    file: &SettingsUiFile,
     state: FieldState,
     control: AnyElement,
     sub_field: bool,
+    window: &Window,
     cx: &mut Context<'_, SettingsWindow>,
 ) -> Stateful<Div> {
+    let compact = window.viewport_size().width < SIDEBAR_WIDTH + window.rem_size() * 36.;
+    let file = &settings_window.current_file;
     let title = setting_item.title;
     let description = setting_item.description;
     let json_path = settings_window.field_path(setting_item);
@@ -1133,12 +1134,15 @@ fn render_settings_item(
         .id(settings_window.control_id(setting_item))
         .min_w_0()
         .justify_between()
+        .flex_wrap()
+        .gap_x_3()
+        .gap_y_2()
         .child(
             v_flex()
                 .relative()
-                .w_full()
-                .max_w_2_3()
-                .min_w_0()
+                .flex_1()
+                .min_w_48()
+                .when(!compact, |this| this.max_w_2_3())
                 .child(
                     h_flex()
                         .w_full()
@@ -1313,8 +1317,11 @@ impl std::fmt::Debug for FileMask {
         if self.contains(USER) {
             items.push("USER");
         }
-        if self.contains(PROJECT) {
-            items.push("LOCAL");
+        if self.contains(PROJECT_ROOT) {
+            items.push("PROJECT_ROOT");
+        }
+        if self.contains(SUBDIRECTORY) {
+            items.push("SUBDIRECTORY");
         }
         if self.contains(SERVER) {
             items.push("SERVER");
@@ -1325,7 +1332,10 @@ impl std::fmt::Debug for FileMask {
 }
 
 const USER: FileMask = FileMask(1 << 0);
-const PROJECT: FileMask = FileMask(1 << 2);
+// Worktree scanning and terminal startup only read the root settings.
+const PROJECT_ROOT: FileMask = FileMask(1 << 1);
+const SUBDIRECTORY: FileMask = FileMask(1 << 2);
+const PROJECT: FileMask = FileMask(PROJECT_ROOT.0 | SUBDIRECTORY.0);
 const SERVER: FileMask = FileMask(1 << 3);
 
 impl std::ops::BitAnd for FileMask {
@@ -1455,7 +1465,8 @@ impl SettingsUiFile {
     fn mask(&self) -> FileMask {
         match self {
             SettingsUiFile::User => USER,
-            SettingsUiFile::Project(_) => PROJECT,
+            SettingsUiFile::Project((_, path)) if path.is_empty() => PROJECT_ROOT,
+            SettingsUiFile::Project(_) => SUBDIRECTORY,
             SettingsUiFile::Server(_) => SERVER,
         }
     }
@@ -1754,9 +1765,7 @@ impl SettingsWindow {
         });
         self.pages[index] = page;
         self.build_search_index(cx);
-        self.build_filter_table();
-        self.filter_matches_to_file();
-        self.update_matches(cx);
+        self.reset_file_filter(cx);
         cx.notify();
     }
 
@@ -1938,16 +1947,28 @@ impl SettingsWindow {
         }
     }
 
-    fn is_user_only_path(&self, path: &str) -> bool {
-        let Some(index) = self.search_index.as_ref() else {
-            return false;
-        };
-        let matches = self.filter_by_json_path(path);
-        !matches.is_empty()
-            && matches.iter().all(|&id| {
+    fn fallback_target_for_path(&self, path: &str) -> Option<SettingsFileTarget> {
+        if self.current_file == SettingsUiFile::User {
+            return None;
+        }
+        let index = self.search_index.as_ref()?;
+        let files = self
+            .filter_by_json_path(path)
+            .into_iter()
+            .filter_map(|id| {
                 let entry = &index.key_lut[id];
-                self.pages[entry.page_index].items[entry.item_index].files() == Some(USER)
+                self.pages[entry.page_index].items[entry.item_index].files()
             })
+            .reduce(|files, other| files | other)?;
+        if files.contains(self.current_file.mask()) {
+            return None;
+        }
+        if files.contains(PROJECT_ROOT)
+            && let SettingsUiFile::Project((id, _)) = &self.current_file
+        {
+            return Some(SettingsFileTarget::Project(*id));
+        }
+        files.contains(USER).then_some(SettingsFileTarget::User)
     }
 
     fn open_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<SettingsWindow>) {
@@ -2145,6 +2166,15 @@ impl SettingsWindow {
             .collect::<Vec<_>>();
     }
 
+    fn reset_file_filter(&mut self, cx: &mut Context<SettingsWindow>) {
+        // Fuzzy matching is asynchronous. Do not render controls from the
+        // previous scope while waiting for its results.
+        self.build_filter_table();
+        self.filter_matches_to_file();
+        self.reset_list_state();
+        self.update_matches(cx);
+    }
+
     fn build_search_index(&mut self, cx: &App) {
         let split_into_words = |parts: &[&str]| -> Vec<String> {
             parts
@@ -2327,9 +2357,7 @@ impl SettingsWindow {
             self.build_content_handles(window, cx);
         }
         self.sub_page_stack.clear();
-        self.build_filter_table();
-        self.reset_list_state();
-        self.update_matches(cx);
+        self.reset_file_filter(cx);
 
         cx.notify();
     }
@@ -2386,6 +2414,7 @@ impl SettingsWindow {
         self.last_copied_link_path = None;
         if !self.is_nav_entry_visible(navbar_entry) {
             self.open_first_nav_page();
+            return;
         }
 
         let is_new_page = self.navbar_entries[self.navbar_entry].page_index
@@ -3890,7 +3919,7 @@ impl SettingsWindow {
                 let settings_path = path.join(paths::local_settings_file_relative_path());
                 let app_state = workspace::AppState::global(cx);
 
-                let Some((workspace_window, worktree, corresponding_workspace)) = app_state
+                let Some((workspace_window, corresponding_workspace)) = app_state
                     .workspace_store
                     .read(cx)
                     .workspaces_with_windows()
@@ -3899,13 +3928,13 @@ impl SettingsWindow {
                         let window = window_handle.downcast::<MultiWorkspace>()?;
                         Some((window, workspace))
                     })
-                    .find_map(|(window, workspace): (_, Entity<Workspace>)| {
+                    .find(|(_, workspace)| {
                         workspace
                             .read(cx)
                             .project()
                             .read(cx)
                             .worktree_for_id(*worktree_id, cx)
-                            .map(|worktree| (window, worktree, workspace))
+                            .is_some()
                     })
                 else {
                     log::error!(
@@ -3916,28 +3945,15 @@ impl SettingsWindow {
                     return;
                 };
 
-                let create_task = if worktree.read(cx).entry_for_path(&settings_path).is_some() {
-                    None
-                } else {
-                    Some(worktree.update(cx, |tree, cx| {
-                        tree.create_entry(
-                            settings_path.clone().into(),
-                            false,
-                            Some(initial_project_settings_content().as_bytes().to_vec()),
-                            cx,
-                        )
-                    }))
-                };
-
                 let worktree_id = *worktree_id;
 
                 let workspace = corresponding_workspace.downgrade();
                 if workspace_window
-                    .update(cx, |_, window, cx| {
+                    .update(cx, |owner, window, cx| {
+                        if owner.workspace() != &corresponding_workspace {
+                            owner.activate(corresponding_workspace, None, window, cx);
+                        }
                         cx.spawn_in(window, async move |_, cx| {
-                            if let Some(create_task) = create_task {
-                                create_task.await?;
-                            }
                             let item = workspace
                                 .update_in(cx, |workspace, window, cx| {
                                     workspace.open_path(
@@ -3950,6 +3966,7 @@ impl SettingsWindow {
                                 })?
                                 .await?;
                             workspace.update_in(cx, |workspace, window, cx| {
+                                initialize_new_project_settings(item.as_ref(), cx);
                                 reveal_setting(workspace, item.as_ref(), keys, window, cx);
                             })
                         })
@@ -4405,6 +4422,27 @@ fn setting_position(text: &str, keys: &[String]) -> Option<(Range<usize>, bool)>
     None
 }
 
+fn initialize_new_project_settings(item: &dyn workspace::item::ItemHandle, cx: &mut App) {
+    let Some(editor) = item.act_as::<Editor>(cx) else {
+        return;
+    };
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return;
+    };
+    buffer.update(cx, |buffer, cx| {
+        // An excluded or not-yet-indexed settings file can already exist on disk.
+        // Only seed a new buffer, and leave the file untouched until it is saved.
+        if buffer.is_empty()
+            && !buffer.read_only()
+            && buffer
+                .file()
+                .is_some_and(|file| file.disk_state() == language::DiskState::New)
+        {
+            buffer.edit([(0..0, initial_project_settings_content())], None, cx);
+        }
+    });
+}
+
 fn reveal_setting(
     workspace: &mut Workspace,
     item: &dyn workspace::item::ItemHandle,
@@ -4563,23 +4601,13 @@ impl ProjectSettingsUpdateQueue {
             update,
         } = entry;
 
+        anyhow::ensure!(worktree.is_upgradable(), "Project folder was closed");
+        // open_buffer reads the file even if it is absent from the worktree
+        // index. Saving a new buffer creates missing parent directories.
         let project_path = ProjectPath {
             worktree_id,
-            path: rel_path.clone(),
+            path: rel_path,
         };
-
-        let needs_creation = worktree.read_with(cx, |worktree, _| {
-            worktree.entry_for_path(&rel_path).is_none()
-        })?;
-
-        if needs_creation {
-            worktree
-                .update(cx, |worktree, cx| {
-                    worktree.create_entry(rel_path.clone(), false, None, cx)
-                })?
-                .await?;
-        }
-
         let buffer_store = project.read_with(cx, |project, _cx| project.buffer_store().clone())?;
 
         let cached_buffer = settings_window
@@ -4801,14 +4829,20 @@ fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
 fn render_linked_docks(
     field: FieldControl<Vec<settings::DockPosition>>,
     _metadata: Option<&SettingsFieldMetadata>,
-    _title: &'static str,
-    _description: &'static str,
+    title: &'static str,
+    description: &'static str,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     use settings::DockPosition;
     let selected = field.value.unwrap_or_default();
-    let mut group = h_flex().gap_2().flex_wrap();
+    let mut group = h_flex()
+        .id("linked-docks")
+        .role(Role::Group)
+        .aria_label(title)
+        .aria_description(description)
+        .gap_3()
+        .flex_wrap();
     for (dock, label) in [
         (DockPosition::Left, "Left"),
         (DockPosition::Bottom, "Bottom"),
@@ -4823,8 +4857,10 @@ fn render_linked_docks(
             updated.push(dock);
         }
         group = group.child(
-            ui::Checkbox::new(label, checked.into())
+            Switch::new(label, checked.into())
                 .label(i18n::text(label, cx))
+                .label_position(ui::SwitchLabelPosition::End)
+                .tab_index(0_isize)
                 .on_click(move |_, window, cx| on_change(Some(updated.clone()), window, cx)),
         );
     }
@@ -6772,6 +6808,53 @@ mod project_settings_update_tests {
             "Expected updated tab_size in: {}",
             text
         );
+    }
+
+    #[gpui::test]
+    async fn saving_preserves_unindexed_project_settings(cx: &mut TestAppContext) {
+        let setup = init_test(cx, None).await;
+        cx.executor().run_until_parked();
+        setup.fs.pause_events();
+        setup
+            .fs
+            .insert_tree(
+                "/project/.zed",
+                json!({
+                    "settings.json": r#"{ "hard_tabs": true }"#
+                }),
+            )
+            .await;
+        assert!(
+            setup
+                .worktree
+                .read_with(cx, |tree, _| {
+                    tree.entry_for_path(&setup.rel_path).is_none()
+                })
+                .unwrap()
+        );
+
+        let entry = ProjectSettingsUpdateEntry {
+            worktree_id: setup.worktree_id,
+            rel_path: setup.rel_path,
+            settings_window: WeakEntity::new_invalid(),
+            project: setup.project.downgrade(),
+            worktree: setup.worktree,
+            update: Box::new(|content, _| {
+                content.project.all_languages.defaults.tab_size = NonZeroU32::new(8);
+            }),
+        };
+        cx.update(|cx| ProjectSettingsUpdateQueue::enqueue(cx, entry));
+        cx.executor().run_until_parked();
+        setup.fs.unpause_events_and_flush();
+
+        let text = setup
+            .fs
+            .load("/project/.zed/settings.json".as_ref())
+            .await
+            .unwrap();
+        let saved: serde_json::Value = settings::parse_json_with_comments(&text).unwrap();
+        assert_eq!(saved["tab_size"], 8);
+        assert_eq!(saved["hard_tabs"], true, "{text}");
     }
 
     #[gpui::test]

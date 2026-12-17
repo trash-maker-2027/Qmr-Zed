@@ -4,11 +4,16 @@ use gpui::TestAppContext;
 use serde_json::{Value, json};
 use settings::{LocalSettingsKind, LocalSettingsPath, SettingsFile};
 
-fn make_view(window: &mut Window, cx: &mut Context<SettingsWindow>) -> SettingsWindow {
+fn settings_app(cx: &mut App) -> Arc<AppState> {
     test::register_settings(cx);
     let state = AppState::test(cx);
-    AppState::set_global(state, cx);
+    AppState::set_global(state.clone(), cx);
     init_renderers(cx);
+    state
+}
+
+fn make_view(window: &mut Window, cx: &mut Context<SettingsWindow>) -> SettingsWindow {
+    settings_app(cx);
     let mut view = SettingsWindow::test(window, cx);
     view.pages.clear();
     view.build_ui(window, cx);
@@ -111,12 +116,12 @@ fn settings_match_file_and_language_scopes(cx: &mut TestAppContext) {
             "private_files",
             "hidden_files",
             "scan_symlinks",
-            "read_only_files",
             "terminal.path_hyperlink_regexes",
             "terminal.path_hyperlink_timeout_ms",
-            "lsp",
-            "git_hosting_providers",
         ] {
+            assert_eq!(field(view, path).files, USER | PROJECT_ROOT, "{path}");
+        }
+        for path in ["read_only_files", "lsp", "git_hosting_providers"] {
             assert_eq!(field(view, path).files, USER | PROJECT, "{path}");
         }
         assert_eq!(field(view, "modeline_lines").files, USER);
@@ -247,13 +252,30 @@ fn project_terminal_controls_read_local_values(cx: &mut TestAppContext) {
         SettingsStore::update(cx, |store, cx| {
             let user = json!({
                 "terminal": {"shell": "system", "working_directory": "always_home"},
-                "tab_size": 6
+                "tab_size": 4,
+                (std::env::consts::OS): {
+                    "tab_size": 6, "terminal": {"shell": {"program": "platform-shell"}}
+                }
             });
             store.set_user_settings(&user.to_string(), cx).unwrap();
         });
         assert_eq!(
             control::<NonZeroU32>(view, "tab_size", cx).value,
             NonZeroU32::new(6)
+        );
+        assert_eq!(
+            control::<String>(view, "terminal.shell.program", cx)
+                .value
+                .as_deref(),
+            Some("platform-shell")
+        );
+        assert!(
+            field(view, "tab_size")
+                .field
+                .resolve(&view.current_file, None, cx)
+                .state
+                .overridden_by
+                .is_none()
         );
         SettingsStore::update(cx, |store, cx| {
             let local = json!({"terminal":{
@@ -311,10 +333,11 @@ fn overrides_are_labeled_without_editing_another_layer(cx: &mut TestAppContext) 
         let os = std::env::consts::OS;
         let settings = json!({
             "title_bar": {"font_size":13},
+            "tab_size":4,
             (channel): {"title_bar":{"font_size":15}, "tab_size":6},
             (os): {"title_bar":{"font_size":17}},
             "profiles": {
-                "Work": {"settings":{"title_bar":{"font_size":19}}},
+                "Work": {"settings":{"title_bar":{"font_size":19}, "tab_size":8}},
                 "Clean": {"base":"default","settings":{}}
             }
         });
@@ -328,6 +351,21 @@ fn overrides_are_labeled_without_editing_another_layer(cx: &mut TestAppContext) 
                 .state
                 .overridden_by
         };
+        let inherited_tab_size = |cx: &App| {
+            SettingsStore::global(cx).get_value_from_file(
+                SettingsFile::Project((WorktreeId::from_usize(12), RelPath::empty_arc())),
+                cx,
+                |content| content.project.all_languages.defaults.tab_size,
+            )
+        };
+        assert_eq!(
+            inherited_tab_size(cx),
+            (SettingsFile::User, NonZeroU32::new(6))
+        );
+        assert_eq!(
+            control::<NonZeroU32>(view, "tab_size", cx).value,
+            NonZeroU32::new(4)
+        );
         assert_eq!(source("title_bar.font_size", cx).as_deref(), Some(os));
         assert_eq!(source("tab_size", cx).as_deref(), Some(channel));
         assert_eq!(
@@ -345,10 +383,15 @@ fn overrides_are_labeled_without_editing_another_layer(cx: &mut TestAppContext) 
         );
         cx.set_global(settings::ActiveSettingsProfileName("Work".into()));
         assert_eq!(
+            inherited_tab_size(cx),
+            (SettingsFile::User, NonZeroU32::new(8))
+        );
+        assert_eq!(
             source("title_bar.font_size", cx).as_deref(),
             Some("profiles.Work")
         );
         cx.set_global(settings::ActiveSettingsProfileName("Clean".into()));
+        assert_eq!(inherited_tab_size(cx).0, SettingsFile::Default);
         assert_eq!(source("tab_size", cx).as_deref(), Some("profiles.Clean"));
     });
 }
@@ -478,6 +521,29 @@ async fn language_links_and_registry_refresh_follow_real_language_names(cx: &mut
     registry.remove_languages(&["Plain Test".into()], &[]);
     cx.run_until_parked();
     view.read_with(cx, |view, _| assert!(view.current_language().is_none()));
+}
+
+#[gpui::test]
+async fn queued_dock_changes_preserve_other_sides(cx: &mut TestAppContext) {
+    use settings::DockPosition::{Bottom, Left, Right};
+    let (view, cx) = cx.add_window_view(make_view);
+    let fs = cx.update(|_, cx| <dyn Fs>::global(cx));
+    fs.create_dir(paths::config_dir()).await.unwrap();
+    view.update_in(cx, |view, window, cx| {
+        let docks = control::<Vec<settings::DockPosition>>(view, "resize_all_panels_in_dock", cx);
+        assert_eq!(docks.value, Some(vec![Left]));
+        // All three switches were rendered from the same snapshot.
+        (docks.on_change)(Some(vec![Left, Bottom]), window, cx);
+        (docks.on_change)(Some(vec![Left, Right]), window, cx);
+        (docks.on_change)(Some(Vec::new()), window, cx);
+    });
+    cx.run_until_parked();
+    let text = fs.load(paths::settings_file()).await.unwrap();
+    let json: Value = settings::parse_json_with_comments(&text).unwrap();
+    assert_eq!(
+        json["resize_all_panels_in_dock"],
+        json!(["bottom", "right"])
+    );
 }
 
 #[gpui::test]
@@ -779,10 +845,7 @@ fn real_settings_pages_render_in_both_locales(cx: &mut TestAppContext) {
 async fn project_edits_keep_inherited_shell_arguments_and_language_scope(cx: &mut TestAppContext) {
     use futures::FutureExt as _;
     let state = cx.update(|cx| {
-        test::register_settings(cx);
-        let state = AppState::test(cx);
-        AppState::set_global(state.clone(), cx);
-        init_renderers(cx);
+        let state = settings_app(cx);
         let queue = ProjectSettingsUpdateQueue::new(cx);
         cx.set_global(queue);
         state
@@ -806,8 +869,7 @@ async fn project_edits_keep_inherited_shell_arguments_and_language_scope(cx: &mu
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut view = SettingsWindow::test(window, cx);
         view.original_window = Some(owner);
-        view.current_file =
-            SettingsUiFile::Project((id, RelPath::from_unix_str("sub").unwrap().into_arc()));
+        view.current_file = SettingsUiFile::Project((id, RelPath::empty_arc()));
         view.pages.clear();
         view.build_ui(window, cx);
         view.build_search_index(cx);
@@ -816,21 +878,13 @@ async fn project_edits_keep_inherited_shell_arguments_and_language_scope(cx: &mu
     cx.run_until_parked();
     cx.update(|_, cx| {
         SettingsStore::update(cx, |store, cx| {
-            store
-                .set_user_settings(r#"{"terminal":{"shell":"system"}}"#, cx)
-                .unwrap();
-            let parent = json!({"terminal":{"shell":{"with_arguments":{
-                "program": "shell", "args": ["--login"], "title_override": "Old"
-            }}}});
-            store
-                .set_local_settings(
-                    id,
-                    LocalSettingsPath::InWorktree(RelPath::empty_arc()),
-                    LocalSettingsKind::Settings,
-                    Some(&parent.to_string()),
-                    cx,
-                )
-                .unwrap();
+            let user = json!({
+                "terminal":{"shell":"system"},
+                (std::env::consts::OS): {"terminal":{"shell":{"with_arguments":{
+                    "program": "shell", "args": ["--login"], "title_override": "Old"
+                }}}}
+            });
+            store.set_user_settings(&user.to_string(), cx).unwrap();
         });
     });
     let shell_title = view.read_with(cx, |view, cx| {
@@ -838,6 +892,8 @@ async fn project_edits_keep_inherited_shell_arguments_and_language_scope(cx: &mu
     });
     assert_eq!(shell_title.value.as_deref(), Some("Old"));
     let tabs = view.update_in(cx, |view, window, cx| {
+        view.current_file =
+            SettingsUiFile::Project((id, RelPath::from_unix_str("sub").unwrap().into_arc()));
         view.open_path("languages.Rust.hard_tabs", window, cx);
         assert_eq!(view.current_language().map(AsRef::as_ref), Some("Rust"));
         control::<bool>(view, "hard_tabs", cx)
@@ -858,6 +914,13 @@ async fn project_edits_keep_inherited_shell_arguments_and_language_scope(cx: &mu
     let json: Value = settings::parse_json_with_comments(&text).unwrap();
     assert_eq!(json["languages"]["Rust"]["hard_tabs"], true, "{text}");
     assert!(json.get("hard_tabs").is_none());
+    assert!(json.get("terminal").is_none());
+    let root = fs
+        .load("/project/.zed/settings.json".as_ref())
+        .await
+        .unwrap();
+    let json: Value = settings::parse_json_with_comments(&root).unwrap();
+    assert!(json.get("languages").is_none());
     assert_eq!(
         json["terminal"]["shell"],
         json!({"with_arguments":{"program":"shell","args":["--login"],"title_override":"New"}})
@@ -951,16 +1014,73 @@ fn a_project_search_does_not_leave_headers_for_hidden_user_settings(cx: &mut Tes
             "theme.dark",
             "global_lsp_settings.request_timeout",
         ] {
-            assert!(view.is_user_only_path(key));
+            assert!(matches!(
+                view.fallback_target_for_path(key),
+                Some(SettingsFileTarget::User)
+            ));
             view.open_path(key, window, cx);
             assert!(
                 view.filter_table.iter().flatten().all(|visible| !visible),
                 "{key}"
             );
         }
-        assert!(!view.is_user_only_path("file_scan_exclusions"));
+        assert!(
+            view.fallback_target_for_path("file_scan_exclusions")
+                .is_none()
+        );
         view.open_path("file_scan_exclusions", window, cx);
         assert_eq!(view.visible_page_items().count(), 2);
+    });
+}
+
+#[gpui::test]
+fn nested_files_only_offer_settings_read_from_subdirectories(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(make_view);
+    view.update_in(cx, |view, window, cx| {
+        let id = WorktreeId::from_usize(1);
+        view.current_file =
+            SettingsUiFile::Project((id, RelPath::from_unix_str("sub").unwrap().into_arc()));
+        for key in [
+            "terminal.shell",
+            "terminal.working_directory",
+            "terminal.env",
+            "terminal.path_hyperlink_timeout_ms",
+            "scan_symlinks",
+            "file_scan_exclusions",
+            "file_scan_inclusions",
+            "file_scan_depth",
+            "private_files",
+            "hidden_files",
+        ] {
+            assert_eq!(
+                view.fallback_target_for_path(key),
+                Some(SettingsFileTarget::Project(id)),
+                "{key}"
+            );
+            view.open_path(key, window, cx);
+            assert!(
+                view.filter_table.iter().flatten().all(|visible| !visible),
+                "{key}"
+            );
+        }
+        for key in ["read_only_files", "file_types", "tab_size"] {
+            assert!(view.fallback_target_for_path(key).is_none(), "{key}");
+            view.open_path(key, window, cx);
+            assert_eq!(view.visible_page_items().count(), 2, "{key}");
+        }
+
+        // The previous scope must not be editable during an asynchronous search.
+        view.search_bar.update(cx, |editor, cx| {
+            editor.set_text("terminal", window, cx);
+        });
+        view.build_ui(window, cx);
+        for (page, visible) in view.pages.iter().zip(&view.filter_table) {
+            for (item, shown) in page.items.iter().zip(visible) {
+                if *shown && let Some(scope) = item.files() {
+                    assert!(scope.contains(SUBDIRECTORY), "{item:?}");
+                }
+            }
+        }
     });
 }
 
@@ -1031,35 +1151,69 @@ fn language_fields_follow_the_same_precedence_as_the_editor(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn project_target_and_json_navigation_respect_nested_files(cx: &mut TestAppContext) {
-    let state = cx.update(|cx| {
-        test::register_settings(cx);
-        let state = AppState::test(cx);
-        AppState::set_global(state.clone(), cx);
-        init_renderers(cx);
-        state
-    });
+async fn missing_project_json_is_initialized_only_in_the_editor(cx: &mut TestAppContext) {
+    let state = cx.update(settings_app);
     let fs = state.fs.as_fake();
-    let nested = r#"{"tab_size":8,"file_scan_exclusions":["build","out"]}"#;
-    fs.insert_tree("/project", json!({"sub":{".zed":{"settings.json":nested}}}))
-        .await;
+    fs.insert_tree("/project", json!({})).await;
     let project = Project::test(fs.clone(), ["/project".as_ref()], cx).await;
     let id = project.read_with(cx, |project, cx| {
         project.worktrees(cx).next().unwrap().read(cx).id()
     });
     let owner = cx.add_window(|window, cx| {
-        let workspace = cx.new(|cx| {
-            Workspace::new(
-                Default::default(),
-                project.clone(),
-                state.clone(),
-                window,
-                cx,
-            )
-        });
+        let workspace = cx.new(|cx| Workspace::new(None, project, state, window, cx));
         MultiWorkspace::new(workspace, window, cx)
     });
+    let view = cx.add_window(|window, cx| SettingsWindow::new(Some(owner), window, cx));
+    view.update(cx, |view, window, cx| {
+        select_settings_file_target(SettingsFileTarget::Project(id), view, window, cx);
+        view.open_settings_json(Some(json_key_path("terminal.env", None)), window, cx);
+    })
+    .unwrap();
     cx.executor().run_until_parked();
+    owner
+        .update(cx, |owner, _, cx| {
+            let editor = owner
+                .workspace()
+                .read(cx)
+                .active_item_as::<Editor>(cx)
+                .unwrap();
+            assert_eq!(
+                editor.read(cx).text(cx),
+                initial_project_settings_content().replace("\r\n", "\n")
+            );
+        })
+        .unwrap();
+    assert!(!fs.is_file("/project/.zed/settings.json".as_ref()).await);
+}
+
+#[gpui::test]
+async fn project_target_and_json_navigation_respect_nested_files(cx: &mut TestAppContext) {
+    let state = cx.update(settings_app);
+    let fs = state.fs.as_fake();
+    let nested = r#"{"tab_size":8,"read_only_files":["build","out"]}"#;
+    fs.insert_tree("/project", json!({"sub":{}})).await;
+    let project = Project::test(fs.clone(), ["/project".as_ref()], cx).await;
+    let id = project.read_with(cx, |project, cx| {
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    });
+    fs.insert_tree("/other", json!({})).await;
+    let other = Project::test(fs.clone(), ["/other".as_ref()], cx).await;
+    let owner = cx.add_window(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(None, other, state.clone(), window, cx));
+        MultiWorkspace::new(workspace, window, cx)
+    });
+    owner
+        .update(cx, |owner, window, cx| {
+            owner.retain_active_workspace(cx);
+            let target = cx.new(|cx| Workspace::new(None, project, state, window, cx));
+            owner.add(target.clone(), window, cx);
+            assert_ne!(owner.workspace(), &target);
+        })
+        .unwrap();
+    cx.executor().run_until_parked();
+    fs.pause_events();
+    fs.insert_tree("/project/sub/.zed", json!({"settings.json":nested}))
+        .await;
     let sub = RelPath::from_unix_str("sub").unwrap().into_arc();
     cx.update(|cx| {
         SettingsStore::update(cx, |store, cx| {
@@ -1096,16 +1250,23 @@ async fn project_target_and_json_navigation_respect_nested_files(cx: &mut TestAp
             control::<NonZeroU32>(view, "tab_size", cx).value,
             NonZeroU32::new(8)
         );
-        view.open_settings_json(
-            Some(json_key_path("file_scan_exclusions", None)),
-            window,
-            cx,
-        );
+        view.open_settings_json(Some(json_key_path("read_only_files", None)), window, cx);
     })
     .unwrap();
     cx.executor().run_until_parked();
+    fs.unpause_events_and_flush();
     let editor = owner
         .update(cx, |owner, _, cx| {
+            assert!(
+                owner
+                    .workspace()
+                    .read(cx)
+                    .project()
+                    .read(cx)
+                    .worktree_for_id(id, cx)
+                    .is_some(),
+                "opening a setting should activate its workspace"
+            );
             owner
                 .workspace()
                 .read(cx)
@@ -1238,13 +1399,7 @@ fn indexed_keys_exist_in_the_correct_json_schema(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn opening_a_missing_permission_rule_does_not_write_a_policy(cx: &mut TestAppContext) {
-    let state = cx.update(|cx| {
-        test::register_settings(cx);
-        let state = AppState::test(cx);
-        AppState::set_global(state.clone(), cx);
-        init_renderers(cx);
-        state
-    });
+    let state = cx.update(settings_app);
     let fs = state.fs.as_fake();
     let user = r#"{
         // Keep this file unchanged.

@@ -7,8 +7,8 @@ use theme::SystemAppearance;
 use ui::IntoElement;
 
 use crate::{
-    ActionLink, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
-    SettingsPage, SettingsPageItem, SubPageLink, USER, all_language_names,
+    ActionLink, DynamicItem, PROJECT, PROJECT_ROOT, SettingField, SettingItem,
+    SettingsFieldMetadata, SettingsPage, SettingsPageItem, SubPageLink, USER, all_language_names,
     fields::{JsonSetting, LanguageSettingField, ShellField, project_terminal},
 };
 
@@ -310,7 +310,7 @@ fn general_page(cx: &App) -> SettingsPage {
                 description: "Globs to match against file paths to determine if a file is private.",
                 field: Box::new(JsonSetting::Global("private_files")),
                 metadata: None,
-                files: USER | PROJECT,
+                files: USER | PROJECT_ROOT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "CLI Default Open Behavior",
@@ -4054,14 +4054,14 @@ fn search_and_files_page() -> SettingsPage {
                 description: "Files or globs of files that will be excluded by QMR Zed entirely. They will be skipped during file scans, file searches, and not be displayed in the project file tree. Takes precedence over \"File Scan Inclusions\"",
                 field: Box::new(JsonSetting::Global("file_scan_exclusions")),
                 metadata: None,
-                files: USER | PROJECT,
+                files: USER | PROJECT_ROOT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "File Scan Inclusions",
                 description: "Files or globs of files that will be included by QMR Zed, even when ignored by git. This is useful for files that are not tracked by git, but are still important to your project. Note that globs that are overly broad can slow down QMR Zed's file scanning. \"File Scan Exclusions\" takes precedence over these inclusions",
                 field: Box::new(JsonSetting::Global("file_scan_inclusions")),
                 metadata: None,
-                files: USER | PROJECT,
+                files: USER | PROJECT_ROOT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "File Scan Depth",
@@ -4076,7 +4076,7 @@ fn search_and_files_page() -> SettingsPage {
                     },
                 }),
                 metadata: None,
-                files: USER | PROJECT,
+                files: USER | PROJECT_ROOT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Scan Symbolic Links",
@@ -4091,7 +4091,7 @@ fn search_and_files_page() -> SettingsPage {
                     },
                 }),
                 metadata: None,
-                files: USER | PROJECT,
+                files: USER | PROJECT_ROOT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Restore File State",
@@ -5829,7 +5829,7 @@ fn panels_page() -> SettingsPage {
                 description: "Globs to match files that will be considered \"hidden\" and can be hidden from the project panel.",
                 field: Box::new(JsonSetting::Global("hidden_files")),
                 metadata: None,
-                files: USER | PROJECT,
+                files: USER | PROJECT_ROOT,
             }),
         ]
     }
@@ -6448,14 +6448,13 @@ fn panels_page() -> SettingsPage {
                     metadata: None,
                     files: USER,
                 }),
-                setting(
-                    "Resize Panels Together",
-                    "Choose which docks apply a size change to all panels on that side.",
-                    USER,
-                    "resize_all_panels_in_dock",
-                    |content| content.workspace.resize_all_panels_in_dock.as_ref(),
-                    |content, value, _| content.workspace.resize_all_panels_in_dock = value,
-                ),
+                SettingsPageItem::SettingItem(SettingItem {
+                    title: "Resize Panels Together",
+                    description: "Choose which docks apply a size change to all panels on that side.",
+                    files: USER,
+                    field: Box::new(crate::fields::LinkedDocksField),
+                    metadata: None,
+                }),
             ],
             project_panel_section(),
             outline_panel_section(),
@@ -6473,7 +6472,7 @@ fn terminal_page() -> SettingsPage {
         let shell_fields = dynamic_variants::<Shell>().iter().map(|variant| match variant {
             ShellDiscriminants::System => vec![],
             ShellDiscriminants::Program => vec![SettingItem {
-                files: USER | PROJECT,
+                files: USER | PROJECT_ROOT,
                 title: "Program",
                 description: "The shell program to use.",
                 field: Box::new(ShellField {
@@ -6492,7 +6491,7 @@ fn terminal_page() -> SettingsPage {
             }],
             ShellDiscriminants::WithArguments => vec![
                 SettingItem {
-                    files: USER | PROJECT,
+                    files: USER | PROJECT_ROOT,
                     title: "Program",
                     description: "The shell program to run.",
                     field: Box::new(ShellField {
@@ -6510,14 +6509,14 @@ fn terminal_page() -> SettingsPage {
                     metadata: None,
                 },
                 SettingItem {
-                    files: USER | PROJECT,
+                    files: USER | PROJECT_ROOT,
                     title: "Arguments",
                     description: "The arguments to pass to the shell program.",
                     field: Box::new(JsonSetting::Global("terminal.shell.with_arguments.args")),
                     metadata: None,
                 },
                 SettingItem {
-                    files: USER | PROJECT,
+                    files: USER | PROJECT_ROOT,
                     title: "Fallback Title",
                     description: "Used for local terminals when the shell does not report a title. A name set in the sidebar takes precedence. Remote shells ignore this value.",
                     field: Box::new(ShellField {
@@ -6542,7 +6541,7 @@ fn terminal_page() -> SettingsPage {
         }).collect();
         let directory_fields = dynamic_variants::<WorkingDirectory>().iter().map(|variant| match variant {
             WorkingDirectoryDiscriminants::Always => vec![SettingItem {
-                files: USER | PROJECT,
+                files: USER | PROJECT_ROOT,
                 title: "Directory",
                 description: "Expand this directory on the local machine. Remote shells use their default directory.",
                 field: Box::new(SettingField {
@@ -6565,7 +6564,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Environment"),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
-                    files: USER | PROJECT,
+                    files: USER | PROJECT_ROOT,
                     title: "Shell",
                     description: "What shell to use when opening a terminal.",
                     field: Box::new(ShellField {
@@ -6606,7 +6605,7 @@ fn terminal_page() -> SettingsPage {
             }),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
-                    files: USER | PROJECT,
+                    files: USER | PROJECT_ROOT,
                     title: "Working Directory",
                     description: "What working directory to use when launching the terminal.",
                     field: Box::new(SettingField {
@@ -6660,13 +6659,13 @@ fn terminal_page() -> SettingsPage {
             json_setting(
                 "Environment Variables",
                 "Key-value pairs to add to the terminal's environment.",
-                USER | PROJECT,
+                USER | PROJECT_ROOT,
                 "terminal.env",
             ),
             json_setting(
                 "Detect Virtual Environment",
                 "Activates the Python virtual environment, if one is found, in the terminal's working directory.",
-                USER | PROJECT,
+                USER | PROJECT_ROOT,
                 "terminal.detect_venv",
             ),
         ]
@@ -7049,13 +7048,13 @@ fn terminal_page() -> SettingsPage {
                 json_setting(
                     "Path Matching Rules",
                     "Regular expressions for clickable paths in terminal output. Put more specific rules first.",
-                    USER | PROJECT,
+                    USER | PROJECT_ROOT,
                     "terminal.path_hyperlink_regexes"
                 ),
                 setting(
                     "Path Detection Timeout",
                     "Maximum time in milliseconds to detect a file path. Set to 0 to disable path links.",
-                    USER | PROJECT,
+                    USER | PROJECT_ROOT,
                     "terminal.path_hyperlink_timeout_ms",
                     |content| project_terminal(content)?
                         .path_hyperlink_timeout_ms

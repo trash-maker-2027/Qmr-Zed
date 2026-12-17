@@ -20,7 +20,7 @@ To open it:
 
 Search by name, description or JSON key. Prefix a key with # to match a path, such as `#terminal.shell`. The Settings Editor saves changes to the selected file.
 
-- Select **User** for global preferences or a project for its `.zed/settings.json`. A project inherits settings even before you create the file. If a subdirectory has its own settings, you can select it separately.
+- Select **User** for global preferences or a project for its `.zed/settings.json`. A project inherits settings even before you create the file. If a subdirectory has its own settings, you can select it separately. Set file scanning rules and terminal preferences at the project root. Subdirectories can override editor settings and read-only file patterns.
 - Use the reset arrow to remove an override from the selected file and inherit the value again. If a platform, release channel or active profile overrides a setting, the editor names that source and keeps your edits in the base file.
 - Open **Languages & Tools**, then choose **Configure** next to a language to edit only that language. Search for `#languages.Rust.tab_size` to find the Rust configuration. Use `#tab_size` for the shared value.
 - For lists, maps and other structured values, choose **Edit in settings.json**. QMR Zed selects the value if it exists. Otherwise, it takes you to the nearest existing object and offers to copy the key. Opening the file does not add the setting.

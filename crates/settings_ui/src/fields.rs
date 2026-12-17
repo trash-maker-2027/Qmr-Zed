@@ -130,6 +130,7 @@ trait FieldDefinition {
         &self,
         _file: &SettingsUiFile,
         language: Option<&SharedString>,
+        _: Option<&Self::Value>,
     ) -> impl Fn(&mut SettingsContent, Option<Self::Value>, &App) + Send + Clone + 'static;
 }
 
@@ -148,8 +149,47 @@ impl<T> FieldDefinition for SettingField<T> {
         &self,
         _file: &SettingsUiFile,
         _: Option<&SharedString>,
+        _: Option<&Self::Value>,
     ) -> impl Fn(&mut SettingsContent, Option<T>, &App) + Send + Clone + 'static {
         self.write
+    }
+}
+
+pub(super) struct LinkedDocksField;
+
+impl FieldDefinition for LinkedDocksField {
+    type Value = Vec<settings::DockPosition>;
+
+    fn path(&self) -> Option<&'static str> {
+        Some("resize_all_panels_in_dock")
+    }
+
+    fn pick<'a>(&self, content: &'a SettingsContent, _: Option<&str>) -> Option<&'a Self::Value> {
+        content.workspace.resize_all_panels_in_dock.as_ref()
+    }
+
+    fn writer(
+        &self,
+        _: &SettingsUiFile,
+        _: Option<&SharedString>,
+        previous: Option<&Self::Value>,
+    ) -> impl Fn(&mut SettingsContent, Option<Self::Value>, &App) + Send + Clone + 'static {
+        let previous = previous.cloned().unwrap_or_default();
+        move |content, value, _| {
+            let setting = &mut content.workspace.resize_all_panels_in_dock;
+            let (Some(current), Some(selected)) = (setting.as_mut(), value.as_ref()) else {
+                *setting = value;
+                return;
+            };
+            // Several switches can be clicked before the file watcher refreshes
+            // the row. Apply only the changes relative to the displayed value.
+            current.retain(|side| !previous.contains(side) || selected.contains(side));
+            for side in selected {
+                if !previous.contains(side) && !current.contains(side) {
+                    current.push(*side);
+                }
+            }
+        }
     }
 }
 
@@ -172,6 +212,7 @@ impl<T> FieldDefinition for InheritedField<T> {
         &self,
         _file: &SettingsUiFile,
         _: Option<&SharedString>,
+        _: Option<&Self::Value>,
     ) -> impl Fn(&mut SettingsContent, Option<T>, &App) + Send + Clone + 'static {
         self.field.write
     }
@@ -204,6 +245,7 @@ impl<T> FieldDefinition for ShellField<T> {
         &self,
         file: &SettingsUiFile,
         _: Option<&SharedString>,
+        _: Option<&Self::Value>,
     ) -> impl Fn(&mut SettingsContent, Option<T>, &App) + Send + Clone + 'static {
         let file = file.to_settings();
         let write = self.write;
@@ -213,7 +255,7 @@ impl<T> FieldDefinition for ShellField<T> {
             let shell = &mut content.terminal.get_or_insert_default().project.shell;
             if shell.is_none() {
                 *shell = SettingsStore::global(cx)
-                    .get_value_up_to_file(file.clone(), |content| {
+                    .get_value_up_to_file(file.clone(), cx, |content| {
                         project_terminal(content)?.shell.clone()
                     })
                     .1;
@@ -248,6 +290,7 @@ impl<T> FieldDefinition for LanguageSettingField<T> {
         &self,
         _file: &SettingsUiFile,
         language: Option<&SharedString>,
+        _: Option<&Self::Value>,
     ) -> impl Fn(&mut SettingsContent, Option<T>, &App) + Send + Clone + 'static {
         // Bind the language before queuing the write. The originating page may be
         // gone (or a different language selected) when the file is read.
@@ -305,32 +348,29 @@ where
         // back to the editor font if no layer specifies the terminal font.
         let per_language = Self::LANGUAGE && name.is_some();
         let (source, value) = if per_language {
-            store.get_value_from_file(target, |content| {
+            store.get_value_from_file(target, cx, |content| {
                 pick(content).or_else(|| fallback(content))
             })
         } else {
-            let (source, value) = store.get_value_from_file(target.clone(), pick);
+            let (source, value) = store.get_value_from_file(target.clone(), cx, pick);
             if value.is_some() {
                 (source, value)
             } else {
-                store.get_value_from_file(target, fallback)
+                store.get_value_from_file(target, cx, fallback)
             }
         };
-        let overridden_by = matches!(
-            source,
-            SettingsFile::User | SettingsFile::Global | SettingsFile::Default
-        )
-        .then(|| {
-            override_source(store, cx, |content| {
-                self.pick(content, name) != self.pick(&EMPTY, name)
-                    || ((per_language || explicit.is_none())
-                        && self.fallback(content, name).is_some())
+        let overridden_by = matches!(file, SettingsUiFile::User)
+            .then(|| {
+                override_source(store, cx, |content| {
+                    self.pick(content, name) != self.pick(&EMPTY, name)
+                        || ((per_language || explicit.is_none())
+                            && self.fallback(content, name).is_some())
+                })
             })
-        })
-        .flatten();
+            .flatten();
         let file = file.clone();
         let json_path = self.path();
-        let write = self.writer(&file, language);
+        let write = self.writer(&file, language, value);
         let on_change = Rc::new(move |value, window: &mut Window, cx: &mut App| {
             let write = write.clone();
             update_settings_file(

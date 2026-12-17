@@ -340,6 +340,24 @@ impl LocalSettingsPath {
 
 impl Global for SettingsStore {}
 
+fn active_user_layers<'a>(
+    user: &'a UserSettingsContent,
+    cx: &App,
+) -> impl DoubleEndedIterator<Item = &'a SettingsContent> {
+    let profile = user.for_profile(cx);
+    let base = profile
+        .is_none_or(|profile| profile.base == ProfileBase::User)
+        .then_some(user);
+    [
+        base.map(|user| user.content.as_ref()),
+        base.and_then(UserSettingsContentExt::for_release_channel),
+        base.and_then(UserSettingsContentExt::for_os),
+        profile.map(|profile| profile.settings.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 #[derive(Default)]
 pub struct DefaultSemanticTokenRules(pub SemanticTokenRules);
 
@@ -932,9 +950,10 @@ impl SettingsStore {
     pub fn get_value_from_file<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
+        cx: &App,
         pick: impl Fn(&'a SettingsContent) -> Option<T>,
     ) -> (SettingsFile, Option<T>) {
-        self.get_value_from_file_inner(target_file, pick, true)
+        self.get_value_from_file_inner(target_file, cx, pick, true)
     }
 
     /// Same as `Self::get_value_from_file` except that it does not include the current file.
@@ -942,14 +961,16 @@ impl SettingsStore {
     pub fn get_value_up_to_file<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
+        cx: &App,
         pick: impl Fn(&'a SettingsContent) -> Option<T>,
     ) -> (SettingsFile, Option<T>) {
-        self.get_value_from_file_inner(target_file, pick, false)
+        self.get_value_from_file_inner(target_file, cx, pick, false)
     }
 
     fn get_value_from_file_inner<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
+        cx: &App,
         pick: impl Fn(&'a SettingsContent) -> Option<T>,
         include_target_file: bool,
     ) -> (SettingsFile, Option<T>) {
@@ -974,6 +995,17 @@ impl SettingsStore {
             SettingsFile::Default,
         ] {
             if file < target_file || (!include_target_file && file == target_file) {
+                continue;
+            }
+            // Editing the user file shows its base values. A project inherits
+            // the active user settings, including any profile and OS overrides.
+            if file == SettingsFile::User
+                && target_file != file
+                && let Some(user) = &self.user_settings
+            {
+                if let Some(value) = active_user_layers(user, cx).rev().find_map(&pick) {
+                    return (file, Some(value));
+                }
                 continue;
             }
             if file == SettingsFile::Default
@@ -1578,18 +1610,8 @@ impl SettingsStore {
             merged.merge_from_option(self.extension_settings.as_deref());
             merged.merge_from_option(self.global_settings.as_deref());
             if let Some(user_settings) = self.user_settings.as_ref() {
-                let active_profile = user_settings.for_profile(cx);
-                let should_merge_user_settings =
-                    active_profile.is_none_or(|profile| profile.base == ProfileBase::User);
-
-                if should_merge_user_settings {
-                    merged.merge_from(&user_settings.content);
-                    merged.merge_from_option(user_settings.for_release_channel());
-                    merged.merge_from_option(user_settings.for_os());
-                }
-
-                if let Some(profile) = active_profile {
-                    merged.merge_from(&profile.settings);
+                for layer in active_user_layers(user_settings, cx) {
+                    merged.merge_from(layer);
                 }
             }
             if let Some(permissions) = &self.client_resource_permissions {
@@ -2135,20 +2157,21 @@ mod tests {
         assert_eq!(
             store.get_value_from_file(
                 SettingsFile::Project((worktree, RelPath::empty_arc())),
+                cx,
                 pick
             ),
             (SettingsFile::User, Some(6))
         );
         assert_eq!(
-            store.get_value_from_file(project("dir/sub"), pick),
+            store.get_value_from_file(project("dir/sub"), cx, pick),
             (project("dir"), Some(7))
         );
         assert_eq!(
-            store.get_value_from_file(project("other"), pick),
+            store.get_value_from_file(project("other"), cx, pick),
             (SettingsFile::User, Some(6))
         );
         assert_eq!(
-            store.get_value_up_to_file(project("dir"), pick),
+            store.get_value_up_to_file(project("dir"), cx, pick),
             (SettingsFile::User, Some(6))
         );
     }
@@ -3478,16 +3501,16 @@ mod tests {
         let default_value = *get(&store.default_settings).unwrap();
 
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
+            store.get_value_from_file(SettingsFile::Project(local.clone()), cx, get),
             (SettingsFile::User, Some(&0))
         );
         assert_eq!(
-            store.get_value_from_file(SettingsFile::User, get),
+            store.get_value_from_file(SettingsFile::User, cx, get),
             (SettingsFile::User, Some(&0))
         );
         store.set_user_settings(r#"{}"#, cx).unwrap();
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
+            store.get_value_from_file(SettingsFile::Project(local.clone()), cx, get),
             (SettingsFile::Default, Some(&default_value))
         );
         store
@@ -3500,11 +3523,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
+            store.get_value_from_file(SettingsFile::Project(local.clone()), cx, get),
             (SettingsFile::Project(local), Some(&80))
         );
         assert_eq!(
-            store.get_value_from_file(SettingsFile::User, get),
+            store.get_value_from_file(SettingsFile::User, cx, get),
             (SettingsFile::Default, Some(&default_value))
         );
     }
@@ -3580,11 +3603,11 @@ mod tests {
 
         // each local child should only inherit from it's parent
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_2_child), get),
+            store.get_value_from_file(SettingsFile::Project(local_2_child), cx, get),
             (SettingsFile::Project(local_2), Some(&2))
         );
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_child.clone()), get),
+            store.get_value_from_file(SettingsFile::Project(local_1_child.clone()), cx, get),
             (SettingsFile::Project(local_1.clone()), Some(&1))
         );
 
@@ -3610,7 +3633,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_adjacent_child.clone()), get),
+            store.get_value_from_file(
+                SettingsFile::Project(local_1_adjacent_child.clone()),
+                cx,
+                get
+            ),
             (SettingsFile::Project(local_1.clone()), Some(&1))
         );
         store
@@ -3632,7 +3659,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_child), get),
+            store.get_value_from_file(SettingsFile::Project(local_1_child), cx, get),
             (SettingsFile::Project(local_1), Some(&1))
         );
     }
