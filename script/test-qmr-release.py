@@ -40,10 +40,30 @@ class ReleaseVersionTests(unittest.TestCase):
                 self.write_versions(version, version)
                 self.assertEqual(release.release_version(self.root), version)
 
+    def test_public_preview_tags_are_distinct_from_the_package_version(self):
+        for package, tag in [
+            ("2026.12.19-pre.1", "v2026.12.19pre1"),
+            ("2027.1.2-pre.10", "v2027.1.2pre10"),
+            ("2028.2.29-pre.65535", "v2028.2.29pre65535"),
+            ("2026.12.19", "v2026.12.19"),
+            ("2026.12.13-pre.3", "v2026.12.13-pre.3"),
+        ]:
+            with self.subTest(package=package):
+                self.write_versions(package, package)
+                with (
+                    chdir(self.root),
+                    redirect_stdout(io.StringIO()) as output,
+                    patch.object(release.sys, "argv", ["qmr-release.py", "check-version"]),
+                ):
+                    release.main()
+                self.assertEqual(output.getvalue().strip(), tag)
+                self.assertEqual(release.release_version(self.root), package)
+
     def test_invalid_release_versions(self):
         for version in ("1.30.0", "2026.11.08", "2026.11.8+local", "2026.11.8-qmr.2", "2026.2.29",
                         "2026.2.29-pre.1", "2026.11.8-pre", "2026.11.8-pre.0", "2026.11.8-pre.01",
-                        "2026.11.8-pre.65536", "2026.11.8-pre.1+local", "stable", "test"):
+                        "2026.11.8-pre.65536", "2026.11.8-pre.1+local", "2026.12.19pre1",
+                        "2026.12.19-pre1", "stable", "test"):
             with self.subTest(version=version):
                 self.write_versions(version, version)
                 with self.assertRaisesRegex(ValueError, "Invalid QMR release"):
@@ -75,13 +95,15 @@ class ReleaseVersionTests(unittest.TestCase):
             git("init", "--quiet", "--initial-branch=dev")
             git("commit", "--quiet", "--allow-empty", "-m", "base")
             base = git("rev-parse", "HEAD")
-            for version, branch in (("2026.12.13-pre.1", "dev"), ("2026.12.13", "main")):
+            for version, branch, tag in (
+                ("2026.12.19-pre.1", "dev", "v2026.12.19pre1"),
+                ("2026.12.19", "main", "v2026.12.19"),
+            ):
                 with self.subTest(version=version):
                     self.write_versions(version, version)
                     git("add", ".")
                     git("commit", "--quiet", "-m", version)
                     commit = git("rev-parse", "HEAD")
-                    tag = f"v{version}"
                     git("tag", "-a", tag, "-m", tag)
                     # A merged topic commit is reachable but is not the release merge itself.
                     merge = git("commit-tree", "HEAD^{tree}", "-p", base, "-p", commit, "-m", "merge")
@@ -93,7 +115,8 @@ class ReleaseVersionTests(unittest.TestCase):
                     self.assertEqual(release.release_identity(tag, commit), (version, commit))
                     with self.assertRaisesRegex(ValueError, "source commit"):
                         release.release_identity(tag, base)
-                    for invalid in ("stable", "test", f"v{version}-other"):
+                    for invalid in ("stable", "test", f"v{version}-other", "v2026.12.19-pre.1",
+                                    "v12.19pre1", "v2026.12.19pre01", "v2026.12.19pre2"):
                         with self.assertRaisesRegex(ValueError, "must equal"):
                             release.release_identity(invalid)
 
@@ -114,6 +137,11 @@ class ReleaseNotesTests(unittest.TestCase):
             with self.subTest(contents=contents):
                 self.notes.write_text(contents, encoding="utf-8")
                 self.assertEqual(release.release_notes(self.version, self.root), self.notes)
+
+    def test_preview_notes_use_the_public_tag(self):
+        path = self.notes.with_name("v2026.12.19pre1.md")
+        path.write_text("## New Feats\n\n- 新增设置入口。\n", encoding="utf-8")
+        self.assertEqual(release.release_notes("2026.12.19-pre.1", self.root), path)
 
     def test_rejects_empty_or_unrecognized_sections(self):
         for contents in ("", "- change", "## New Feats\n-  ", "## Other\n- change",

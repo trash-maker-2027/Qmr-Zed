@@ -19,9 +19,8 @@ fn git_sha() -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn product_version(channel: &str) -> String {
+fn product_version(channel: &str, display_version: &str) -> String {
     let commit_sha = git_sha();
-    let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let build_id = std::env::var("GITHUB_RUN_NUMBER").ok();
 
     let mut metadata = channel.to_owned();
@@ -34,7 +33,7 @@ fn product_version(channel: &str) -> String {
         metadata.push_str(sha);
     }
 
-    format!("{pkg_version}+{metadata}")
+    format!("{display_version}+{metadata}")
 }
 
 const ICON_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../zed/resources/windows");
@@ -63,10 +62,16 @@ pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
         String::new()
     };
 
-    let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    let product_version = product_version(channel);
-    // Keep the SemVer suffix in the display strings, but store its serial
-    // as the fourth integer in the Windows version resource.
+    // Both the editor and its CLI ship as QMR Zed; the CLI crate has its own version.
+    let editor = toml_edit::ImDocument::parse(include_str!("../../zed/Cargo.toml"))?;
+    let pkg_version = editor
+        .get("package")
+        .and_then(|package| package.get("version"))
+        .and_then(toml_edit::Item::as_str)
+        .ok_or("zed Cargo.toml must declare a package version string")?;
+    let display_version = pkg_version.replace("-pre.", "pre");
+    let product_version = product_version(channel, &display_version);
+    // The fourth integer still distinguishes previews in Windows file comparisons.
     let numeric_version = pkg_version.replace("-pre.", ".");
     let mut version_parts = numeric_version
         .split('.')
@@ -104,7 +109,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "{product_name}\0"
-            VALUE "FileVersion", "{pkg_version}\0"
+            VALUE "FileVersion", "{display_version}\0"
             VALUE "ProductName", "{product_name}\0"
             VALUE "ProductVersion", "{product_version}\0"
             VALUE "CompanyName", "QMR Zed contributors\0"

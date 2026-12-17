@@ -4,11 +4,11 @@ on:
   push:
     tags:
       - 'v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+'
-      - 'v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+-pre.[0-9]+'
+      - 'v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+pre[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag (vYYYY.M.D or vYYYY.M.D-pre.N, never stable or test)
+        description: Existing version tag (vYYYY.M.D or vYYYY.M.DpreN, never stable or test)
         required: true
         type: string
 

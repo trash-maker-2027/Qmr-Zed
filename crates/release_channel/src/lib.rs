@@ -10,6 +10,28 @@ use semver::Version;
 /// Package version shared by the editor, CLI and remote server, including pre-release tags.
 pub const EDITOR_VERSION: &str = env!("QMR_ZED_VERSION");
 
+/// Public version used by the UI, release notes and downloads. Keep the original
+/// SemVer for comparisons, the server protocol and cache keys.
+pub fn display_version(version: &str) -> String {
+    let release = version
+        .split_once('+')
+        .map_or(version, |(release, _)| release);
+    // These previews were already published under immutable SemVer tags.
+    if matches!(
+        release,
+        "2026.12.13-pre.1" | "2026.12.13-pre.2" | "2026.12.13-pre.3"
+    ) {
+        return version.to_owned();
+    }
+    if let Some((_, prerelease)) = release.split_once('-')
+        && let Some(serial) = prerelease.strip_prefix("pre.")
+        && serial.parse::<std::num::NonZeroU16>().is_ok()
+    {
+        return version.replacen("-pre.", "pre", 1);
+    }
+    version.to_owned()
+}
+
 /// Project repository for QMR Zed downloads, feedback and release notes.
 pub const REPOSITORY_URL: &str = "https://github.com/trash-maker-2027/Qmr-Zed";
 
@@ -126,6 +148,11 @@ impl AppVersion {
         }
 
         version
+    }
+
+    /// Returns the version with build metadata for display and diagnostics.
+    pub fn display(cx: &App) -> String {
+        display_version(&Self::global(cx).to_string())
     }
 
     /// Returns the global version number.
@@ -282,7 +309,27 @@ impl FromStr for ReleaseChannel {
 
 #[cfg(test)]
 mod tests {
-    use super::ReleaseChannel;
+    use super::{ReleaseChannel, display_version};
+
+    #[test]
+    fn previews_have_a_compact_public_version() {
+        for (version, expected) in [
+            ("2026.12.19-pre.1", "2026.12.19pre1"),
+            (
+                "2027.1.2-pre.12+preview.42.abc",
+                "2027.1.2pre12+preview.42.abc",
+            ),
+            ("2028.2.29-pre.65535", "2028.2.29pre65535"),
+            ("2026.12.19", "2026.12.19"),
+            ("2026.12.19+stable.42", "2026.12.19+stable.42"),
+            ("2026.12.13-pre.3", "2026.12.13-pre.3"),
+            ("2026.10.13-qmr.2", "2026.10.13-qmr.2"),
+            ("2026.12.19-other-pre.1", "2026.12.19-other-pre.1"),
+            ("2026.12.19+build-pre.1", "2026.12.19+build-pre.1"),
+        ] {
+            assert_eq!(display_version(version), expected);
+        }
+    }
 
     #[test]
     fn fork_releases_have_separate_url_schemes_and_application_ids() {

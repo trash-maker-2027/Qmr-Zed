@@ -323,7 +323,7 @@ fn main() {
 
     log::info!(
         "========== starting QMR Zed version {}, sha {} ==========",
-        app_version,
+        release_channel::display_version(&app_version.to_string()),
         app_commit_sha
             .as_ref()
             .map(|sha| sha.short())

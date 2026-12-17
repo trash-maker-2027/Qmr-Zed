@@ -43,7 +43,7 @@ trait InstalledApp {
         format!(
             "{} {}{commit} – {}",
             release_channel::RELEASE_CHANNEL.display_name(),
-            release_channel::EDITOR_VERSION,
+            release_channel::display_version(release_channel::EDITOR_VERSION),
             self.path().display(),
         )
     }
