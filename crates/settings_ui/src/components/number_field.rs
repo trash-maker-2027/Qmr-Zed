@@ -340,6 +340,17 @@ impl<T: NumberFieldType> NumberField<T> {
         self
     }
 
+    pub fn range(mut self, min: f64, max: Option<f64>) -> Self {
+        if let Some(min) = numeric_field_value(min) {
+            self = self.min(min);
+        }
+        if let Some(max) = max.and_then(numeric_field_value) {
+            self = self.max(max);
+        }
+        self.value = clamp_value(self.value, self.min_value, self.max_value);
+        self
+    }
+
     pub fn mode(self, mode: NumberFieldMode, cx: &mut App) -> Self {
         self.mode.write(cx, mode);
         self
@@ -374,6 +385,16 @@ impl<T: NumberFieldType> NumberField<T> {
     }
 }
 
+fn clamp_value<T: NumberFieldType>(value: T, min: T, max: T) -> T {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ValueChangeDirection {
     Increment,
@@ -383,17 +404,38 @@ enum ValueChangeDirection {
 /// Best-effort conversion of a numeric field value to `f64` for reporting to
 /// assistive technology. Goes through the `Display` representation because
 /// `NumberFieldType` has no general numeric conversion.
-fn a11y_numeric_value(value: &impl Display) -> Option<f64> {
+fn numeric_value_as_f64(value: &impl Display) -> Option<f64> {
     format!("{}", value).parse::<f64>().ok()
 }
 
-/// Best-effort conversion of an assistive-technology-provided `f64` back into
-/// a field value. Falls back to the rounded value for integer field types.
-fn a11y_value_to_field_value<T: NumberFieldType>(value: f64) -> Option<T> {
+/// Converts accessibility input and field bounds to the control's number type.
+fn numeric_field_value<T: NumberFieldType>(value: f64) -> Option<T> {
+    if !value.is_finite() {
+        return None;
+    }
     format!("{}", value)
         .parse::<T>()
         .ok()
         .or_else(|| format!("{}", value.round()).parse::<T>().ok())
+}
+
+fn parse_input<T: NumberFieldType>(text: &str, min: T, max: T) -> Option<T> {
+    let text = text.trim();
+    if let Ok(value) = text.parse::<T>() {
+        return value
+            .partial_cmp(&value)
+            .map(|_| clamp_value(value, min, max));
+    }
+    // NonZero and unsigned types reject zero or negative numbers before
+    // they can be clamped. Keep other invalid input from changing the value.
+    let number = text.parse::<f64>().ok().filter(|value| value.is_finite())?;
+    if number < numeric_value_as_f64(&min)? {
+        Some(min)
+    } else if max != T::max_value() && number > numeric_value_as_f64(&max)? {
+        Some(max)
+    } else {
+        None
+    }
 }
 
 impl<T: NumberFieldType> RenderOnce for NumberField<T> {
@@ -421,15 +463,13 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
         let clamp_value = {
             let min = self.min_value;
             let max = self.max_value;
-            move |value: T| -> T {
-                if value < min {
-                    min
-                } else if value > max {
-                    max
-                } else {
-                    value
-                }
-            }
+            move |value: T| clamp_value(value, min, max)
+        };
+
+        let parse = {
+            let min = self.min_value;
+            let max = self.max_value;
+            move |text: &str| parse_input(text, min, max)
         };
 
         let change_value = {
@@ -454,7 +494,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                     .read(cx)
                     .as_ref()
                     .and_then(|weak| weak.upgrade())
-                    .and_then(|editor| editor.read(cx).text(cx).parse::<T>().ok())
+                    .and_then(|editor| parse(&editor.read(cx).text(cx)))
                     .unwrap_or(value)
             })
         };
@@ -504,7 +544,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
             let update_editor_text = update_editor_text.clone();
 
             move |raw_value: f64, window: &mut Window, cx: &mut App| {
-                let Some(parsed) = a11y_value_to_field_value::<T>(raw_value) else {
+                let Some(parsed) = numeric_field_value::<T>(raw_value) else {
                     return;
                 };
                 let new_value = clamp_value(parsed);
@@ -543,16 +583,16 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
             .when_some(self.aria_description.clone(), |this, description| {
                 this.aria_description(description)
             })
-            .when_some(a11y_numeric_value(&self.value), |this, value| {
+            .when_some(numeric_value_as_f64(&self.value), |this, value| {
                 this.aria_numeric_value(value)
             })
-            .when_some(a11y_numeric_value(&self.min_value), |this, min| {
+            .when_some(numeric_value_as_f64(&self.min_value), |this, min| {
                 this.aria_min_numeric_value(min)
             })
-            .when_some(a11y_numeric_value(&self.max_value), |this, max| {
+            .when_some(numeric_value_as_f64(&self.max_value), |this, max| {
                 this.aria_max_numeric_value(max)
             })
-            .when_some(a11y_numeric_value(&self.step), |this, step| {
+            .when_some(numeric_value_as_f64(&self.step), |this, step| {
                 this.aria_numeric_value_step(step)
             })
             // Some assistive technology (e.g. Orca via AT-SPI's Value
@@ -648,6 +688,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
 
                                     let editor = window.use_state(cx, {
                                         let expected_text = expected_text.clone();
+                                        let last_synced_value = self.last_synced_value.clone();
 
                                         move |window, cx| {
                                             let mut editor = Editor::single_line(window, cx);
@@ -676,8 +717,8 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                                             return;
                                                         };
                                                         editor.update(cx, |editor, cx| {
-                                                            if let Ok(current_value) =
-                                                                editor.text(cx).parse::<T>()
+                                                            if let Some(current_value) =
+                                                                parse(&editor.text(cx))
                                                             {
                                                                 let step =
                                                                     get_step(window.modifiers());
@@ -708,8 +749,8 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                                             return;
                                                         };
                                                         editor.update(cx, |editor, cx| {
-                                                            if let Ok(current_value) =
-                                                                editor.text(cx).parse::<T>()
+                                                            if let Some(current_value) =
+                                                                parse(&editor.text(cx))
                                                             {
                                                                 let step =
                                                                     get_step(window.modifiers());
@@ -733,18 +774,25 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                             cx.on_focus_out(&editor.focus_handle(cx), window, {
                                                 let on_change_state = self.on_change_state.clone();
                                                 move |this, _, window, cx| {
-                                                    if let Ok(parsed_value) =
-                                                        this.text(cx).parse::<T>()
+                                                    let text = this.text(cx);
+                                                    let previous = *last_synced_value.read(cx);
+                                                    let parsed = parse(&text);
+                                                    if let Some(value) = parsed.or(previous)
+                                                        && text != value.to_string()
                                                     {
-                                                        let new_value = clamp_value(parsed_value);
-                                                        let on_change =
-                                                            on_change_state.read(cx).clone();
-
-                                                        if let Some(on_change) = on_change.as_ref()
-                                                        {
-                                                            on_change(&new_value, window, cx);
-                                                        }
-                                                    };
+                                                        this.set_text(
+                                                            value.to_string(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                    if let Some(value) = parsed
+                                                        && Some(value) != previous
+                                                        && let Some(on_change) =
+                                                            on_change_state.read(cx).clone()
+                                                    {
+                                                        on_change(&value, window, cx);
+                                                    }
                                                 }
                                             })
                                             .detach();
@@ -768,7 +816,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                         let should_sync = if value_changed_externally {
                                             true
                                         } else {
-                                            match current_text.parse::<T>().ok() {
+                                            match parse(&current_text) {
                                                 Some(parsed) => parsed == self.value,
                                                 None => true,
                                             }

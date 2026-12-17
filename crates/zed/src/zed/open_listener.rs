@@ -165,7 +165,7 @@ impl OpenRequest {
                     this.kind = Some(OpenRequestKind::Setting { setting_path: None });
                 } else if let Some(setting_path) = path.strip_prefix("settings/") {
                     this.kind = Some(OpenRequestKind::Setting {
-                        setting_path: Some(setting_path.to_string()),
+                        setting_path: Some(urlencoding::decode(setting_path)?.into_owned()),
                     });
                 } else if let Some(clone_path) = path.strip_prefix("git/clone") {
                     this.parse_git_clone_url(clone_path)?
@@ -1441,6 +1441,36 @@ mod tests {
             workspace::WorkspaceMatching::MatchExact
         );
         assert!(options.add_dirs_to_sidebar);
+    }
+
+    #[gpui::test]
+    fn test_settings_link_decodes_language_name(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+        for (url, expected) in [
+            (
+                "qmrzed://settings/languages.C%23.tab_size",
+                "languages.C#.tab_size",
+            ),
+            (
+                "qmrzed-preview://settings/languages.C%2B%2B.hard_tabs",
+                "languages.C++.hard_tabs",
+            ),
+            ("zed://settings/terminal.shell", "terminal.shell"),
+        ] {
+            let request = cx.update(|cx| {
+                OpenRequest::parse(
+                    RawOpenRequest {
+                        urls: vec![url.into()],
+                        ..Default::default()
+                    },
+                    cx,
+                )
+                .expect("valid settings link")
+            });
+            assert!(matches!(request.kind, Some(OpenRequestKind::Setting {
+                setting_path: Some(path)
+            }) if path == expected));
+        }
     }
 
     #[gpui::test]

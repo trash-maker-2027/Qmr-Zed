@@ -127,6 +127,7 @@ impl RenderOnce for SettingsInputField {
 
         let editor = window.use_keyed_state((self.id.clone(), "editor"), cx, {
             let initial_text = self.initial_text.clone();
+            let synced_text = first_render_initial_text.clone();
             let placeholder = self.placeholder;
             let mut confirm = self.confirm.clone();
 
@@ -147,8 +148,10 @@ impl RenderOnce for SettingsInputField {
                         &editor_focus_handle,
                         window,
                         move |editor, _, window, cx| {
-                            let text = Some(editor.text(cx));
-                            confirm(text, window, cx);
+                            let text = editor.text(cx);
+                            if text != synced_text.read(cx).as_deref().unwrap_or_default() {
+                                confirm(Some(text), window, cx);
+                            }
                         },
                     )
                     .detach();

@@ -6041,17 +6041,24 @@ impl Workspace {
         &self.active_pane
     }
 
+    fn focused_panel(&self, window: &Window, cx: &App) -> Option<Arc<dyn PanelHandle>> {
+        // A zoomed panel renders outside its dock.
+        self.all_docks().into_iter().find_map(|dock| {
+            dock.read(cx)
+                .active_panel()
+                .filter(|panel| panel.panel_focus_handle(cx).contains_focused(window, cx))
+                .cloned()
+        })
+    }
+
     pub fn focused_pane(&self, window: &Window, cx: &App) -> Entity<Pane> {
-        for dock in self.all_docks() {
-            // A zoomed panel renders outside its dock.
-            if let Some(panel) = dock.read(cx).active_panel()
-                && panel.panel_focus_handle(cx).contains_focused(window, cx)
-                && let Some(pane) = panel.pane(cx)
-            {
-                return pane;
-            }
-        }
-        self.active_pane().clone()
+        self.focused_panel(window, cx)
+            .and_then(|panel| panel.pane(cx))
+            .unwrap_or_else(|| self.active_pane().clone())
+    }
+
+    pub fn focused_panel_item(&self, window: &Window, cx: &App) -> Option<Box<dyn ItemHandle>> {
+        self.focused_panel(window, cx)?.focused_item(window, cx)
     }
 
     pub fn adjacent_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Pane> {

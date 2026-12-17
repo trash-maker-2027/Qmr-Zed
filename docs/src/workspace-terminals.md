@@ -40,8 +40,10 @@ the sidebar. Clear it to restore the title set by the shell.
 The file tree, Git panel and **Workspace Terminals** buttons sit on the right
 side of the window title bar. Click a button to open its panel, then click it
 again to hide it. Open Outline, Project Search and Project Diagnostics from
-**More** in the same row. Use
-{#action workspace_terminal::ToggleSearch} to search its output.
+**More** in the same row. In the Settings Editor, use **Window & Layout → More Menu**
+to show or hide these menu items. The `close_panel_on_toggle` setting applies to
+a panel's focus toggle, not to clicks on a title bar button or a terminal row.
+Use {#action workspace_terminal::ToggleSearch} to search the terminal's output.
 
 {#action workspace_sidebar::ToggleTerminalSwitcher} switches between terminal
 sessions. Closing a terminal does not delete its Git worktree or project files.
@@ -57,7 +59,7 @@ size, startup command and bell notifications.
 
 Or add this to your settings.json:
 
-```json
+```json [settings]
 {
   "workspace_sidebar": {
     "auto_open": true,
@@ -75,9 +77,33 @@ Or add this to your settings.json:
 }
 ```
 
-The sidebar width is limited to 200–800 pixels. The panel's fixed width is at
-least 300 pixels. An empty startup command starts only the configured shell.
+The sidebar and terminal panel can each dock on the left or right. A legacy
+`"workspace_terminal": { "dock": "bottom" }` setting opens on the left.
+The sidebar width is limited to 200–800 pixels. Turn off **Flexible Panel Sizing**
+to set an initial fixed width of at least 300 pixels. A saved size takes
+precedence. Leave the startup command empty to start only the configured shell.
 Remote terminal sessions continue to use their project's remote connection.
+
+### Bell notifications {#bell-notifications}
+
+The **Terminal → System Bell** setting (`terminal.bell`) asks the operating
+system to ring on each BEL character when set to `system`. It defaults to `off`.
+
+**Workspace Terminals → Bell Notifications** controls a separate sound and
+popups. A foreground terminal that you can see does not create a notification.
+Each terminal creates one notification until you read it.
+
+- **Notification Popups**: Choose the primary display, all displays or no popup.
+  If the foreground sidebar shows the terminal list, QMR Zed skips the popup.
+  Choosing **Never** leaves the unread indicator in place.
+- **Notification Sound**: **Always** plays once per new notification. **When Hidden**
+  also requires the terminal list to be hidden in the foreground. **Never**
+  turns off this sound.
+- **Output Audio Device**: Choose the output for the notification sound. This
+  does not change the system bell. Reopen the list to detect new devices.
+
+To mute both sounds, turn **System Bell** off and set **Notification Sound** to
+**Never**.
 
 ## Upgrading from the Agent Panel
 

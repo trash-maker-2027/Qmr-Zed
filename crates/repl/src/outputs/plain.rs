@@ -88,8 +88,20 @@ pub fn terminal_size(window: &mut Window, cx: &mut App) -> terminal::TerminalBou
         .map(|advance| advance.width)
         .unwrap_or(Pixels::ZERO);
 
-    let num_lines = ReplSettings::get_global(cx).max_lines;
-    let columns = ReplSettings::get_global(cx).max_columns;
+    let settings = ReplSettings::get_global(cx);
+    let num_lines = settings.max_lines;
+    // Zero removes the image width limit. Passing it to the text terminal
+    // would create a one-column grid and wrap after almost every character.
+    let columns = if settings.max_columns == 0 {
+        cx.global::<settings::SettingsStore>()
+            .raw_default_settings()
+            .repl
+            .as_ref()
+            .and_then(|repl| repl.max_columns)
+            .unwrap_or(128)
+    } else {
+        settings.max_columns
+    };
 
     // Reversed math from terminal::TerminalSize to get pixel width according to terminal width
     let width = columns as f32 * cell_width;
@@ -257,6 +269,25 @@ mod tests {
         let cx = init_test(cx);
         let result = cx.update(|window, cx| max_width_for_columns(0, window, cx));
         assert!(result.is_none());
+    }
+
+    #[gpui::test]
+    fn disabling_image_width_limit_keeps_the_default_text_width(cx: &mut TestAppContext) {
+        let cx = init_test(cx);
+        cx.update(|window, cx| {
+            let default_width = terminal_size(window, cx).num_columns();
+            assert!(default_width > 1);
+            SettingsStore::update(cx, |store, cx| {
+                store
+                    .set_user_settings(r#"{"repl":{"max_columns":0,"max_lines":0}}"#, cx)
+                    .unwrap();
+            });
+            let columns = ReplSettings::get_global(cx).max_columns;
+            assert_eq!(max_width_for_columns(columns, window, cx), None);
+            let bounds = terminal_size(window, cx);
+            assert_eq!(bounds.num_columns(), default_width);
+            assert_eq!(bounds.num_lines(), 1);
+        });
     }
 
     #[gpui::test]

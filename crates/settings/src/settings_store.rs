@@ -866,11 +866,13 @@ impl SettingsStore {
         // ignoring profiles
         // ignoring os profiles
         // ignoring release channel profiles
-        // ignoring global
         // ignoring extension
 
         if self.user_settings.is_some() {
             files.push(SettingsFile::User);
+        }
+        if self.global_settings.is_some() {
+            files.push(SettingsFile::Global);
         }
         files.push(SettingsFile::Default);
         files
@@ -930,7 +932,7 @@ impl SettingsStore {
     pub fn get_value_from_file<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
-        pick: fn(&'a SettingsContent) -> Option<T>,
+        pick: impl Fn(&'a SettingsContent) -> Option<T>,
     ) -> (SettingsFile, Option<T>) {
         self.get_value_from_file_inner(target_file, pick, true)
     }
@@ -940,7 +942,7 @@ impl SettingsStore {
     pub fn get_value_up_to_file<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
-        pick: fn(&'a SettingsContent) -> Option<T>,
+        pick: impl Fn(&'a SettingsContent) -> Option<T>,
     ) -> (SettingsFile, Option<T>) {
         self.get_value_from_file_inner(target_file, pick, false)
     }
@@ -948,39 +950,38 @@ impl SettingsStore {
     fn get_value_from_file_inner<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
-        pick: fn(&'a SettingsContent) -> Option<T>,
+        pick: impl Fn(&'a SettingsContent) -> Option<T>,
         include_target_file: bool,
     ) -> (SettingsFile, Option<T>) {
-        // todo(settings_ui): Add a metadata field for overriding the "overrides" tag, for contextually different settings
-        // e.g. a list that extends defaults rather than replacing them.
-
-        // todo(settings_ui) cache all files
-        let all_files = self.get_all_files();
-        let mut found_file = false;
-
-        for file in all_files.into_iter() {
-            if !found_file && file != SettingsFile::Default {
-                if file != target_file {
+        // A project file may not exist until its first edit. Start at the
+        // requested path, not at the first file that happens to exist.
+        if let SettingsFile::Project((id, path)) = &target_file {
+            let range = (*id, RelPath::empty_arc())..=(*id, path.clone());
+            for ((_, ancestor), content) in self.local_settings.range(range).rev() {
+                if (!include_target_file && path == ancestor) || !path.starts_with(ancestor) {
                     continue;
                 }
-                found_file = true;
-                if !include_target_file {
-                    continue;
+                if let Some(value) = pick(content) {
+                    return (SettingsFile::Project((*id, ancestor.clone())), Some(value));
                 }
             }
+        }
 
-            if let SettingsFile::Project((worktree_id, ref path)) = file
-                && let SettingsFile::Project((target_worktree_id, ref target_path)) = target_file
-                && (worktree_id != target_worktree_id || !target_path.starts_with(&path))
+        for file in [
+            SettingsFile::Server,
+            SettingsFile::User,
+            SettingsFile::Global,
+            SettingsFile::Default,
+        ] {
+            if file < target_file || (!include_target_file && file == target_file) {
+                continue;
+            }
+            if file == SettingsFile::Default
+                && let Some(value) = self.extension_settings.as_deref().and_then(&pick)
             {
-                // if requesting value from a local file, don't return values from local files in different worktrees
-                continue;
+                return (file, Some(value));
             }
-
-            let Some(content) = self.get_content_for_file(file.clone()) else {
-                continue;
-            };
-            if let Some(value) = pick(content) {
+            if let Some(value) = self.get_content_for_file(file.clone()).and_then(&pick) {
                 return (file, Some(value));
             }
         }
@@ -2053,6 +2054,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn defaults_keep_legacy_fields_required_by_dev_builds() -> Result<()> {
+        // Previously built debug executables read the current checkout's
+        // default.json at startup and unwrap both of these values.
+        let defaults = SettingsStore::parse_default_settings(&default_settings())?;
+        assert_eq!(
+            defaults
+                .terminal
+                .and_then(|terminal| terminal.toolbar)
+                .and_then(|toolbar| toolbar.breadcrumbs),
+            Some(false)
+        );
+        assert_eq!(
+            defaults
+                .git
+                .and_then(|git| git.inline_blame)
+                .and_then(|blame| blame.location),
+            Some(crate::InlineBlameLocation::Inline)
+        );
+        Ok(())
+    }
+
     #[gpui::test]
     fn test_default_settings_release_channel_overrides(cx: &mut App) {
         // The test deals with overrides and should ignore the other set-ups (Preview and Stable runs)
@@ -2077,6 +2100,74 @@ mod tests {
             &VimModeSetting { vim_mode: false },
             "dev override from default settings should apply",
         );
+    }
+
+    #[gpui::test]
+    fn missing_project_file_inherits_only_from_its_ancestors(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &default_settings());
+        store.set_user_settings(r#"{"tab_size": 6}"#, cx).unwrap();
+        let worktree = WorktreeId::from_usize(1);
+        let other = WorktreeId::from_usize(2);
+        for (id, path, value) in [
+            (worktree, "dir", 7),
+            (worktree, "sibling", 8),
+            (other, "dir", 9),
+        ] {
+            store
+                .set_local_settings(
+                    id,
+                    LocalSettingsPath::InWorktree(rel_path(path).into()),
+                    LocalSettingsKind::Settings,
+                    Some(&format!(r#"{{"tab_size": {value}}}"#)),
+                    cx,
+                )
+                .unwrap();
+        }
+        let project = |path| SettingsFile::Project((worktree, rel_path(path).into()));
+        let pick = |content: &SettingsContent| {
+            content
+                .project
+                .all_languages
+                .defaults
+                .tab_size
+                .map(|size| size.get())
+        };
+        assert_eq!(
+            store.get_value_from_file(
+                SettingsFile::Project((worktree, RelPath::empty_arc())),
+                pick
+            ),
+            (SettingsFile::User, Some(6))
+        );
+        assert_eq!(
+            store.get_value_from_file(project("dir/sub"), pick),
+            (project("dir"), Some(7))
+        );
+        assert_eq!(
+            store.get_value_from_file(project("other"), pick),
+            (SettingsFile::User, Some(6))
+        );
+        assert_eq!(
+            store.get_value_up_to_file(project("dir"), pick),
+            (SettingsFile::User, Some(6))
+        );
+    }
+
+    #[gpui::test]
+    fn first_settings_edit_keeps_default_appearance(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &default_settings());
+        let before = store.merged_settings().theme.clone();
+        let text = store
+            .new_text_for_update(
+                crate::initial_user_settings_content().into_owned(),
+                |settings| {
+                    settings.vim_mode = Some(true);
+                },
+            )
+            .unwrap();
+        store.set_user_settings(&text, cx).unwrap();
+        assert_eq!(store.merged_settings().theme, before);
+        assert_eq!(store.merged_settings().vim_mode, Some(true));
     }
 
     #[gpui::test]

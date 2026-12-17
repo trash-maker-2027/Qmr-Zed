@@ -13,7 +13,7 @@ pub struct ProjectTerminalSettingsContent {
     ///
     /// Default: system
     pub shell: Option<Shell>,
-    /// What working directory to use when launching the terminal
+    /// Initial working directory for new terminals in this project.
     ///
     /// Default: current_project_directory
     pub working_directory: Option<WorkingDirectory>,
@@ -182,10 +182,13 @@ pub struct TerminalSettingsContent {
     /// See <a href="https://github.com/alacritty/alacritty/blob/cb3a79dbf6472740daca8440d5166c1d4af5029e/extra/man/alacritty.5.scd?plain=1#L207-L213">Alacritty documentation</a> for more information.
     ///
     /// Default: 10_000
+    #[schemars(range(max = 100000))]
     pub max_scroll_history_lines: Option<usize>,
     /// The multiplier for scrolling with the mouse wheel.
     ///
     /// Default: 1.0
+    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.01))]
     pub scroll_multiplier: Option<f32>,
     /// Toolbar related settings
     pub toolbar: Option<TerminalToolbarContent>,
@@ -206,10 +209,11 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: 45
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0, max = 106))]
     pub minimum_contrast: Option<f32>,
     /// What to do when the `BEL` character (`\a`) is printed to terminal.
     ///
-    /// Default: "system"
+    /// Default: "off"
     pub bell: Option<TerminalBell>,
 }
 
@@ -252,7 +256,8 @@ pub enum Shell {
         program: String,
         /// The arguments to pass to the program.
         args: Vec<String>,
-        /// An optional string to override the title of the terminal tab
+        /// Fallback title for local terminals when the shell does not report a title.
+        /// A custom name in the workspace sidebar takes precedence.
         title_override: Option<String>,
     },
 }
@@ -282,7 +287,7 @@ pub enum WorkingDirectory {
     FirstProjectDirectory,
     /// Always use this platform's home directory (if it can be found).
     AlwaysHome,
-    /// Always use a specific directory. This value will be shell expanded.
+    /// Shell-expand a local directory. Remote shells use their default directory.
     /// If this path is not a valid directory the terminal will default to
     /// this platform's home directory  (if it can be found).
     Always { directory: String },
@@ -428,13 +433,9 @@ pub enum AlternateScroll {
 #[with_fallible_options]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
 pub struct TerminalToolbarContent {
-    /// Whether to display the terminal title in breadcrumbs inside the terminal pane.
-    /// Only shown if the terminal title is not empty.
+    /// Legacy terminal pane title. This does not change workspace terminal names in the sidebar.
     ///
-    /// The shell running in the terminal needs to be configured to emit the title.
-    /// Example: `echo -e "\e]2;New Title\007";`
-    ///
-    /// Default: true
+    /// Default: false
     pub breadcrumbs: Option<bool>,
 }
 

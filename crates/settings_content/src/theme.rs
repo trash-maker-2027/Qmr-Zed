@@ -423,6 +423,8 @@ pub enum ThemeAppearanceMode {
     Deserialize,
     JsonSchema,
     MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum UiDensity {

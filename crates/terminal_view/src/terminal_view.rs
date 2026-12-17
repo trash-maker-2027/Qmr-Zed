@@ -1955,14 +1955,15 @@ impl SearchableItem for TerminalView {
 /// local `is_dir` checks) is skipped -- returning `None` lets the remote shell
 /// open in the remote user's home directory by default.
 pub fn default_working_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
-    let is_remote = workspace.project().read(cx).is_remote();
-    let directory = match &TerminalSettings::get_global(cx).working_directory {
-        WorkingDirectory::CurrentFileDirectory => workspace
-            .project()
-            .read(cx)
-            .active_entry_directory(cx)
-            .or_else(|| current_project_directory(workspace, cx)),
-        WorkingDirectory::CurrentProjectDirectory => current_project_directory(workspace, cx),
+    let project = workspace.project().read(cx);
+    let is_remote = project.is_remote();
+    let project_directory = current_project_directory(workspace, cx);
+    let settings = project.terminal_settings(&project_directory, cx);
+    let directory = match &settings.working_directory {
+        WorkingDirectory::CurrentFileDirectory => {
+            project.active_entry_directory(cx).or(project_directory)
+        }
+        WorkingDirectory::CurrentProjectDirectory => project_directory,
         WorkingDirectory::FirstProjectDirectory => first_project_directory(workspace, cx),
         WorkingDirectory::AlwaysHome => None,
         WorkingDirectory::Always { directory } if !is_remote => shellexpand::full(directory)
@@ -2548,6 +2549,41 @@ mod tests {
             assert!(workspace.project().read(cx).is_remote());
             assert!(workspace.worktrees(cx).next().is_none());
             assert_eq!(default_working_directory(workspace, cx), None);
+        });
+    }
+
+    #[gpui::test]
+    async fn terminal_directory_uses_active_project_settings(cx: &mut TestAppContext) {
+        let (project, workspace) = init_test(cx).await;
+        let (first, _) = create_folder_wt(project.clone(), "/first/", cx).await;
+        let (second, entry) = create_folder_wt(project.clone(), "/second/", cx).await;
+        cx.update(|cx| {
+            let first_id = first.read(cx).id();
+            SettingsStore::update(cx, |store, cx| {
+                store
+                    .set_user_settings(r#"{"terminal":{"working_directory":"always_home"}}"#, cx)
+                    .unwrap();
+                store
+                    .set_local_settings(
+                        first_id,
+                        settings::LocalSettingsPath::InWorktree(RelPath::empty_arc()),
+                        settings::LocalSettingsKind::Settings,
+                        Some(r#"{"terminal":{"working_directory":"first_project_directory"}}"#),
+                        cx,
+                    )
+                    .unwrap();
+            });
+            assert_eq!(
+                default_working_directory(workspace.read(cx), cx),
+                Some(PathBuf::from("/first"))
+            );
+        });
+        insert_active_entry_for(second, entry, project, cx);
+        cx.read(|cx| {
+            assert_eq!(
+                default_working_directory(workspace.read(cx), cx),
+                dirs::home_dir()
+            );
         });
     }
 

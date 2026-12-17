@@ -122,10 +122,8 @@ pub enum AutoIndentMode {
 #[serde(rename_all = "snake_case")]
 pub enum SoftWrap {
     /// Prefer a single line generally, unless an overly long line is encountered.
+    #[serde(alias = "prefer_line")]
     None,
-    /// Deprecated: use None instead. Left to avoid breaking existing users' configs.
-    /// Prefer a single line generally, unless an overly long line is encountered.
-    PreferLine,
     /// Soft wrap lines that exceed the editor width.
     EditorWidth,
     /// Soft wrap line at the preferred line length or the editor width (whichever is smaller).
@@ -888,10 +886,12 @@ pub struct IndentGuideSettingsContent {
     /// The width of the indent guides in pixels, between 1 and 10.
     ///
     /// Default: 1
+    #[schemars(range(min = 1, max = 10))]
     pub line_width: Option<u32>,
     /// The width of the active indent guide in pixels, between 1 and 10.
     ///
     /// Default: 1
+    #[schemars(range(min = 1, max = 10))]
     pub active_line_width: Option<u32>,
     /// Determines how indent guides are colored.
     ///

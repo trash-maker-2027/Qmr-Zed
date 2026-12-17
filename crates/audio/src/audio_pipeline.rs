@@ -15,21 +15,22 @@ use std::{
 use util::ResultExt;
 
 use crate::audio_settings::AudioSettings;
-// TODO(jk): this is currently cached only once - we should observe and react instead
 pub fn ensure_devices_initialized(cx: &mut App) {
-    if cx.has_global::<AvailableAudioDevices>() {
-        return;
+    if !cx.has_global::<AvailableAudioDevices>() {
+        cx.default_global::<AvailableAudioDevices>();
+        refresh_audio_devices(cx).detach();
     }
-    cx.default_global::<AvailableAudioDevices>();
-    let task = cx
+}
+
+pub fn refresh_audio_devices(cx: &mut App) -> Task<()> {
+    let devices = cx
         .background_executor()
-        .spawn(async move { get_available_audio_devices() });
+        .spawn(async { get_available_audio_devices() });
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let devices = task.await;
+        let devices = devices.await;
         cx.update(|cx| cx.set_global(AvailableAudioDevices(devices)));
         cx.refresh();
     })
-    .detach();
 }
 
 const IDLE_OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -38,6 +39,7 @@ const FALLBACK_SOUND_DURATION: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub struct Audio {
     output: Option<MixerDeviceSink>,
+    output_device_id: Option<DeviceId>,
     output_error_task: Option<Task<()>>,
     output_close_deadline: Option<Instant>,
     output_close_task: Option<Task<()>>,
@@ -57,9 +59,13 @@ impl Audio {
             "Audio does not sound correct without optimizations. Use a release build to debug audio issues"
         );
 
+        if self.output_device_id != output_audio_device {
+            self.release_output();
+        }
         if self.output.is_none() {
             let (error_callback, error_task) = output_error_handler(cx);
-            let output = open_output_stream(output_audio_device, error_callback)?;
+            let output = open_output_stream(output_audio_device.clone(), error_callback)?;
+            self.output_device_id = output_audio_device;
             self.output = Some(output);
             self.output_error_task = Some(error_task);
         }
@@ -105,12 +111,15 @@ impl Audio {
     }
 
     fn close_output(cx: &mut App) {
-        cx.update_default_global(|audio: &mut Self, _cx| {
-            audio.output_close_task.take();
-            audio.output_close_deadline.take();
-            audio.output_error_task.take();
-            audio.output.take();
-        });
+        cx.update_default_global(|audio: &mut Self, _cx| audio.release_output());
+    }
+
+    fn release_output(&mut self) {
+        self.output_close_task.take();
+        self.output_close_deadline.take();
+        self.output_error_task.take();
+        self.output.take();
+        self.output_device_id.take();
     }
 
     fn bell_source(&mut self, cx: &App) -> Result<impl Source + use<>> {
