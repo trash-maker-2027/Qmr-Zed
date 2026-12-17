@@ -22,6 +22,16 @@ logs locally. If you enable local minidumps, treat them as private: they can
 contain data from process memory. This change doesn't erase files or credentials
 left by earlier installations.
 
+## Application updates {#application-updates}
+
+On x86_64 Windows and Linux, stable and preview builds check the fork's
+public GitHub releases at startup and every hour. When a newer version is
+available, QMR Zed fetches the checksums and editor package from GitHub.
+These requests use the editor's HTTP client without a GitHub token.
+Turn off **Settings → General → Application Updates → Automatic Updates**
+to stop these background requests. You can still
+[check manually](./update.md#check-for-updates).
+
 ## Extensions
 
 Opening [Extensions](./extensions/installing-extensions.md) searches the local

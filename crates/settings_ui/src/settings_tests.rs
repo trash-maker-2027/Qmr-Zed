@@ -95,6 +95,11 @@ fn every_visible_setting_has_a_control_and_a_unique_search_result(cx: &mut TestA
                 ("window_decorations", os == "linux"),
                 ("use_system_prompts", os != "linux"),
                 ("wsl_connections", os == "windows"),
+                ("auto_update", cfg!(target_arch = "x86_64") && os != "macos"),
+                (
+                    "update_channel",
+                    cfg!(target_arch = "x86_64") && os != "macos",
+                ),
             ] {
                 assert_eq!(
                     !view.filter_by_json_path(path).is_empty(),
@@ -125,6 +130,14 @@ fn settings_match_file_and_language_scopes(cx: &mut TestAppContext) {
             assert_eq!(field(view, path).files, USER | PROJECT, "{path}");
         }
         assert_eq!(field(view, "modeline_lines").files, USER);
+        for item in fields(&view.pages) {
+            if matches!(
+                item.field.json_path(),
+                Some("auto_update" | "update_channel")
+            ) {
+                assert_eq!(item.files, USER);
+            }
+        }
         for scope in [USER, PROJECT] {
             let page = page_data::language_subpage(scope);
             let mut keys = Vec::new();
@@ -549,6 +562,10 @@ async fn queued_dock_changes_preserve_other_sides(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn added_controls_write_exact_keys_and_preserve_permission_rules(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(make_view);
+    let supports_updates = cfg!(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ));
     let fs = cx.update(|_, cx| <dyn Fs>::global(cx));
     fs.create_dir(paths::config_dir()).await.unwrap();
     fs.as_fake()
@@ -567,6 +584,10 @@ async fn added_controls_write_exact_keys_and_preserve_permission_rules(cx: &mut 
             ($path:literal, $value:expr) => {
                 (control(view, $path, cx).on_change)(Some($value), window, cx);
             };
+        }
+        if supports_updates {
+            change!("auto_update", true);
+            change!("update_channel", settings::UpdateChannel::Preview);
         }
         change!(
             "experimental.permissions.default",
@@ -633,6 +654,10 @@ async fn added_controls_write_exact_keys_and_preserve_permission_rules(cx: &mut 
     assert!(text.contains("Preserve this comment."));
     let json: Value = settings::parse_json_with_comments(&text).unwrap();
     assert_eq!(json["unknown_future_setting"], "kept");
+    if supports_updates {
+        assert_eq!(json["auto_update"], true);
+        assert_eq!(json["update_channel"], "preview");
+    }
     assert_eq!(
         json["experimental"]["permissions"],
         json!({"default":"prompt","management":"ask","resources":[]})
@@ -735,6 +760,7 @@ fn translated_labels_cover_new_controls_and_enum_variants(cx: &mut TestAppContex
     check_labels::<settings::TerminalNotificationDisplay>(true);
     check_labels::<settings::TerminalNotificationSound>(true);
     check_labels::<settings::UiDensity>(true);
+    check_labels::<settings::UpdateChannel>(true);
     check_labels::<settings::ModalWidthContent>(true);
     check_labels::<settings::LineIndicatorFormat>(true);
     check_labels::<settings::DirenvSettings>(true);

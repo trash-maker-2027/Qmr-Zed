@@ -81,9 +81,18 @@ The Windows editor is installed as `QMRZed.exe`, with the `qmrzed` command in
 its `bin` directory. The installed application uses its own install location, file
 associations, and `%APPDATA%\QMRZed` / `%LOCALAPPDATA%\QMRZed` data directories,
 separate from official Zed. The Linux installer uses `~/.local/qmrzed.app` and
-`~/.local/bin/qmrzed` for stable builds. QMR Zed doesn't check for or install
-application updates automatically. Download updates from this fork's
-[releases](https://github.com/trash-maker-2027/Qmr-Zed/releases).
+`~/.local/bin/qmrzed` for stable builds.
+
+Stable and preview builds check this fork's [releases](https://github.com/trash-maker-2027/Qmr-Zed/releases)
+at startup and hourly. QMR Zed downloads newer packages in the background,
+checks their SHA-256 hashes and asks before installing. Choose a channel or
+turn off background checks and downloads in **Settings → General → Application Updates**.
+See [Update QMR Zed](docs/src/update.md) for manual checks and configuration.
+
+正式版和预发布版（pre）默认在启动时检查更新，之后每小时检查一次。
+新版会在后台下载，通过 SHA-256 校验后由你确认安装。
+在 **设置 → 常规 → 应用更新** 中可以切换更新渠道或关闭自动更新。
+关闭后仍可点击 **立即检查**。两个渠道分别安装，切换渠道不会自动降级。
 
 Windows SmartScreen may display a warning for the unsigned installer. The
 installer enables "Open with QMR Zed" for files, folders, folder

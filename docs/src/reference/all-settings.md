@@ -20,6 +20,18 @@ QMR Zed retains the upstream `Zed` base keymap identifier and the `.zed` project
 
 Use `"en"` for English. Restart QMR Zed after changing the display language.
 
+## Application Updates {#application-updates}
+
+In **Settings → General → Application Updates**, choose a channel or turn off
+background checks. Both settings apply only at the user level.
+
+| Setting          | Values                                                                                    | Default                                                                          |
+| ---------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `auto_update`    | `true` checks for and downloads updates. `false` allows only manual checks and downloads. | `true` for stable and preview builds, `false` for development and nightly builds |
+| `update_channel` | `"stable"` for stable releases or `"preview"` for prereleases                             | `"preview"` for preview builds, `"stable"` otherwise                             |
+
+See [Update QMR Zed](../update.md) for installation and supported platforms.
+
 ## Extension Capabilities
 
 - Setting: `granted_extension_capabilities`

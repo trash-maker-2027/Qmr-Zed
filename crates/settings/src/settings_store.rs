@@ -4104,10 +4104,12 @@ mod tests {
         let user_schema_str = serde_json::to_string(&user_schema).unwrap();
         let project_schema_str = serde_json::to_string(&project_schema).unwrap();
 
-        assert!(user_schema_str.contains("\"vim_mode\""));
-        assert!(!project_schema_str.contains("\"vim_mode\""));
+        for user_only in ["vim_mode", "auto_update", "update_channel"] {
+            let key = format!("\"{user_only}\"");
+            assert!(user_schema_str.contains(&key), "{user_only}");
+            assert!(!project_schema_str.contains(&key), "{user_only}");
+        }
         for obsolete in [
-            "auto_update",
             "calls",
             "collaboration_panel",
             "credentials_url",

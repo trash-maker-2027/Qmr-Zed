@@ -2,6 +2,11 @@
   "$schema": "zed://schemas/settings",
   // Display language: "zh-CN" or "en". Restart to apply.
   "display_language": "zh-CN",
+  // Check for QMR Zed updates and download them in the background.
+  // Installation always requires confirmation.
+  "auto_update": true,
+  // Check "stable" releases or "preview" prereleases.
+  "update_channel": "stable",
   "experimental": {
     "permissions": {
       "default": "allowed",
@@ -2328,11 +2333,13 @@
   // Settings overrides for QMR Zed Preview.
   // Useful when using multiple QMR Zed release channels.
   "preview": {
+    "update_channel": "preview",
     // "theme": "Andromeda"
   },
   // Settings overrides to use when using QMR Zed Nightly.
   // Mostly useful for developers who are managing multiple instances of QMR Zed.
   "nightly": {
+    "auto_update": false,
     // "theme": "Andromeda"
     "instrumentation": {
       "performance_profiler": {
@@ -2348,6 +2355,7 @@
   // Settings overrides to use when using QMR Zed Dev.
   // Mostly useful for developers who are managing multiple instances of QMR Zed.
   "dev": {
+    "auto_update": false,
     // "theme": "Andromeda"
     "instrumentation": {
       "performance_profiler": {
