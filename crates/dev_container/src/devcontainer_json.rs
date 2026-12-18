@@ -1,7 +1,12 @@
-use std::{collections::HashMap, fmt::Display, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Display,
+    path::Path,
+};
 
 use crate::{command_json::CommandRunner, devcontainer_api::DevContainerError};
 use anyhow::Context as _;
+use futures::future::join_all;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json_lenient::Value;
 use util::command::Command;
@@ -398,15 +403,17 @@ impl LifecycleScript {
 
     pub fn script_commands(&self) -> HashMap<String, Command> {
         self.commands_for_shell("/bin/sh", ShellKind::Posix)
+            .into_iter()
+            .collect()
     }
 
-    fn host_script_commands(&self) -> HashMap<String, Command> {
+    fn host_script_commands(&self) -> BTreeMap<String, Command> {
         let shell = util::get_default_system_shell();
         let shell_kind = ShellKind::new(&shell, cfg!(windows));
         self.commands_for_shell(&shell, shell_kind)
     }
 
-    fn commands_for_shell(&self, shell: &str, kind: ShellKind) -> HashMap<String, Command> {
+    fn commands_for_shell(&self, shell: &str, kind: ShellKind) -> BTreeMap<String, Command> {
         self.scripts
             .iter()
             .filter_map(|(name, script)| {
@@ -442,31 +449,33 @@ impl LifecycleScript {
 
     pub async fn run(
         &self,
-        command_runner: &Arc<dyn CommandRunner>,
+        command_runner: &dyn CommandRunner,
         working_directory: &Path,
     ) -> Result<(), DevContainerError> {
-        for (command_name, mut command) in self.host_script_commands() {
-            log::debug!("Running script {command_name}");
-
+        let commands = self.host_script_commands();
+        let command_futures = commands.into_iter().map(|(name, mut command)| async move {
+            log::debug!("Running script {name}");
             command.current_dir(working_directory);
 
             let output = command_runner
                 .run_command(&mut command)
                 .await
-                .map_err(|error| {
-                    DevContainerError::CommandFailed(format!("{command_name}: {error}"))
-                })?;
+                .map_err(|error| DevContainerError::CommandFailed(format!("{name}: {error}")))?;
             if !output.status.success() {
                 let std_err = String::from_utf8_lossy(&output.stderr);
                 return Err(DevContainerError::CommandFailed(format!(
-                    "{command_name} exited with {}: {std_err}",
+                    "{name} exited with {}: {std_err}",
                     output.status
                 )));
             }
-            let std_out = String::from_utf8_lossy(&output.stdout);
-            log::debug!("Command {command_name} output:\n {std_out}");
-        }
-        Ok(())
+            log::debug!(
+                "Command {name} output:\n {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            Ok(())
+        });
+
+        join_all(command_futures).await.into_iter().collect()
     }
 }
 
@@ -1911,7 +1920,7 @@ mod test {
             config
                 .initialize_command
                 .unwrap()
-                .run(&runner, directory.path()),
+                .run(runner.as_ref(), directory.path()),
         )
         .unwrap();
         assert!(directory.path().join("directory with spaces").is_dir());
@@ -1922,8 +1931,8 @@ mod test {
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["-c", "echo $HOME"]);
 
         let failure = LifecycleScript::from_str("exit 23");
-        let error =
-            futures::executor::block_on(failure.run(&runner, directory.path())).unwrap_err();
+        let error = futures::executor::block_on(failure.run(runner.as_ref(), directory.path()))
+            .unwrap_err();
         assert!(
             matches!(error, DevContainerError::CommandFailed(message) if message.contains("23"))
         );

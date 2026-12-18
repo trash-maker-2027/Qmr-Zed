@@ -71,6 +71,7 @@ pub enum DevContainerError {
     DockerNotAvailable,
     ContainerNotValid(String),
     DevContainerTemplateApplyFailed(String),
+    InitializeCommandFailed,
     DevContainerScriptsFailed,
     DevContainerUpFailed(String),
     DevContainerNotFound,
@@ -97,6 +98,8 @@ impl Display for DevContainerError {
                 DevContainerError::ContainerNotValid(id) => format!(
                     "docker image {id} did not have expected configuration for a dev container"
                 ),
+                DevContainerError::InitializeCommandFailed =>
+                    "initializeCommand failed".to_string(),
                 DevContainerError::DevContainerScriptsFailed =>
                     "lifecycle scripts could not execute for dev container".to_string(),
                 DevContainerError::DevContainerUpFailed(_) => {
@@ -294,7 +297,8 @@ pub async fn start_dev_container_with_config(
 
             Ok((connection, remote_workspace_folder))
         }
-        Err(err @ DevContainerError::MultipleMatchingContainers(_)) => Err(err),
+        Err(err @ DevContainerError::InitializeCommandFailed)
+        | Err(err @ DevContainerError::MultipleMatchingContainers(_)) => Err(err),
         Err(err) => {
             let message = format!("Failed with nested error: {:?}", err);
             Err(DevContainerError::DevContainerUpFailed(message))

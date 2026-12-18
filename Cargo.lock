@@ -2670,6 +2670,7 @@ dependencies = [
  "indoc",
  "log",
  "menu",
+ "parking_lot",
  "picker",
  "project",
  "regex",
