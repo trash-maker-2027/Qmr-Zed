@@ -11998,15 +11998,27 @@ mod tests {
             )])
         });
 
+        let document_path = |cx: &mut gpui::VisualTestContext| {
+            let active_path = workspace.read_with(cx, |workspace, cx| {
+                let path = workspace.active_item(cx)?.project_path(cx)?;
+                workspace.project().read(cx).absolute_path(&path, cx)
+            });
+            #[cfg(target_os = "macos")]
+            assert_eq!(cx.document_path(), active_path);
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(cx.document_path(), None);
+            active_path
+        };
+
         // Initially no document path
-        assert_eq!(cx.document_path(), None);
+        assert_eq!(document_path(cx), None);
 
         // Add an item - document path should be set
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.add_item_to_active_pane(Box::new(item1), None, true, window, cx)
         });
         assert_eq!(
-            cx.document_path(),
+            document_path(cx),
             Some(std::path::PathBuf::from("root/one.txt"))
         );
 
@@ -12015,7 +12027,7 @@ mod tests {
             workspace.add_item_to_active_pane(Box::new(item2), None, true, window, cx)
         });
         assert_eq!(
-            cx.document_path(),
+            document_path(cx),
             Some(std::path::PathBuf::from("root/two.txt"))
         );
 
@@ -12026,7 +12038,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            cx.document_path(),
+            document_path(cx),
             Some(std::path::PathBuf::from("root/one.txt"))
         );
 
@@ -12036,7 +12048,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(cx.document_path(), None);
+        assert_eq!(document_path(cx), None);
     }
 
     #[gpui::test]
