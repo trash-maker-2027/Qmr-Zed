@@ -1735,8 +1735,8 @@ mod tests {
 
         assert!(!schema_allows(unbind_schema, &Value::Null));
         for name in [
-            "gpui::NoAction",
-            "gpui::Unbind",
+            gpui::NoAction.name(),
+            Unbind::name_for_type(),
             "zed::NoAction",
             "zed::Unbind",
         ] {
