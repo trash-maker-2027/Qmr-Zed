@@ -218,7 +218,6 @@ impl ApplicationMenu {
         let item_id = entry.id.clone();
         crate::scrollable_item(item_id, &self.items_scroll, active_menu, window, cx)
             .debug_selector(|| "title-bar-menu-item".to_string())
-            .block_mouse_except_scroll()
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
                     .menu(move |window, cx| {
