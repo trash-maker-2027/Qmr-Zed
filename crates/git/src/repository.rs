@@ -35,7 +35,6 @@ use std::{
 };
 use thiserror::Error;
 use util::command::{Stdio, new_command};
-use util::paths::PathStyle;
 use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
