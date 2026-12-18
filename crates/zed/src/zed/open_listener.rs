@@ -1581,7 +1581,7 @@ mod tests {
         let request = cx.update(|cx| {
             OpenRequest::parse(
                 RawOpenRequest {
-                    urls: vec!["zed://git/commit/topic%231?repo=path/to/repo".into()],
+                    urls: vec!["qmrzed://git/commit/topic%231?repo=path/to/repo".into()],
                     ..Default::default()
                 },
                 cx,
@@ -1634,7 +1634,8 @@ mod tests {
                 OpenRequest::parse(
                     RawOpenRequest {
                         urls: vec![
-                            "zed://git/commit/%2D-output=/tmp/victim.txt?repo=path/to/repo".into()
+                            "qmrzed://git/commit/%2D-output=/tmp/victim.txt?repo=path/to/repo"
+                                .into()
                         ],
                         ..Default::default()
                     },

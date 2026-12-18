@@ -315,12 +315,12 @@ for the whole file (without a line selection).
 
 ### Commit Links
 
-Zed opens a commit from a link of the format `zed://git/commit/<revision>?repo=<path>`.
+QMR Zed opens a commit from a link of the format `qmrzed://git/commit/<revision>?repo=<path>`.
 `<revision>` is a commit SHA or another Git revision, such as `HEAD`, `HEAD~1`, or a branch name.
 `<path>` is the path to the repository.
 
 ```sh
-zed "zed://git/commit/HEAD?repo=/path/to/repo"
+qmrzed "qmrzed://git/commit/HEAD?repo=/path/to/repo"
 ```
 
 Any `#`, `?`, or `%` in a revision must be percent-encoded.
