@@ -8190,6 +8190,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -11271,6 +11272,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "util",
+ "uuid",
  "which",
 ]
 
@@ -11332,6 +11334,8 @@ dependencies = [
  "lsp",
  "managed_resources",
  "net",
+ "nix",
+ "parking_lot 0.12.5",
  "paths",
  "project",
  "proto",

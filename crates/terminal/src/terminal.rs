@@ -41,6 +41,7 @@ use util::{
 };
 
 use std::{
+    any::Any,
     borrow::Cow,
     cell::OnceCell,
     cmp::{self, min},
@@ -1060,6 +1061,7 @@ impl TerminalBuilder {
                 window_id,
             },
             child_exited: None,
+            exit_guard: None,
             keyboard_input_sent: false,
             init_command_startup_marker: None,
             init_command_startup_tx: None,
@@ -1342,6 +1344,7 @@ impl TerminalBuilder {
                     window_id,
                 },
                 child_exited: None,
+                exit_guard: None,
                 keyboard_input_sent: false,
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
@@ -1540,6 +1543,7 @@ pub struct Terminal {
     template: CopyTemplate,
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
+    exit_guard: Option<Box<dyn Any + Send>>,
     keyboard_input_sent: bool,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
@@ -3180,7 +3184,14 @@ impl Terminal {
         }
     }
 
+    pub fn hold_until_exit(&mut self, guard: Box<dyn Any + Send>) {
+        if self.child_exited.is_none() {
+            self.exit_guard = Some(guard);
+        }
+    }
+
     fn register_shell_exit(&mut self, exit_status: Option<ExitStatus>, cx: &mut Context<Terminal>) {
+        self.exit_guard.take();
         if let Some(tx) = &self.completion_tx {
             tx.try_send(exit_status).ok();
         }
@@ -4700,6 +4711,28 @@ mod tests {
             input_log.is_empty(),
             "init command should not be written after the child has exited, got {input_log:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn exit_guard_is_dropped_when_the_child_exits(cx: &mut TestAppContext) {
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only(
+                SettingsCursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let guard = Arc::new(());
+        terminal.update(cx, |terminal, _| {
+            terminal.hold_until_exit(Box::new(guard.clone()))
+        });
+        assert_eq!(Arc::strong_count(&guard), 2);
+        terminal.update(cx, |terminal, cx| terminal.register_shell_exit(None, cx));
+        assert_eq!(Arc::strong_count(&guard), 1);
     }
 
     #[gpui::test]

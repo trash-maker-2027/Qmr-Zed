@@ -2511,7 +2511,7 @@ impl ShellExec {
         let is_read = self.is_read;
 
         let task = cx.spawn_in(window, async move |vim, cx| {
-            let Some(mut process) = process_task.await.log_err() else {
+            let Some((mut process, _reservation)) = process_task.await.log_err() else {
                 return;
             };
             process.stdout(Stdio::piped());
