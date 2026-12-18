@@ -1228,7 +1228,8 @@ impl ProjectPanel {
                                     .localize_last()
                             })
                             .when(self.quick_look_entry(window, cx).is_some(), |menu| {
-                                menu.action("Quick Look", Box::new(QuickLook)).localize_last()
+                                menu.action("Quick Look", Box::new(QuickLook))
+                                    .localize_last()
                             })
                             .action("Open in Terminal", Box::new(OpenInTerminal))
                             .localize_last()
