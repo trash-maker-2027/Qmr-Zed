@@ -170,6 +170,15 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(self.remote_head(), first["headRefOid"])
                 self.assertEqual(self.creations, 1)
 
+    def test_gitlink_only_change_is_not_treated_as_an_empty_branch(self):
+        self.args.branch = "fix/submodule"
+        self.git("switch", "--no-track", "-c", self.args.branch, "trunk")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},vendor/library")
+        self.git("commit", "-m", "add dependency")
+        self.args.expect_head = self.git("rev-parse", "HEAD")
+        self.git("config", "diff.ignoreSubmodules", "all")
+        self.assertEqual(github_pr.check_local(self.args), self.base)
+
     def test_tracked_branch_notes_are_not_published(self):
         path = self.repo / "docs/bcds/example-1234567890abcdef.md"
         path.parent.mkdir(parents=True)

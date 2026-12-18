@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from bcd import git, local_branch, pr_number, project
+from bcd import changed_path_count, git, local_branch, pr_number, project
 
 
 def gh(repo: str, *args: str, body=None) -> str:
@@ -57,17 +57,7 @@ def check_local(args: argparse.Namespace) -> str:
         raise ValueError("本地分支已变化，请核对最新提交和测试。")
     base = git("rev-parse", "--verify", f"refs/remotes/origin/{args.base}^{{commit}}")
     ancestor = git("merge-base", base, args.expect_head)
-    paths = git(
-        "diff",
-        "--no-relative",
-        "--name-only",
-        "--no-renames",
-        "-z",
-        ancestor,
-        args.expect_head,
-        "--",
-    )
-    if not paths:
+    if not changed_path_count(ancestor, args.expect_head):
         raise ValueError("分支没有提交差异，不能创建或更新 PR。")
     # The tip can be clean even though an earlier commit would publish a private note.
     notes = git(

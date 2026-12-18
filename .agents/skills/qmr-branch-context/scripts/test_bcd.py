@@ -204,6 +204,18 @@ class BranchContextTests(unittest.TestCase):
         self.assertIsNone(json.loads(self.bcd("scope", "--branch", "dev"))["worktree"])
         self.assertEqual(list(self.directory.glob("*.md*")), [])
 
+    def test_tracked_ignore_rules_can_disappear_after_switching_branches(self):
+        self.git("switch", "-c", "legacy")
+        self.git("rm", "docs/bcds/.gitignore")
+        self.commit("before branch records")
+        self.git("switch", "dev")
+        path = Path(self.bcd("init", "跨分支保密"))
+        self.git("switch", "legacy")
+        self.assertTrue(path.is_file())
+        path.with_suffix(".md.lock").write_text("pending")
+        self.git("add", "--all")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def test_portable_skill_uses_remote_head_and_keeps_only_its_own_notes_private(self):
         output = self.root / "portable skills"
         export = SCRIPT.with_name("export_skill.py")

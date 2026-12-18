@@ -63,33 +63,30 @@ def ensure_private(path: Path) -> None:
     if git("-C", str(root), "ls-files", "--", *names):
         raise ValueError("BCD 或锁文件已被 Git 跟踪，不能写入本地记录。")
 
-    def unignored() -> list[str]:
-        result = subprocess.run(
-            ["git", "-C", str(root), "check-ignore", "-z", "--stdin"],
-            check=False,
-            input="\0".join(names) + "\0",
-            capture_output=True,
-            encoding="utf-8",
-        )
-        if result.returncode not in (0, 1):
-            raise ValueError(result.stderr.strip() or "无法检查本地忽略规则。")
-        return [name for name in names if name not in result.stdout.split("\0")]
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    missing = unignored()
+    # A tracked .gitignore can disappear on checkout. Keep exact rules in the shared
+    # Git directory even when the current branch already ignores these files.
+    exclude = Path(
+        git("-C", str(root), "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+    )
+    if exclude.is_symlink():
+        raise ValueError("Git 的本地排除文件是符号链接，请先核对。")
+    rules = exclude.read_bytes().splitlines() if exclude.exists() else []
+    expected = [f"/{name}".encode() for name in names]
+    missing = [rule for rule in expected if rule not in rules]
     if missing:
-        exclude = Path(
-            git(
-                "-C", str(root), "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"
-            )
-        )
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        if exclude.is_symlink():
-            raise ValueError("Git 的本地排除文件是符号链接，请先核对。")
-        with exclude.open("a", encoding="utf-8") as stream:
-            stream.write("\n" + "".join(f"/{name}\n" for name in missing))
-        if unignored():
-            raise ValueError("现有忽略规则未保护 BCD 或锁文件，未写入记录。")
+        with exclude.open("ab") as stream:
+            stream.write(b"\n" + b"\n".join(missing) + b"\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-z", "--stdin"],
+        check=False,
+        input="\0".join(names) + "\0",
+        capture_output=True,
+        encoding="utf-8",
+    )
+    if result.returncode or result.stdout.split("\0") != [*names, ""]:
+        raise ValueError(result.stderr.strip() or "未能保护 BCD 或锁文件，未写入记录。")
 
 
 def read_document(path: Path, branch: str) -> str:
@@ -142,15 +139,7 @@ def note(label: str, text: str) -> str:
     return f"- {label}：" + "\n  ".join(text.strip().splitlines())
 
 
-def review_scope(
-    branch: str, head: str, worktree: str, path: Path, base_ref: str | None, text: str
-) -> dict:
-    if base_ref is None:
-        base_ref = "refs/remotes/origin/" + project().get("base", "HEAD")
-    if not base_ref.strip():
-        raise ValueError("请指定有效的审查基线。")
-    base = git("rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}")
-    merge_base = git("merge-base", base, head)
+def changed_path_count(merge_base: str, head: str) -> int:
     changes = git(
         "diff",
         "--no-relative",
@@ -163,6 +152,19 @@ def review_scope(
         head,
         "--",
     )
+    return changes.count("\0")
+
+
+def review_scope(
+    branch: str, head: str, worktree: str, path: Path, base_ref: str | None, text: str
+) -> dict:
+    if base_ref is None:
+        base_ref = "refs/remotes/origin/" + project().get("base", "HEAD")
+    if not base_ref.strip():
+        raise ValueError("请指定有效的审查基线。")
+    base = git("rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}")
+    merge_base = git("merge-base", base, head)
+    count = changed_path_count(merge_base, head)
     # Tasks, tests and delivery notes can arrive while a reviewer is working. A changed
     # requirement, on the other hand, invalidates the review even if the code didn't move.
     intent = text.partition(f"\n## {INTENT}\n")[2].partition("\n## ")[0].strip()
@@ -186,9 +188,9 @@ def review_scope(
         "merge_base": merge_base,
         "worktree": worktree or None,
         "bcd": str(path),
-        "changed_files": changes.count("\0"),
+        "changed_files": count,
         "review_key": key if intent else None,
-        "review_status": verdict if changes else "empty",
+        "review_status": verdict if count else "empty",
     }
 
 
