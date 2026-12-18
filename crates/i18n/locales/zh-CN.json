@@ -19,7 +19,7 @@
   "Accessible Mode": "无障碍模式",
   "Action": "操作",
   "Action Arguments": "操作参数",
-  "Action with special handling which unbinds later bindings for the same keystrokes when they\ndispatch the named action, regardless of that action's context.\n\nIn keymap JSON this is written as:\n\n`[\"zed::Unbind\", \"editor::NewLine\"]`": "特殊操作：当后续绑定使用相同按键并触发指定操作时，取消这些绑定，无论该操作处于什么上下文。\n\n在快捷键 JSON 中写作：\n\n`[\"zed::Unbind\", \"editor::NewLine\"]`",
+  "Action with special handling which unbinds later bindings for the same keystrokes when they\ndispatch the named action, regardless of that action's context.\n\nIn keymap JSON this is written as:\n\n`[\"gpui::Unbind\", \"editor::NewLine\"]`": "特殊操作：当后续绑定使用相同按键并触发指定操作时，取消这些绑定，无论该操作处于什么上下文。\n\n在快捷键 JSON 中写作：\n\n`[\"gpui::Unbind\", \"editor::NewLine\"]`",
   "Action with special handling which unbinds the keybinding this is associated with,\nif it is the highest precedence match.": "特殊操作：如果它是优先级最高的匹配项，就取消与它关联的快捷键。",
   "Actions": "操作",
   "Actions…": "操作…",

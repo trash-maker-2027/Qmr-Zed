@@ -19,7 +19,7 @@
   "Accessible Mode": "Accessible Mode",
   "Action": "Action",
   "Action Arguments": "Action Arguments",
-  "Action with special handling which unbinds later bindings for the same keystrokes when they\ndispatch the named action, regardless of that action's context.\n\nIn keymap JSON this is written as:\n\n`[\"zed::Unbind\", \"editor::NewLine\"]`": "Action with special handling which unbinds later bindings for the same keystrokes when they\ndispatch the named action, regardless of that action's context.\n\nIn keymap JSON this is written as:\n\n`[\"zed::Unbind\", \"editor::NewLine\"]`",
+  "Action with special handling which unbinds later bindings for the same keystrokes when they\ndispatch the named action, regardless of that action's context.\n\nIn keymap JSON this is written as:\n\n`[\"gpui::Unbind\", \"editor::NewLine\"]`": "Action with special handling which unbinds later bindings for the same keystrokes when they\ndispatch the named action, regardless of that action's context.\n\nIn keymap JSON this is written as:\n\n`[\"gpui::Unbind\", \"editor::NewLine\"]`",
   "Action with special handling which unbinds the keybinding this is associated with,\nif it is the highest precedence match.": "Action with special handling which unbinds the keybinding this is associated with,\nif it is the highest precedence match.",
   "Actions": "Actions",
   "Actions…": "Actions…",
