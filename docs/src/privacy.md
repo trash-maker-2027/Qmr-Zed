@@ -41,13 +41,13 @@ changes send filters to the registry. Choose **Installed** to return to local
 search. Installing, checking versions, or upgrading an extension contacts the
 registry and may download files from another host.
 
-Installed extensions can make HTTP requests, follow redirects, look up GitHub
-releases and download files without asking first. Each managed npm operation
-or external program launch still needs your approval. An approved
-external program, such as a language server, runs independently and can make
-its own network requests. Even `node --version` can trigger a download if you
-use a version manager, so extensions need permission to run that check. Only
-run tools you trust.
+When you choose **Trust and Install**, you allow that version of the extension
+to use HTTP, follow redirects, download files, perform managed npm operations
+and launch external programs without further prompts across local projects.
+External programs can make their own network requests. The approval survives
+restarts. Updates require confirmation and uninstalling removes the approval.
+Development extensions, remote hosts and previously installed extensions without
+a saved approval still ask per operation.
 
 In a remote workspace, **Sync to Remote** sends a workspace-specific cache
 key, the list of language extensions and their dependencies, and any missing

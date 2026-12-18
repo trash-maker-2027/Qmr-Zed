@@ -3,7 +3,7 @@
 This crate defines the upstream Zed extension API for Rust. QMR Zed
 uses the same WebAssembly interface for supported extensions. See the
 [fork's extension guide](../../docs/src/extensions.md) for supported features
-and [one-time approvals](../../docs/src/extensions/capabilities.md).
+and [installation approvals](../../docs/src/extensions/capabilities.md).
 
 ## Extension Manifest
 

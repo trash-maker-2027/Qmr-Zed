@@ -371,7 +371,11 @@ impl http_client::Host for WasmState {
         maybe!(async {
             let url = &request.url;
             let request = convert_request(&request)?;
-            let mut response = self.host.http_client_for_url(url)?.send(request).await?;
+            let mut response = self
+                .authorized_http_client(url)
+                .await?
+                .send(request)
+                .await?;
 
             if response.status().is_client_error() || response.status().is_server_error() {
                 bail!("failed to fetch '{url}': status code {}", response.status())
@@ -387,7 +391,7 @@ impl http_client::Host for WasmState {
         request: http_client::HttpRequest,
     ) -> wasmtime::Result<Result<Resource<ExtensionHttpResponseStream>, String>> {
         maybe!(async {
-            let client = self.host.http_client_for_url(&request.url)?;
+            let client = self.authorized_http_client(&request.url).await?;
             let response = client.send(convert_request(&request)?).await?;
             let stream = Arc::new(Mutex::new(response));
             let resource = self.table.push(stream)?;
@@ -518,9 +522,7 @@ impl nodejs::Host for WasmState {
     ) -> wasmtime::Result<Result<Option<String>, String>> {
         let store = self.host.managed_resources.clone();
         let bill = managed_resources::ResourceExecutionBill {
-            root: managed_resources::ExecutionBillRoot::Extension {
-                id: self.manifest.id.clone().into(),
-            },
+            root: self.execution_root(),
             reasoning: vec![format!("Find the installed version of {package_name}").into()],
             source: self.language_server_status_source,
         };
@@ -578,9 +580,7 @@ impl WasmState {
     ) -> Result<Output> {
         let store = self.host.managed_resources.clone();
         let bill = managed_resources::ResourceExecutionBill {
-            root: managed_resources::ExecutionBillRoot::Extension {
-                id: self.manifest.id.clone().into(),
-            },
+            root: self.execution_root(),
             reasoning: vec![reason.into()],
             source: self.language_server_status_source,
         };
@@ -614,7 +614,7 @@ mod network_tests {
     };
 
     #[gpui::test]
-    async fn extension_http_requests_do_not_prompt(cx: &mut TestAppContext) {
+    async fn approved_extension_requests_do_not_prompt(cx: &mut TestAppContext) {
         let sends = Arc::new(AtomicUsize::new(0));
         let client = ::http_client::FakeHttpClient::create({
             let sends = sends.clone();
@@ -632,7 +632,14 @@ mod network_tests {
             gpui_tokio::init(cx);
             let store = cx.new(|_| {
                 let approvals = approvals.clone();
-                ManagedResourceStore::new(Default::default(), move |_, _| {
+                ManagedResourceStore::new(Default::default(), move |request, _| {
+                    assert!(!request.can_remember());
+                    let summary = request.summary().to_string();
+                    assert!(
+                        summary.contains("test-extension")
+                            && summary.contains("https://example.com")
+                    );
+                    assert!(!summary.contains("secret"));
                     approvals.set(approvals.get() + 1);
                     Task::ready(ResourcePermission::Denied)
                 })
@@ -653,6 +660,7 @@ mod network_tests {
             .expect("manifest"),
         );
         let mut state = WasmState {
+            installation_approved: true,
             capability_granter: CapabilityGranter::new(Vec::new(), manifest.clone()),
             manifest,
             host,
@@ -689,7 +697,20 @@ mod network_tests {
                 .is_ok()
         );
         assert_eq!(sends.load(Ordering::SeqCst), 2);
+        state
+            .authorize_program("language-server", &[])
+            .await
+            .expect("approved program");
         assert_eq!(approvals.get(), 0);
+        state.installation_approved = false;
+        assert!(
+            http_client::Host::fetch(&mut state, request())
+                .await
+                .expect("fetch")
+                .is_err()
+        );
+        assert_eq!(approvals.get(), 1);
+        assert_eq!(sends.load(Ordering::SeqCst), 2);
     }
 }
 
@@ -862,6 +883,7 @@ goto next
             .expect("manifest"),
         );
         let mut state = WasmState {
+            installation_approved: false,
             capability_granter: CapabilityGranter::new(Vec::new(), manifest.clone()),
             manifest: manifest.clone(),
             host,
@@ -1007,6 +1029,14 @@ goto next
             None
         );
         assert_eq!(approvals.get(), 8, "metadata needs no command approval");
+        state.installation_approved = true;
+        allow.set(false);
+        nodejs::Host::npm_install_package(&mut state, "test-package".into(), "1.2.3".into())
+            .await
+            .expect("host response")
+            .expect("approved installation");
+        assert_eq!(approvals.get(), 8);
+        state.installation_approved = false;
         std::fs::write(
             state
                 .work_dir()
@@ -1062,7 +1092,8 @@ impl github::Host for WasmState {
                 &repo,
                 options.require_assets,
                 options.pre_release,
-                self.host.http_client.clone(),
+                self.authorized_http_client("https://api.github.com")
+                    .await?,
             )
             .await?;
             Ok(release.into())
@@ -1080,7 +1111,8 @@ impl github::Host for WasmState {
             let release = ::github_releases::get_release_by_tag_name(
                 &repo,
                 &tag,
-                self.host.http_client.clone(),
+                self.authorized_http_client("https://api.github.com")
+                    .await?,
             )
             .await?;
             Ok(release.into())
@@ -1267,8 +1299,8 @@ impl ExtensionImports for WasmState {
                 .await?;
 
             let mut response = self
-                .host
-                .http_client_for_url(&url)?
+                .authorized_http_client(&url)
+                .await?
                 .get(&url, Default::default(), true)
                 .await
                 .context("downloading release")?;

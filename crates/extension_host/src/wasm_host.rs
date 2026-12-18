@@ -459,6 +459,7 @@ impl extension::Extension for WasmExtension {
 }
 
 pub struct WasmState {
+    installation_approved: bool,
     manifest: Arc<ExtensionManifest>,
     pub table: ResourceTable,
     ctx: WasiCtx,
@@ -573,6 +574,7 @@ impl WasmHost {
         self: &Arc<Self>,
         wasm_bytes: Vec<u8>,
         manifest: &Arc<ExtensionManifest>,
+        installation_approved: bool,
         cx: &AsyncApp,
     ) -> Task<Result<WasmExtension>> {
         let this = self.clone();
@@ -595,11 +597,12 @@ impl WasmHost {
             })
         };
 
-        let load_extension = |zed_api_version: Version, component| async move {
+        let load_extension = move |zed_api_version: Version, component| async move {
             let wasi_ctx = this.build_wasi_ctx(&manifest).await?;
             let mut store = wasmtime::Store::new(
                 &this.engine,
                 WasmState {
+                    installation_approved,
                     ctx: wasi_ctx,
                     manifest: manifest.clone(),
                     table: ResourceTable::new(),
@@ -693,15 +696,6 @@ impl WasmHost {
         ctx.preopened_dir(&path, &path, permissions)?;
 
         Ok(ctx.build())
-    }
-
-    fn http_client_for_url(&self, url: &str) -> Result<&dyn HttpClient> {
-        let url = url::Url::parse(url)?;
-        anyhow::ensure!(
-            matches!(url.scheme(), "http" | "https"),
-            "expected an HTTP(S) URL"
-        );
-        Ok(self.http_client.as_ref())
     }
 
     pub async fn writeable_path_from_extension(
@@ -801,6 +795,7 @@ impl WasmExtension {
     pub async fn load(
         extension_dir: &Path,
         manifest: &Arc<ExtensionManifest>,
+        installation_approved: bool,
         wasm_host: Arc<WasmHost>,
         cx: &AsyncApp,
     ) -> Result<Self> {
@@ -818,7 +813,7 @@ impl WasmExtension {
             .context(format!("reading wasm file, path: {path:?}"))?;
 
         wasm_host
-            .load_extension(wasm_bytes, manifest, cx)
+            .load_extension(wasm_bytes, manifest, installation_approved, cx)
             .await
             .with_context(|| format!("loading wasm extension: {}", manifest.id))
     }
@@ -884,7 +879,19 @@ impl WasmExtension {
 }
 
 impl WasmState {
+    fn execution_root(&self) -> managed_resources::ExecutionBillRoot {
+        let id = self.manifest.id.clone().into();
+        if self.installation_approved {
+            managed_resources::ExecutionBillRoot::ApprovedExtension { id }
+        } else {
+            managed_resources::ExecutionBillRoot::Extension { id }
+        }
+    }
+
     async fn authorize(&mut self, operation: ExtensionOperation) -> Result<()> {
+        if self.installation_approved {
+            return Ok(());
+        }
         let store = self.host.managed_resources.clone();
         let id = self.manifest.id.clone().into();
         let source = self.language_server_status_source;
@@ -901,6 +908,20 @@ impl WasmState {
             bail!("extension operation was not approved");
         }
         Ok(())
+    }
+
+    async fn authorized_http_client(&mut self, url: &str) -> Result<Arc<dyn HttpClient>> {
+        let url = url::Url::parse(url)?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "expected an HTTP(S) URL"
+        );
+        // The approval UI must never display query parameters or embedded credentials.
+        self.authorize(ExtensionOperation::Network {
+            origin: url.origin().ascii_serialization(),
+        })
+        .await?;
+        Ok(self.host.http_client.clone())
     }
 
     async fn authorize_program(&mut self, program: &str, args: &[String]) -> Result<()> {

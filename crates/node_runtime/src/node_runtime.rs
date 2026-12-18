@@ -72,7 +72,10 @@ impl ManagedResource for Npm {
     type CommandKind = NpmCommandKind;
 
     fn context(root: &ExecutionBillRoot, cx: &mut App) -> Task<Result<std::rc::Rc<NpmContext>>> {
-        let authorize_system_probe = matches!(root, ExecutionBillRoot::Extension { .. });
+        let authorize_system_probe = matches!(
+            root,
+            ExecutionBillRoot::Extension { .. } | ExecutionBillRoot::ApprovedExtension { .. }
+        );
         let settings = cx
             .global::<settings::SettingsStore>()
             .merged_settings()

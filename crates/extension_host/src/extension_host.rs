@@ -148,6 +148,35 @@ fn marketplace_url(segments: &[&str], query: &[(&str, &str)]) -> Result<Url> {
     Ok(url)
 }
 
+fn approval_path(installed_dir: &Path, id: &str) -> PathBuf {
+    installed_dir
+        .with_file_name("approvals")
+        .join(format!("{id}.json"))
+}
+
+async fn installation_approved(
+    fs: &dyn Fs,
+    installed_dir: &Path,
+    entry: &ExtensionIndexEntry,
+) -> bool {
+    let manifest = &entry.manifest;
+    if entry.dev || !valid_marketplace_segment(&manifest.id) {
+        return false;
+    }
+    let path = approval_path(installed_dir, &manifest.id);
+    if !fs.is_file(&path).await {
+        return false;
+    }
+    let Some(contents) = fs.load(&path).await.log_err() else {
+        return false;
+    };
+    serde_json::from_str::<(String, String)>(&contents)
+        .log_err()
+        .is_some_and(|(id, version)| {
+            id == manifest.id.as_ref() && version == manifest.version.as_ref()
+        })
+}
+
 fn valid_marketplace_segment(value: &str) -> bool {
     !matches!(value, "" | "." | "..")
         && !value.contains(['/', '\\', ':'])
@@ -766,11 +795,13 @@ impl ExtensionStore {
         &mut self,
         extension_id: Arc<str>,
         url: Url,
+        requested_version: Option<Arc<str>>,
         operation: ExtensionOperation,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let extension_dir = self.installed_dir.join(extension_id.as_ref());
         let staging_dir = self.staging_dir.clone();
+        let approval = approval_path(&self.installed_dir, &extension_id);
         let http_client = self.http_client.clone();
         let fs = self.fs.clone();
 
@@ -789,6 +820,7 @@ impl ExtensionStore {
                 }
             });
 
+            let requested_id = extension_id.clone();
             cx.background_spawn(async move {
                 let mut response = http_client
                     .get(url.as_ref(), Default::default(), true)
@@ -832,31 +864,35 @@ impl ExtensionStore {
                     )
                 };
 
-                let temp_dir = fs
-                    .create_dir(&staging_dir)
-                    .await
-                    .and_then(|()| tempfile::tempdir_in(&staging_dir).map_err(Into::into));
-
-                match temp_dir {
-                    Ok(temp_dir) => {
-                        archive.unpack(temp_dir.path()).await?;
-                        remove_dir().await?;
-                        fs.rename(
-                            temp_dir.path(),
-                            &extension_dir,
-                            RenameOptions {
-                                overwrite: true,
-                                ignore_if_exists: true,
-                                create_parents: true,
-                            },
-                        )
-                        .await
-                    }
-                    Err(_) => {
-                        remove_dir().await?;
-                        archive.unpack(extension_dir).await.map_err(Into::into)
-                    }
+                fs.create_dir(&staging_dir).await?;
+                let temp_dir = tempfile::tempdir_in(&staging_dir)?;
+                let staged = temp_dir.path().join(requested_id.as_ref());
+                archive.unpack(&staged).await?;
+                let manifest = ExtensionManifest::load(fs.clone(), &staged).await?;
+                anyhow::ensure!(
+                    manifest.id == requested_id,
+                    "downloaded extension ID does not match request"
+                );
+                if let Some(version) = requested_version {
+                    anyhow::ensure!(
+                        manifest.version == version,
+                        "downloaded extension version does not match request"
+                    );
                 }
+                let record = serde_json::to_string(&(&manifest.id, &manifest.version))?;
+                fs.create_dir(approval.parent().context("missing approvals directory")?)
+                    .await?;
+                remove_dir().await?;
+                fs.rename(
+                    &staged,
+                    &extension_dir,
+                    RenameOptions {
+                        create_parents: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                fs.atomic_write(approval, record).await
             })
             .await?;
 
@@ -906,6 +942,7 @@ impl ExtensionStore {
         self.install_or_upgrade_extension_at_endpoint(
             extension_id,
             url,
+            None,
             ExtensionOperation::Install,
             cx,
         )
@@ -934,7 +971,13 @@ impl ExtensionStore {
             Err(error) => return Task::ready(Err(error)),
         };
 
-        self.install_or_upgrade_extension_at_endpoint(extension_id, url, operation, cx)
+        self.install_or_upgrade_extension_at_endpoint(
+            extension_id,
+            url,
+            Some(version),
+            operation,
+            cx,
+        )
     }
 
     pub fn uninstall_extension(
@@ -946,6 +989,7 @@ impl ExtensionStore {
         let work_dir = self.wasm_host.work_dir.join(extension_id.as_ref());
         let fs = self.fs.clone();
 
+        let approval = approval_path(&self.installed_dir, &extension_id);
         let extension_manifest = self.extension_manifest_for_id(&extension_id).cloned();
 
         match self.outstanding_operations.entry(extension_id.clone()) {
@@ -972,6 +1016,16 @@ impl ExtensionStore {
             .await
             .with_context(|| format!("Removing extension dir {extension_dir:?}"))?;
 
+            if fs.is_file(&approval).await {
+                fs.remove_file(
+                    &approval,
+                    RemoveOptions {
+                        ignore_if_not_exists: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            }
             extension_store
                 .update(cx, |extension_store, cx| extension_store.reload(None, cx))?
                 .await;
@@ -1508,9 +1562,11 @@ impl ExtensionStore {
                 };
 
                 let extension_path = root_dir.join(extension.manifest.id.as_ref());
+                let approved = installation_approved(fs.as_ref(), &root_dir, &extension).await;
                 let wasm_extension = WasmExtension::load(
                     &extension_path,
                     &extension.manifest,
+                    approved,
                     wasm_host.clone(),
                     cx,
                 )

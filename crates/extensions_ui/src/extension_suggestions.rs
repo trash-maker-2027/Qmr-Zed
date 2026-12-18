@@ -226,10 +226,14 @@ fn show_suggestion(
                 .primary_icon_color(Color::Success)
                 .primary_on_click({
                     let extension_id = extension_id.clone();
-                    move |_window, cx| {
-                        ExtensionStore::global(cx).update(cx, |store, cx| {
-                            store.install_latest_extension(extension_id.clone(), cx);
-                        });
+                    move |window, cx| {
+                        crate::confirm_extension_install(
+                            extension_id.clone(),
+                            None,
+                            window,
+                            cx,
+                            ExtensionStore::install_latest_extension,
+                        );
                     }
                 })
                 .secondary_icon(IconName::Close)
@@ -586,6 +590,34 @@ mod tests {
             notification_ids(&workspace, cx),
             vec![notification_id(EMMET_EXTENSION_ID)]
         );
+    }
+
+    #[gpui::test]
+    async fn marketplace_install_requires_one_confirmation(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (_workspace, cx) = open_test_workspace(&app_state, cx).await;
+        let installs = std::rc::Rc::new(std::cell::Cell::new(0));
+        for answer in ["Cancel", "Trust and Install"] {
+            cx.update(|window, cx| {
+                let installs = installs.clone();
+                crate::confirm_extension_install(
+                    "example".into(),
+                    Some("1.2.3"),
+                    window,
+                    cx,
+                    move |_, id, _| {
+                        assert_eq!(id.as_ref(), "example");
+                        installs.set(installs.get() + 1);
+                    },
+                );
+            });
+            assert!(cx.has_pending_prompt());
+            assert_eq!(installs.get(), 0);
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt());
+        }
+        assert_eq!(installs.get(), 1);
     }
 
     #[gpui::test]

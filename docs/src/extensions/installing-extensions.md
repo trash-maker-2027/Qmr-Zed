@@ -15,8 +15,9 @@ extensions. You don't need a Zed account.
    **Not Installed (Online)** to exclude local extensions from the results.
 2. Search by name or filter by category. Searches and filter changes in these
    views send queries to the registry.
-3. Review the extension's details, then choose **Install**. The download can
-   redirect to a separate file host.
+3. Choose **Install**, review the permissions, then choose **Trust and Install**.
+   Canceling stops installation before the package is downloaded. The download
+   can redirect to a separate file host.
 4. Choose **Installed** to return to local search. Use **Uninstall** on an
    extension you no longer want.
 
@@ -43,10 +44,11 @@ container configurations don't trigger installation.
 
 ## Running extensions
 
-Installed extensions can make HTTP requests and download files without
-prompting. Review each request to perform a managed npm operation or run
-an external program. Approval applies only once. Once launched, an external
-program can make its own network requests. See
+Approval covers HTTP requests, downloads, managed npm operations and external
+programs (including language servers) for that version across local projects.
+It survives restarts. Updating or switching versions asks again. Uninstalling
+removes the approval. To grant this approval to an older installation, reinstall
+it from the marketplace. See
 [Capabilities](./capabilities.md) and [Privacy and network access](../privacy.md).
 
 ## Remote projects
