@@ -1105,13 +1105,19 @@ impl RemoteClient {
         self.connection_options.connection_type()
     }
 
-    /// Forcibly disconnects from the remote server by killing the underlying connection.
+    /// Forcibly disconnects from the remote server.
     /// This will trigger the reconnection logic if reconnection attempts remain.
     /// Useful for testing reconnection behavior in real environments.
     pub fn force_disconnect(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
         let Some(connection) = self.remote_connection() else {
             return Task::ready(Err(anyhow!("no active remote connection to disconnect")));
         };
+
+        if matches!(self.connection_options, RemoteConnectionOptions::Docker(_)) {
+            // The connection is shared by all worktrees in the container.
+            // Reconnecting drops just this client's proxy and starts another.
+            return Task::ready(self.reconnect(cx));
+        }
 
         log::info!("force_disconnect: killing remote connection");
 
@@ -2077,6 +2083,93 @@ mod tests {
             })
             .connection_type(),
             "podman"
+        );
+    }
+
+    #[gpui::test]
+    async fn container_disconnect_reconnects_only_its_own_proxy(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let (options, _server, guard) = MockConnection::new(cx, server_cx);
+        drop(guard);
+        let shared = cx
+            .update(|cx| {
+                cx.default_global::<MockConnectionRegistry>()
+                    .take(&options)
+                    .unwrap()
+            })
+            .await;
+        let (proxy_tx, mut proxy_rx) = mpsc::unbounded();
+        *shared.proxy_tx.lock() = Some(proxy_tx);
+        let shared: Arc<dyn RemoteConnection> = shared;
+        cx.update(|cx| {
+            release_channel::init_test(Version::new(0, 0, 0), ReleaseChannel::Dev, cx);
+            settings::init(cx);
+            settings::SettingsStore::update(cx, |store, cx| {
+                store.set_user_settings("{}", cx).expect("valid settings");
+            });
+            cx.default_global::<ConnectionPool>().connections.insert(
+                shared.connection_options(),
+                ConnectionPoolEntry::Connected(Arc::downgrade(&shared)),
+            );
+        });
+
+        let mut open_workspace = async |cx: &mut TestAppContext| {
+            let (_cancel, cancellation) = oneshot::channel();
+            let pending = cx.update(|cx| {
+                RemoteClient::new(
+                    ConnectionIdentifier::setup(),
+                    shared.clone(),
+                    cancellation,
+                    Arc::new(MockDelegate),
+                    cx,
+                )
+            });
+            let (incoming, mut outgoing) = proxy_rx.next().await.unwrap();
+            let greeting = outgoing.next().await.unwrap();
+            incoming
+                .unbounded_send(proto::RemoteStarted::default().into_envelope(0, None, None))
+                .unwrap();
+            assert_eq!(outgoing.next().await.unwrap().responding_to, Some(0));
+            let ping = outgoing.next().await.unwrap();
+            incoming
+                .unbounded_send(proto::Ack {}.into_envelope(1, Some(ping.id), None))
+                .unwrap();
+            assert_ne!(greeting.id, ping.id);
+            let client = pending.await.unwrap().unwrap();
+            client.update(cx, |client, _| {
+                // Keep the mock wire protocol but use the dev-container disconnect policy.
+                client.connection_options = RemoteConnectionOptions::Docker(Default::default());
+            });
+            (client, incoming, outgoing)
+        };
+
+        let (first, _first_incoming, _first_outgoing) = open_workspace(cx).await;
+        let (second, _second_incoming, mut second_outgoing) = open_workspace(cx).await;
+        first
+            .update(cx, |client, cx| client.force_disconnect(cx))
+            .await
+            .unwrap();
+        assert_eq!(
+            first.read_with(cx, |client, _| client.connection_state()),
+            ConnectionState::Reconnecting
+        );
+        let (_incoming, mut outgoing) = proxy_rx.next().await.unwrap();
+        assert!(matches!(
+            outgoing.next().await.unwrap().payload,
+            Some(proto::envelope::Payload::RemoteStarted(_))
+        ));
+        second.update(cx, |client, _| {
+            client.client.send(proto::Test { id: 42 }).unwrap()
+        });
+        assert!(matches!(
+            second_outgoing.next().await.unwrap().payload,
+            Some(proto::envelope::Payload::Test(proto::Test { id: 42 }))
+        ));
+        assert_eq!(
+            second.read_with(cx, |client, _| client.connection_state()),
+            ConnectionState::Connected
         );
     }
 
