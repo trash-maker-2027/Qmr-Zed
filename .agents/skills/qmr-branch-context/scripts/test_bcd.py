@@ -204,6 +204,126 @@ class BranchContextTests(unittest.TestCase):
         self.assertIsNone(json.loads(self.bcd("scope", "--branch", "dev"))["worktree"])
         self.assertEqual(list(self.directory.glob("*.md*")), [])
 
+    def test_portable_skill_uses_remote_head_and_keeps_only_its_own_notes_private(self):
+        output = self.root / "portable skills"
+        export = SCRIPT.with_name("export_skill.py")
+        target = Path(self.command(sys.executable, export, output))
+        self.command(sys.executable, export, output, "--check")
+        self.assertFalse((target / "project.json").exists())
+        self.git("rm", "docs/bcds/.gitignore")
+        self.commit("no ignore rules")
+        self.git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.git("switch", "-c", "fix/中文")
+        standalone = (sys.executable, target / "scripts/bcd.py")
+        path = Path(self.command(*standalone, "init", "隐私测试"))
+        self.assertEqual(
+            json.loads(self.command(*standalone, "scope"))["base"], self.git("rev-parse", "HEAD")
+        )
+        self.assertEqual(json.loads(self.bcd("scope"))["base"], self.base)
+        exclude = self.repo / ".git/info/exclude"
+        original_rules = exclude.read_bytes()
+        self.command(*standalone, "record", "--task", "重新打开工作区")
+        self.assertEqual(exclude.read_bytes(), original_rules)
+        path.with_suffix(".md.lock").write_text("pending")
+        (self.directory / "public.md").write_text("public")
+        self.git("add", "--all")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "docs/bcds/public.md")
+        path.with_suffix(".md.lock").unlink()
+        before = path.read_bytes()
+        self.git("add", "-f", "--", path)
+        self.assert_rejected("record", "--task", "拒绝写入被跟踪的记录")
+        self.assertEqual(path.read_bytes(), before)
+        (target / "SKILL.md").write_text("local changes")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.command(sys.executable, export, output)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.command(sys.executable, export, output, "--check")
+        self.assertEqual((target / "SKILL.md").read_text(), "local changes")
+
+    def test_review_must_follow_the_latest_commit_base_and_requirements(self):
+        self.git("switch", "-c", "feat/date")
+        path = Path(self.bcd("init", "按用户时区显示日期"))
+        require = ("scope", "--require-clean-review")
+
+        def review(key, verdict="clean", reviewer="review_agent_1"):
+            return (
+                "review",
+                "--expect-scope",
+                key,
+                "--reviewer",
+                reviewer,
+                "--verdict",
+                verdict,
+                "--goals",
+                "A1 跨午夜的测试已核对",
+                "--review",
+                "核对调用方及旧问题，未实测其他平台",
+            )
+
+        empty = json.loads(self.bcd("scope"))
+        self.assertEqual(empty["review_status"], "empty")
+        self.assert_rejected(*review(empty["review_key"]))
+        self.bcd("record", "--acceptance", "A1 处理跨午夜的时区")
+        (self.repo / "date.txt").write_text("local")
+        self.git("add", "date.txt")
+        self.commit("local time")
+        scope = json.loads(self.bcd("scope"))
+        key = scope["review_key"]
+        self.assertEqual(scope["changed_files"], 1)
+        self.assert_rejected("record", "--expect-head", self.base, "--tests", "旧提交")
+        self.bcd(
+            "record",
+            "--expect-head",
+            scope["head"],
+            "--commit",
+            "日期",
+            "--push",
+            "本地模拟",
+            "--link-pr",
+            "56",
+            "--pr-update",
+            "建立 PR",
+        )
+        before = path.read_bytes()
+        self.bcd("record", "--link-pr", "#56")
+        self.assertEqual(path.read_bytes(), before)
+        self.bcd("record", "--review", "自查通过")
+        self.assert_rejected(*require)
+        self.assert_rejected(*review(key, reviewer="self"))
+        for status in ("findings", "incomplete"):
+            self.bcd(*review(key, status))
+            self.assertEqual(json.loads(self.bcd("scope"))["review_status"], status)
+            self.assert_rejected(*require)
+        self.bcd(*review(key))
+        self.bcd("record", "--ci", "无 CI", "--quality", "已核对")
+        self.assertEqual(json.loads(self.bcd(*require, "--pr", "56"))["review_status"], "clean")
+        self.assertIn("review_agent_1", self.bcd("show"))
+
+        def advance_base():
+            self.git("switch", "dev")
+            self.commit("advance dev")
+            self.git("switch", "feat/date")
+            self.git("update-ref", "refs/remotes/origin/dev", "dev")
+
+        for change in (
+            lambda: self.bcd("record", "--intent", "文件名也要保留"),
+            lambda: self.commit("new head"),
+            advance_base,
+        ):
+            change()
+            before = path.read_bytes()
+            self.assert_rejected(*review(key))
+            self.assertEqual(path.read_bytes(), before)
+            self.assert_rejected(*require)
+            current = json.loads(self.bcd("scope"))
+            self.assertEqual(current["review_status"], "stale")
+            key = current["review_key"]
+            self.bcd(*review(key))
+            self.bcd(*require)
+        self.bcd(*review(key, "findings"))
+        self.assert_rejected(*require)
+
 
 if __name__ == "__main__":
     unittest.main()
