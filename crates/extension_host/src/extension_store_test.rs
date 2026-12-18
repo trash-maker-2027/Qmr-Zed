@@ -350,6 +350,134 @@ async fn directory_metadata_changes_do_not_restart_an_unchanged_extension(cx: &m
 }
 
 #[gpui::test]
+async fn marketplace_approval_is_saved_for_one_installed_version(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    let tree = TempTree::new(json!({"installed": {}}));
+    let root = tree.path().canonicalize().expect("extensions directory");
+    let installed = root.join("installed");
+    let fs = RealFs::new(None, cx.executor());
+    let client = FakeHttpClient::create(|_| async {
+        let manifest = br#"id = "example"
+name = "Example"
+version = "1.0.0"
+schema_version = 1"#;
+        let mut archive = async_tar::Builder::new(Vec::new());
+        let mut header = async_tar::Header::new_gnu();
+        header.set_size(manifest.len() as u64);
+        archive
+            .append_data(&mut header, "extension.toml", manifest.as_slice())
+            .await?;
+        let wasm = b"test module";
+        let mut header = async_tar::Header::new_gnu();
+        header.set_size(wasm.len() as u64);
+        archive
+            .append_data(&mut header, "extension.wasm", wasm.as_slice())
+            .await?;
+        let bytes = archive.into_inner().await?;
+        let mut body = Vec::new();
+        GzipEncoder::new(BufReader::new(bytes.as_slice()))
+            .read_to_end(&mut body)
+            .await?;
+        Ok(Response::new(body.into()))
+    });
+    let store = cx.new(|cx| {
+        ExtensionStore::new(
+            root,
+            None,
+            Arc::new(ExtensionHostProxy::new()),
+            fs.clone(),
+            client.clone(),
+            client,
+            managed_resources(cx),
+            cx,
+        )
+    });
+    let mut entry = remote_sync_entry("example", "");
+    assert!(
+        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
+            .await
+            .is_none()
+    );
+    store
+        .update(cx, |store, cx| {
+            store.upgrade_extension("example".into(), "1.0.0".into(), cx)
+        })
+        .await
+        .expect("install approved version");
+    let digest = crate::approved_wasm_digest(fs.as_ref(), &installed, &entry).await;
+    assert!(crate::wasm_host::matches_approval(digest, b"test module"));
+    assert!(!crate::wasm_host::matches_approval(digest, b"replacement"));
+    entry.dev = true;
+    assert!(
+        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
+            .await
+            .is_none()
+    );
+    entry.dev = false;
+    assert!(
+        store
+            .update(cx, |store, cx| store.upgrade_extension(
+                "example".into(),
+                "2.0.0".into(),
+                cx
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry).await,
+        digest
+    );
+    Arc::make_mut(&mut entry.manifest).version = "2.0.0".into();
+    assert!(
+        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
+            .await
+            .is_none()
+    );
+    store
+        .update(cx, |store, cx| {
+            store.uninstall_extension("example".into(), cx)
+        })
+        .await
+        .expect("uninstall");
+    assert!(!crate::approval_path(&installed, "example").exists());
+}
+
+#[gpui::test]
+async fn failed_approval_write_restores_the_previous_installation(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let tree = TempTree::new(json!({
+        "installed": {"example": {"old": "preserved"}},
+        "approvals": {"example.json": {"blocked": ""}}
+    }));
+    let root = tree.path().canonicalize().expect("test directory");
+    let fs = RealFs::new(None, cx.executor());
+    let destination = root.join("installed/example");
+    let staging = tempfile::tempdir_in(&root).expect("staging");
+    let staged = staging.path().join("new");
+    fs.create_dir(&staged).await.expect("new extension");
+    assert!(
+        crate::publish_installation(
+            fs.as_ref(),
+            staging,
+            &staged,
+            &destination,
+            root.join("approvals/example.json"),
+            "record".to_owned()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        fs.load(&destination.join("old"))
+            .await
+            .expect("restored version"),
+        "preserved"
+    );
+}
+
+#[gpui::test]
 async fn marketplace_requests_are_anonymous_and_only_run_on_demand(cx: &mut TestAppContext) {
     init_test(cx);
     let (store, _) = create_extension_store(cx);

@@ -2,7 +2,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use extension::ExtensionMetadata;
-use extension_host::ExtensionStore;
 use fuzzy::{StringMatch, StringMatchCandidate, match_strings};
 use gpui::{App, DismissEvent, Entity, EventEmitter, Focusable, Task, WeakEntity, prelude::*};
 use picker::{Picker, PickerDelegate};
@@ -177,13 +176,17 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
             return;
         }
 
-        let extension_store = ExtensionStore::global(cx);
-        extension_store.update(cx, |store, cx| {
-            let extension_id = extension_version.id.clone();
-            let version = extension_version.manifest.version.clone();
-
-            store.install_extension(extension_id, version, cx);
-        });
+        let version = extension_version.manifest.version.clone();
+        crate::confirm_extension_install(
+            extension_version.id.clone(),
+            Some(&version),
+            window,
+            cx,
+            {
+                let version = version.clone();
+                move |store, id, cx| store.install_extension(id, version, cx)
+            },
+        );
     }
 
     fn dismissed(&mut self, _: &mut Window, cx: &mut Context<Picker<Self>>) {

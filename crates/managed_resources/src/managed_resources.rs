@@ -35,10 +35,22 @@ impl Default for ShellEnvironmentLoaded {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutionBillRoot {
-    Extension { id: SharedString },
-    Debugger { name: SharedString },
-    LanguageServer { name: SharedString },
-    Formatter { name: SharedString },
+    Extension {
+        id: SharedString,
+    },
+    #[serde(skip)]
+    ApprovedExtension {
+        id: SharedString,
+    },
+    Debugger {
+        name: SharedString,
+    },
+    LanguageServer {
+        name: SharedString,
+    },
+    Formatter {
+        name: SharedString,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,14 +73,15 @@ impl ResourceExecutionBill {
         &self,
         configured: Option<ResourcePermission>,
     ) -> Option<ResourcePermission> {
-        // A standing permission for a built-in tool must not silently authorize an
-        // extension activated by opening a project. Explicit denials still apply.
-        if matches!(self.root, ExecutionBillRoot::Extension { .. })
-            && configured != Some(ResourcePermission::Denied)
-        {
-            Some(ResourcePermission::Prompt)
-        } else {
-            configured
+        if configured == Some(ResourcePermission::Denied) {
+            return configured;
+        }
+        // Only an approval for the installed version can replace individual prompts.
+        // Standing permissions for built-in tools do not apply to other extensions.
+        match self.root {
+            ExecutionBillRoot::ApprovedExtension { .. } => Some(ResourcePermission::Allowed),
+            ExecutionBillRoot::Extension { .. } => Some(ResourcePermission::Prompt),
+            _ => configured,
         }
     }
 }
@@ -205,7 +218,10 @@ pub enum ResourcePermissionRequest {
 impl ResourcePermissionRequest {
     pub fn can_remember(&self) -> bool {
         !matches!(self, Self::Extension { .. })
-            && !matches!(self.bill().root, ExecutionBillRoot::Extension { .. })
+            && !matches!(
+                self.bill().root,
+                ExecutionBillRoot::Extension { .. } | ExecutionBillRoot::ApprovedExtension { .. }
+            )
     }
 
     fn bill(&self) -> &ResourceExecutionBill {
@@ -248,7 +264,9 @@ impl ResourcePermissionRequest {
             Self::ExecuteCommand { command, .. } => command.description(),
         };
         let (template, name) = match &bill.root {
-            ExecutionBillRoot::Extension { id } => ("Extension {name}", id),
+            ExecutionBillRoot::Extension { id } | ExecutionBillRoot::ApprovedExtension { id } => {
+                ("Extension {name}", id)
+            }
             ExecutionBillRoot::Debugger { name } => ("Debugger {name}", name),
             ExecutionBillRoot::LanguageServer { name } => ("Language server {name}", name),
             ExecutionBillRoot::Formatter { name } => ("Formatter {name}", name),
@@ -947,6 +965,26 @@ mod tests {
                 deny_obtain_allow_commands,
             )
         })
+    }
+
+    #[test]
+    fn local_extension_approval_respects_denials_and_cannot_come_from_rpc() {
+        let mut bill = test_bill();
+        bill.root = ExecutionBillRoot::ApprovedExtension {
+            id: "example".into(),
+        };
+        assert_eq!(
+            bill.effective_permission(Some(ResourcePermission::Prompt)),
+            Some(ResourcePermission::Allowed)
+        );
+        assert_eq!(
+            bill.effective_permission(Some(ResourcePermission::Denied)),
+            Some(ResourcePermission::Denied)
+        );
+        assert!(
+            serde_json::from_str::<ExecutionBillRoot>(r#"{"ApprovedExtension":{"id":"example"}}"#)
+                .is_err()
+        );
     }
 
     fn test_bill() -> ResourceExecutionBill {

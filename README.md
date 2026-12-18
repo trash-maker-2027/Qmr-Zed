@@ -16,13 +16,14 @@ page starts with installed extensions. Choose **Zed Marketplace** to search
 the upstream registry, then install or update individual extensions manually.
 Use **Sync to Remote** to copy language extensions to a remote project.
 See [Privacy and network access](docs/src/privacy.md) for the scope of
-one-time approvals and [installation](docs/src/installation.md) for paths and commands.
+per-version approvals and [installation](docs/src/installation.md) for paths and commands.
 
 本项目不提供 Zed 账号登录、频道、语音通话、屏幕共享或在线协作。
 扩展页默认仅搜索本机已安装的扩展。选择 **Zed 扩展市场** 后才会向上游查询。
 安装、更新扩展需要手动操作，旧设置和开发容器配置不会触发自动安装。
 连接远程项目时不会自动同步扩展。需要时，在扩展页选择 **同步到远程项目**。
-扩展通过编辑器联网、下载文件、使用托管的 npm 功能或启动外部程序时，需要逐次确认。
+从市场安装扩展时，确认一次即可允许该版本联网、下载文件、使用 npm 和运行外部程序。
+授权在重启后仍有效，更新或切换版本时需要重新确认，卸载后清除。
 外部程序启动后可自行联网。编辑器不向 Zed 发送遥测或崩溃报告。
 
 项目行显示当前 Git 分支。窗口顶栏右侧固定显示文件树、Git 面板和工作区终端按钮，

@@ -100,6 +100,39 @@ fn update_rebuild_dev_extension_visibility(store: &Entity<ExtensionStore>, cx: &
     });
 }
 
+fn confirm_extension_install(
+    extension_id: Arc<str>,
+    version: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+    install: impl FnOnce(&mut ExtensionStore, Arc<str>, &mut Context<ExtensionStore>) + 'static,
+) {
+    let extension = match version {
+        Some(version) => format!("{extension_id} v{version}"),
+        None => extension_id.to_string(),
+    };
+    let title = i18n::format(
+        "Install and trust {extension}?",
+        &[("extension", &extension)],
+        cx,
+    );
+    let prompt = window.prompt(
+        gpui::PromptLevel::Warning,
+        &title,
+        Some(i18n::static_text("Allow this version to access the network, download files, use npm, and run external programs without further prompts. This applies across projects and restarts. Updates require new approval.", cx)),
+        &[i18n::static_text("Trust and Install", cx), i18n::static_text("Cancel", cx)],
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        if prompt.await == Ok(0) {
+            cx.update(|cx| {
+                ExtensionStore::global(cx).update(cx, |store, cx| install(store, extension_id, cx));
+            });
+        }
+    })
+    .detach();
+}
+
 pub fn init(cx: &mut App) {
     let store = ExtensionStore::global(cx);
     update_rebuild_dev_extension_visibility(&store, cx);

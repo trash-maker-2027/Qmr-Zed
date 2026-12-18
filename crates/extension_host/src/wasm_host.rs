@@ -28,6 +28,7 @@ use moka::sync::Cache;
 use release_channel::ReleaseChannel;
 use semver::Version;
 use settings::{Settings, SettingsStore};
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -459,6 +460,7 @@ impl extension::Extension for WasmExtension {
 }
 
 pub struct WasmState {
+    installation_approved: bool,
     manifest: Arc<ExtensionManifest>,
     pub table: ResourceTable,
     ctx: WasiCtx,
@@ -527,6 +529,10 @@ fn cache_store() -> Arc<IncrementalCompilationCache> {
     CACHE_STORE.clone()
 }
 
+pub(super) fn matches_approval(approved_digest: Option<[u8; 32]>, wasm: &[u8]) -> bool {
+    approved_digest.is_some_and(|digest| digest == <[u8; 32]>::from(Sha256::digest(wasm)))
+}
+
 impl WasmHost {
     pub fn new(
         fs: Arc<dyn Fs>,
@@ -573,6 +579,7 @@ impl WasmHost {
         self: &Arc<Self>,
         wasm_bytes: Vec<u8>,
         manifest: &Arc<ExtensionManifest>,
+        approved_digest: Option<[u8; 32]>,
         cx: &AsyncApp,
     ) -> Task<Result<WasmExtension>> {
         let this = self.clone();
@@ -591,15 +598,18 @@ impl WasmHost {
                     .map_err(anyhow::Error::from)
                     .context("failed to compile wasm component")?;
 
-                anyhow::Ok((zed_api_version, component))
+                let installation_approved = matches_approval(approved_digest, &wasm_bytes);
+                anyhow::Ok((zed_api_version, component, installation_approved))
             })
         };
 
-        let load_extension = |zed_api_version: Version, component| async move {
+        let load_extension = move |version: Version, component, installation_approved| async move {
+            let zed_api_version = version;
             let wasi_ctx = this.build_wasi_ctx(&manifest).await?;
             let mut store = wasmtime::Store::new(
                 &this.engine,
                 WasmState {
+                    installation_approved,
                     ctx: wasi_ctx,
                     manifest: manifest.clone(),
                     table: ResourceTable::new(),
@@ -647,12 +657,16 @@ impl WasmHost {
         };
 
         cx.spawn(async move |cx| {
-            let (zed_api_version, component) = compile_task.await?;
+            let (zed_api_version, component, installation_approved) = compile_task.await?;
 
             // Run wasi-dependent operations on tokio.
             // wasmtime_wasi internally uses tokio for I/O operations.
             let (extension_task, manifest, work_dir, tx, zed_api_version) =
-                gpui_tokio::Tokio::spawn(cx, load_extension(zed_api_version, component)).await??;
+                gpui_tokio::Tokio::spawn(
+                    cx,
+                    load_extension(zed_api_version, component, installation_approved),
+                )
+                .await??;
 
             // Run the extension message loop on tokio since extension
             // calls may invoke wasi functions that require a tokio runtime.
@@ -792,6 +806,7 @@ impl WasmExtension {
     pub async fn load(
         extension_dir: &Path,
         manifest: &Arc<ExtensionManifest>,
+        approved_digest: Option<[u8; 32]>,
         wasm_host: Arc<WasmHost>,
         cx: &AsyncApp,
     ) -> Result<Self> {
@@ -809,7 +824,7 @@ impl WasmExtension {
             .context(format!("reading wasm file, path: {path:?}"))?;
 
         wasm_host
-            .load_extension(wasm_bytes, manifest, cx)
+            .load_extension(wasm_bytes, manifest, approved_digest, cx)
             .await
             .with_context(|| format!("loading wasm extension: {}", manifest.id))
     }
@@ -875,7 +890,19 @@ impl WasmExtension {
 }
 
 impl WasmState {
+    fn execution_root(&self) -> managed_resources::ExecutionBillRoot {
+        let id = self.manifest.id.clone().into();
+        if self.installation_approved {
+            managed_resources::ExecutionBillRoot::ApprovedExtension { id }
+        } else {
+            managed_resources::ExecutionBillRoot::Extension { id }
+        }
+    }
+
     async fn authorize(&mut self, operation: ExtensionOperation) -> Result<()> {
+        if self.installation_approved {
+            return Ok(());
+        }
         let store = self.host.managed_resources.clone();
         let id = self.manifest.id.clone().into();
         let source = self.language_server_status_source;

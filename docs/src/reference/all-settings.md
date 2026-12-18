@@ -36,7 +36,7 @@ See [Update QMR Zed](../update.md) for installation and supported platforms.
 
 - Setting: `granted_extension_capabilities`
 
-See [extension capabilities](../extensions/capabilities.md) for the allowed command, download and package patterns. These patterns don't bypass one-time approvals. Install and update extensions [manually](../extensions/installing-extensions.md).
+See [extension capabilities](../extensions/capabilities.md) for the allowed command, download and package patterns. These restrictions still apply after approving a marketplace version. Install and update extensions [manually](../extensions/installing-extensions.md).
 
 ## Active Pane Modifiers
 
