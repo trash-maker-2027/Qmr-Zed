@@ -6173,6 +6173,7 @@ async fn test_remote_trash_restore(cx: &mut TestAppContext, server_cx: &mut Test
     fs.insert_tree(
         path!("/root"),
         json!({
+            "other": {},
             "zed": {
                 "file_a.txt": "File A"
             }
@@ -6204,6 +6205,30 @@ async fn test_remote_trash_restore(cx: &mut TestAppContext, server_cx: &mut Test
     worktree.update(cx, |worktree, _cx| {
         assert!(worktree.entry_for_path(rel_path("file_a.txt")).is_none());
     });
+
+    // A different remote root shares the same trash store. Reject it without
+    // consuming the entry so the owning worktree can still restore the file.
+    let (other, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/root/other"), true, cx)
+        })
+        .await
+        .unwrap();
+    let other_id = other.read_with(cx, |worktree, _| worktree.id());
+    let error = project
+        .update(cx, |project, cx| {
+            project.restore_entry(other_id, trash_id, cx)
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("outside of the worktree"),
+        "{error:#}"
+    );
+    assert_eq!(
+        fs.trashed_paths(),
+        vec![PathBuf::from(path!("/root/zed/file_a.txt"))]
+    );
 
     project
         .update(cx, |project, cx| {
