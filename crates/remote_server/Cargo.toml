@@ -73,9 +73,6 @@ uuid = { workspace = true, features = ["v4"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-gpui = { workspace = true, features = ["windows-manifest"] }
-
 [dev-dependencies]
 client = { workspace = true, features = ["test-support"] }
 ctor.workspace = true

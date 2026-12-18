@@ -124,7 +124,6 @@ fn update_single_rule_in_array(
 
 pub const LSP_SETTINGS_SCHEMA_URL_PREFIX: &str = "zed://schemas/settings/lsp/";
 
-// GPUI resolves these aliases, but they are not part of the platform font inventory.
 const VIRTUAL_FONT_NAMES: [&str; 5] = [
     ".SystemUIFont",
     ".ZedMono",
@@ -1922,7 +1921,7 @@ mod tests {
     use std::{cell::RefCell, num::NonZeroU32};
 
     use crate::{
-        ClosePosition, ItemSettingsContent, VsCodeSettingsSource, default_settings,
+        ClosePosition, IntoGpui, ItemSettingsContent, VsCodeSettingsSource, default_settings,
         settings_content::LanguageSettingsContent, test_settings,
     };
 
@@ -3849,19 +3848,21 @@ mod tests {
 
     #[test]
     fn test_virtual_font_names_are_resolved() {
-        let system = "System Font";
-        let system_shared = SharedString::new_static(system);
-        for name in VIRTUAL_FONT_NAMES {
-            assert_ne!(
-                gpui::font_name_with_fallbacks(name, system),
-                name,
-                "{name} is listed in VIRTUAL_FONT_NAMES but not resolved by font_name_with_fallbacks"
-            );
-            let name_shared = SharedString::new_static(name);
-            assert_ne!(
-                gpui::font_name_with_fallbacks_shared(&name_shared, &system_shared),
-                &name_shared,
-                "{name} is listed in VIRTUAL_FONT_NAMES but not resolved by font_name_with_fallbacks_shared"
+        let system = SharedString::new_static("System Font");
+        let resolutions = [
+            (".SystemUIFont", "System Font"),
+            (".ZedMono", "Maple Mono NF CN"),
+            (".ZedSans", "Maple Mono NF CN"),
+            ("Zed Plex Mono", "Maple Mono NF CN"),
+            ("Zed Plex Sans", "Maple Mono NF CN"),
+        ];
+        assert_eq!(resolutions.map(|(name, _)| name), VIRTUAL_FONT_NAMES);
+        for (name, expected) in resolutions {
+            let family = FontFamilyName::from(name.to_string()).into_gpui();
+            assert_eq!(
+                gpui::font_name_with_fallbacks_shared(&family, &system).as_str(),
+                expected,
+                "{name}"
             );
         }
     }

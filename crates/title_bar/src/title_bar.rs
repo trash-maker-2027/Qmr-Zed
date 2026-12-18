@@ -5,9 +5,11 @@ use crate::application_menu::ApplicationMenu;
 
 use arrayvec::ArrayVec;
 use path::PathStyle;
+#[cfg(target_os = "macos")]
+pub use platform_title_bar::DraggedWindowTab;
 pub use platform_title_bar::{
-    self, DraggedWindowTab, MergeAllWindows, MoveTabToNewWindow, PlatformTitleBar,
-    ShowNextWindowTab, ShowPreviousWindowTab,
+    self, MergeAllWindows, MoveTabToNewWindow, PlatformTitleBar, ShowNextWindowTab,
+    ShowPreviousWindowTab,
 };
 use project::repo_identity_path;
 

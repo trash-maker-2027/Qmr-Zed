@@ -64,9 +64,9 @@ use gpui::{
     Bounds, ClipboardItem, Context, CursorStyle, Decorations, DragMoveEvent, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior, Hsla, KeyContext, Keystroke,
     ManagedView, MouseButton, PathPromptOptions, Point, PromptButton, PromptLevel, Render,
-    ResizeEdge, Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt, Tiling,
-    WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas, point,
-    relative, size, transparent_black,
+    ResizeEdge, Size, Stateful, Subscription, Task, TaskExt, Tiling, WeakEntity, WindowBounds,
+    WindowHandle, WindowId, WindowOptions, actions, canvas, point, relative, size,
+    transparent_black,
 };
 pub use history_manager::*;
 pub use item::{
@@ -6204,10 +6204,13 @@ impl Workspace {
             title = render_window_title_format(default_template, separator, &context);
         }
 
-        let document_path = active_project_path
-            .as_ref()
-            .and_then(|path| project.absolute_path(path, cx));
-        window.set_document_path(document_path.as_deref());
+        #[cfg(target_os = "macos")]
+        {
+            let document_path = active_project_path
+                .as_ref()
+                .and_then(|path| project.absolute_path(path, cx));
+            window.set_document_path(document_path.as_deref());
+        }
 
         if let Some(last_title) = self.last_window_title.as_ref()
             && &title == last_title
@@ -6215,7 +6218,8 @@ impl Workspace {
             return;
         }
         window.set_window_title(&title);
-        SystemWindowTabController::update_tab_title(
+        #[cfg(target_os = "macos")]
+        gpui::SystemWindowTabController::update_tab_title(
             cx,
             window.window_handle().window_id(),
             SharedString::from(&title),
@@ -6310,14 +6314,15 @@ impl Workspace {
         }
     }
 
-    fn update_window_edited(&mut self, window: &mut Window, cx: &mut App) {
+    fn update_window_edited(&mut self, _window: &mut Window, cx: &mut App) {
         if !self.owns_window_chrome() {
             return;
         }
         let is_edited = self.is_window_edited(cx);
         if is_edited != self.window_edited {
             self.window_edited = is_edited;
-            window.set_window_edited(self.window_edited);
+            #[cfg(target_os = "macos")]
+            _window.set_window_edited(self.window_edited);
         }
     }
 
@@ -6342,6 +6347,7 @@ impl Workspace {
         self.apply_window_title(window, cx);
 
         self.window_edited = self.is_window_edited(cx);
+        #[cfg(target_os = "macos")]
         window.set_window_edited(self.window_edited);
     }
 
@@ -7860,16 +7866,18 @@ impl Workspace {
             return;
         };
         let windows = cx.windows();
-        let next_window =
-            SystemWindowTabController::get_next_tab_group_window(cx, current_window_id).or_else(
-                || {
-                    windows
-                        .iter()
-                        .cycle()
-                        .skip_while(|window| window.window_id() != current_window_id)
-                        .nth(1)
-                },
-            );
+        #[cfg(target_os = "macos")]
+        let group_window =
+            gpui::SystemWindowTabController::get_next_tab_group_window(cx, current_window_id);
+        #[cfg(not(target_os = "macos"))]
+        let group_window = None;
+        let next_window = group_window.or_else(|| {
+            windows
+                .iter()
+                .cycle()
+                .skip_while(|window| window.window_id() != current_window_id)
+                .nth(1)
+        });
 
         if let Some(window) = next_window {
             window
@@ -7883,17 +7891,19 @@ impl Workspace {
             return;
         };
         let windows = cx.windows();
-        let prev_window =
-            SystemWindowTabController::get_prev_tab_group_window(cx, current_window_id).or_else(
-                || {
-                    windows
-                        .iter()
-                        .rev()
-                        .cycle()
-                        .skip_while(|window| window.window_id() != current_window_id)
-                        .nth(1)
-                },
-            );
+        #[cfg(target_os = "macos")]
+        let group_window =
+            gpui::SystemWindowTabController::get_prev_tab_group_window(cx, current_window_id);
+        #[cfg(not(target_os = "macos"))]
+        let group_window = None;
+        let prev_window = group_window.or_else(|| {
+            windows
+                .iter()
+                .rev()
+                .cycle()
+                .skip_while(|window| window.window_id() != current_window_id)
+                .nth(1)
+        });
 
         if let Some(window) = prev_window {
             window

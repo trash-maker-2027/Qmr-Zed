@@ -303,7 +303,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
     let use_system_window_tabs = WorkspaceSettings::get_global(cx).use_system_window_tabs;
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    static APP_ICON: std::sync::LazyLock<Option<std::sync::Arc<image::RgbaImage>>> =
+    static APP_ICON: std::sync::LazyLock<Option<std::sync::Arc<gpui::BgraImage>>> =
         std::sync::LazyLock::new(|| {
             // this shouldn't fail since decode is checked in build.rs
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_icon.png"));
@@ -312,7 +312,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
                     .with_guessed_format()?
                     .decode()?
                     .into();
-                anyhow::Ok(Arc::new(image))
+                anyhow::Ok(Arc::new(gpui::BgraImage::from_rgba(image)?))
             })
             .log_err()
         });
@@ -793,17 +793,16 @@ fn register_actions(
         .register_action(|_, _: &Zoom, window, _| {
             window.zoom_window();
         })
-        .register_action(|_, _: &ToggleFullScreen, window, cx| {
-            let use_simple_fullscreen = PlatformStyle::platform() == PlatformStyle::Mac
-                && (window.is_simple_fullscreen()
-                    || (!window.is_fullscreen()
-                        && WorkspaceSettings::get_global(cx).fullscreen_mode
-                            == settings::FullscreenMode::Simple));
-            if use_simple_fullscreen {
+        .register_action(|_, _: &ToggleFullScreen, window, _cx| {
+            #[cfg(target_os = "macos")]
+            if window.is_simple_fullscreen()
+                || (!window.is_fullscreen()
+                    && WorkspaceSettings::get_global(_cx).fullscreen_mode == settings::FullscreenMode::Simple)
+            {
                 window.toggle_simple_fullscreen();
-            } else {
-                window.toggle_fullscreen();
+                return;
             }
+            window.toggle_fullscreen();
         })
         .register_action(|_, _: &zed_actions::dev::ToggleFpsOverlay, window, _| {
             window.cycle_debug_frame_overlay_mode();
@@ -1279,7 +1278,7 @@ fn open_about_window(cx: &mut App) {
             ReleaseChannel::Stable => include_bytes!("../resources/app-icon.png").as_slice(),
         };
 
-        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+        Arc::new(Image::from_bytes(ImageFormat::PNG, bytes.to_vec()))
     }
 
     struct AboutWindow {
@@ -2507,7 +2506,7 @@ mod tests {
     use extension::ExtensionHostProxy;
     use fs::FakeFs;
     use gpui::{
-        Action, AnyWindowHandle, App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem,
+        Action, AnyWindowHandle, App, AssetSource, BorrowAppContext, MenuItem, Modifiers,
         TestAppContext, UpdateGlobal, VisualTestContext, WindowHandle, actions, point, px,
     };
     use http_client::BlockedHttpClient;
@@ -8023,6 +8022,6 @@ mod tests {
             .expect("expected a View menu")
             .items
             .iter()
-            .any(|item| matches!(item, OwnedMenuItem::Action { name, .. } if name == item_name))
+            .any(|item| matches!(item, MenuItem::Action { name, .. } if name == item_name))
     }
 }

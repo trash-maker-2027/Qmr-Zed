@@ -652,7 +652,7 @@ impl TerminalView {
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.read_only {
@@ -660,7 +660,7 @@ impl TerminalView {
         }
         if self.is_alt_screen(cx) {
             #[cfg(windows)]
-            if window.forward_windows_key() {
+            if _window.forward_windows_key() {
                 return;
             }
             self.terminal.update(cx, |term, cx| {
@@ -670,7 +670,8 @@ impl TerminalView {
                 )
             });
         } else {
-            window.show_character_palette();
+            #[cfg(target_os = "macos")]
+            _window.show_character_palette();
         }
     }
 

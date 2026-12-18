@@ -10,7 +10,7 @@ use editor::{Editor, EditorEvent, MultiBufferOffset, SelectionEffects, scroll::A
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
-    Action, App, AsyncApp, AvailableSpace, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div,
+    Action, App, AsyncApp, AvailableSpace, ClipboardItem, Div,
     Entity, FocusHandle, Focusable, Global, KeyContext, ListState, ReadGlobal as _, Role,
     ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
     WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, container_query, div,
@@ -23,9 +23,7 @@ use project::{Project, ProjectPath, Worktree, WorktreeId};
 use release_channel::ReleaseChannel;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use settings::{
-    IntoGpui, Settings, SettingsContent, SettingsStore, initial_project_settings_content,
-};
+use settings::{Settings, SettingsContent, SettingsStore, initial_project_settings_content};
 use std::{
     any::{Any, TypeId},
     cell::RefCell,
@@ -546,7 +544,7 @@ fn open_settings_editor_with(
             .ui_font_size(cx)
             .into();
 
-        let default_bounds = DEFAULT_ADDITIONAL_WINDOW_SIZE;
+        let default_bounds = gpui::size(px(900.), px(750.));
         let default_rem_size = 16.0;
         let scale_factor = current_rem_size / default_rem_size;
         let scaled_bounds: gpui::Size<Pixels> = default_bounds.map(|axis| axis * scale_factor);
@@ -4961,7 +4959,10 @@ fn render_font_picker(
         .value
         .as_ref()
         .cloned()
-        .map_or_else(|| SharedString::default(), |value| value.into_gpui());
+        .map_or_else(
+            || SharedString::default(),
+            |value| SharedString::from(value.0),
+        );
 
     let handle = ui::PopoverMenuHandle::default();
     PopoverMenu::new("font-picker")

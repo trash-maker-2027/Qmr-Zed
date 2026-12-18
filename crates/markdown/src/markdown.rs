@@ -18,7 +18,6 @@ pub use path_range::{LineCol, PathWithRange};
 use settings::Settings as _;
 use smallvec::SmallVec;
 use theme_settings::ThemeSettings;
-use util::maybe;
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -2525,8 +2524,9 @@ impl MarkdownElement {
                 let font_size = text_style.font_size.to_pixels(window.rem_size());
                 let text_system = window.text_system();
                 let em_width = text_system
-                    .em_width(font_id, font_size)
-                    .unwrap_or_else(|_| text_system.em_layout_width(font_id, font_size));
+                    .typographic_bounds(font_id, font_size, 'm')
+                    .map(|bounds| bounds.size.width)
+                    .unwrap_or_else(|_| text_system.layout_width(font_id, font_size, 'm'));
                 window.request_autoscroll(Bounds::from_corners(
                     point(position.x - 3. * em_width, position.y - 3. * line_height),
                     point(position.x + 3. * em_width, position.y + 3. * line_height),
@@ -4752,54 +4752,9 @@ impl RenderedLine {
     }
 
     fn source_index_for_position(&self, position: Point<Pixels>) -> Result<usize, usize> {
-        let adjusted_position = maybe!({
-            if self.text_align == TextAlign::Left {
-                return None;
-            }
-
-            let Some(wrapped_line) = self.layout.line_layout_for_index(0) else {
-                return None;
-            };
-
-            let bounds = self.layout.bounds();
-            let line_height = self.layout.line_height();
-            let relative_y = (position.y - bounds.top()).max(px(0.));
-            let wrapped_row_ix = (relative_y / line_height) as usize;
-            let boundaries = wrapped_line.wrap_boundaries();
-
-            let segment_start_x = if wrapped_row_ix == 0 {
-                px(0.)
-            } else {
-                boundaries
-                    .get(wrapped_row_ix - 1)
-                    .map(|b| {
-                        wrapped_line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix]
-                            .position
-                            .x
-                    })
-                    .unwrap_or(px(0.))
-            };
-            let segment_end_x = boundaries
-                .get(wrapped_row_ix)
-                .map(|b| {
-                    wrapped_line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix]
-                        .position
-                        .x
-                })
-                .unwrap_or(wrapped_line.unwrapped_layout.width);
-
-            let alignment_offset = self.alignment_offset_for_segment(
-                bounds.size.width,
-                segment_start_x,
-                segment_end_x,
-            );
-            Some(point(position.x - alignment_offset, position.y))
-        })
-        .unwrap_or(position);
-
         let line_rendered_index;
         let out_of_bounds;
-        match self.layout.index_for_position(adjusted_position) {
+        match self.layout.index_for_position(position) {
             Ok(ix) => {
                 line_rendered_index = ix;
                 out_of_bounds = false;
