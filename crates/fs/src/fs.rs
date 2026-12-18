@@ -572,8 +572,6 @@ impl FileHandle for std::fs::File {
     }
 }
 
-pub struct RealWatcher {}
-
 impl RealFs {
     pub fn new(git_binary_path: Option<PathBuf>, executor: BackgroundExecutor) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
@@ -1472,17 +1470,6 @@ impl Fs for RealFs {
         rx.await.expect("Restore all never panics")?;
         self.trash.lock().remove(trash_id);
         Ok(restored_item_path)
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-impl Watcher for RealWatcher {
-    fn add(&self, _: &Path) -> Result<()> {
-        Ok(())
-    }
-
-    fn remove(&self, _: &Path) -> Result<()> {
-        Ok(())
     }
 }
 

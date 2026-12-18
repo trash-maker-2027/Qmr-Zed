@@ -1486,10 +1486,6 @@ impl ParsedMarkdown {
         &self.events
     }
 
-    pub fn root_block_starts(&self) -> &Arc<[usize]> {
-        &self.root_block_starts
-    }
-
     fn non_rendered_source_ranges(&self) -> Vec<Range<usize>> {
         let mut ranges = Vec::new();
         let mut active_link = None;
