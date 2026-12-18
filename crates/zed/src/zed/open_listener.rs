@@ -190,7 +190,7 @@ impl OpenRequest {
 
     fn parse_git_clone_url(&mut self, clone_path: &str) -> Result<()> {
         // Format: /?repo=<url> or ?repo=<url>
-        let clone_path = clone_path.strip_prefix('/').unwrap_or(clone_path);
+        let clone_path = clone_path.trim_prefix('/');
 
         let query = clone_path
             .strip_prefix('?')
