@@ -260,9 +260,9 @@ impl Render for TitleBar {
                 .id("title-bar-items")
                 .min_w_0()
                 .mr_2()
-                // Block the native title bar drag region here, not on each button:
-                // wheel events over the buttons still need to reach this scroll container.
-                .occlude()
+                // Windows tests the entire hit stack for title bar drags. Stop it here
+                // so wheel events over the buttons still reach the scroll container.
+                .when(cfg!(windows), |items| items.occlude())
                 .overflow_x_scroll()
                 .track_scroll(&self.items_scroll)
                 .h_full()
@@ -874,7 +874,9 @@ mod tests {
                 cx,
             )
         });
-        assert!(!result.propagate, "menu press reached the native title bar");
+        if cfg!(windows) {
+            assert!(!result.propagate, "menu press reached the native title bar");
+        }
         cx.run_until_parked();
         assert_eq!(pressed(cx), [true, false]);
         cx.simulate_mouse_up(file, MouseButton::Left, Modifiers::none());
