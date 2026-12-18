@@ -25,8 +25,8 @@ remote projects are evaluated separately.
 Restricted Mode prevents project settings from being applied and project
 language servers from being installed or started. Global tools can still run.
 
-Trusting the worktree does not install extensions or grant them background
-network access. [One-time extension approvals](./extensions/capabilities.md)
+Trusting the worktree does not install extensions. Installed extensions can
+make HTTP requests regardless of worktree trust. [One-time extension approvals](./extensions/capabilities.md)
 are separate from worktree trust.
 
 ## Configuring broad worktree trust

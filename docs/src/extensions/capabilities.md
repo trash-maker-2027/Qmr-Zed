@@ -1,18 +1,20 @@
 ---
 title: Extension Capabilities
-description: "Restrict extension capabilities and review individual requests for network access or external tools."
+description: "Restrict extension capabilities and review requests to run external tools."
 ---
 
 # Extension Capabilities
 
 QMR Zed supports the upstream Zed extension API's capability declarations.
-A capability limits what an extension can request. It does not give the
-extension permission to access the network in the background.
+Extensions can make HTTP requests, look up GitHub releases and download
+files without a prompt. The `download_file` API still checks the allowed
+host and path and restricts writes to the extension's work directory.
+The download rules don't restrict general HTTP requests.
 
 ## One-time approvals
 
-The host asks before an extension uses its HTTP, release lookup or download
-APIs, performs a managed npm operation, or starts an external program.
+The host asks before an extension performs a managed npm operation or
+starts an external program.
 The first npm request can also require a separate Node.js version check, even
 when reading a local package's metadata. A version manager can download a
 runtime when invoked with `--version`. Refusing that check stops the request.

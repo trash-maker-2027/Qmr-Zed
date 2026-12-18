@@ -41,9 +41,9 @@ changes send filters to the registry. Choose **Installed** to return to local
 search. Installing, checking versions, or upgrading an extension contacts the
 registry and may download files from another host.
 
-Installed extensions need your approval to use the editor's HTTP and download
-APIs, perform managed npm operations, or launch external programs. These
-approvals apply to one operation, which may include HTTP redirects. An approved
+Installed extensions can make HTTP requests, follow redirects, look up GitHub
+releases and download files without asking first. Each managed npm operation
+or external program launch still needs your approval. An approved
 external program, such as a language server, runs independently and can make
 its own network requests. Even `node --version` can trigger a download if you
 use a version manager, so extensions need permission to run that check. Only

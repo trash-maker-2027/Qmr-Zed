@@ -371,11 +371,7 @@ impl http_client::Host for WasmState {
         maybe!(async {
             let url = &request.url;
             let request = convert_request(&request)?;
-            let mut response = self
-                .authorized_http_client(url)
-                .await?
-                .send(request)
-                .await?;
+            let mut response = self.host.http_client_for_url(url)?.send(request).await?;
 
             if response.status().is_client_error() || response.status().is_server_error() {
                 bail!("failed to fetch '{url}': status code {}", response.status())
@@ -391,7 +387,7 @@ impl http_client::Host for WasmState {
         request: http_client::HttpRequest,
     ) -> wasmtime::Result<Result<Resource<ExtensionHttpResponseStream>, String>> {
         maybe!(async {
-            let client = self.authorized_http_client(&request.url).await?;
+            let client = self.host.http_client_for_url(&request.url)?;
             let response = client.send(convert_request(&request)?).await?;
             let stream = Arc::new(Mutex::new(response));
             let resource = self.table.push(stream)?;
@@ -618,7 +614,7 @@ mod network_tests {
     };
 
     #[gpui::test]
-    async fn extension_requests_need_separate_approvals(cx: &mut TestAppContext) {
+    async fn extension_http_requests_do_not_prompt(cx: &mut TestAppContext) {
         let sends = Arc::new(AtomicUsize::new(0));
         let client = ::http_client::FakeHttpClient::create({
             let sends = sends.clone();
@@ -627,7 +623,6 @@ mod network_tests {
                 async { Ok(::http_client::Response::new(AsyncBody::empty())) }
             }
         });
-        let allow = Rc::new(Cell::new(false));
         let approvals = Rc::new(Cell::new(0));
         let host = cx.update(|cx| {
             let settings = ::settings::SettingsStore::test(cx);
@@ -636,22 +631,10 @@ mod network_tests {
             extension::init(cx);
             gpui_tokio::init(cx);
             let store = cx.new(|_| {
-                let allow = allow.clone();
                 let approvals = approvals.clone();
-                ManagedResourceStore::new(Default::default(), move |request, _| {
-                    assert!(!request.can_remember());
-                    let summary = request.summary().to_string();
-                    assert!(
-                        summary.contains("test-extension")
-                            && summary.contains("https://example.com")
-                    );
-                    assert!(!summary.contains("secret"));
+                ManagedResourceStore::new(Default::default(), move |_, _| {
                     approvals.set(approvals.get() + 1);
-                    Task::ready(if allow.get() {
-                        ResourcePermission::Allowed
-                    } else {
-                        ResourcePermission::Denied
-                    })
+                    Task::ready(ResourcePermission::Denied)
                 })
             });
             WasmHost::new(
@@ -684,29 +667,29 @@ mod network_tests {
             body: None,
             redirect_policy: http_client::RedirectPolicy::NoFollow,
         };
+        let mut invalid = request();
+        invalid.url = "file:///secret".into();
         assert!(
-            http_client::Host::fetch(&mut state, request())
+            http_client::Host::fetch(&mut state, invalid)
                 .await
                 .expect("fetch")
                 .is_err()
         );
         assert_eq!(sends.load(Ordering::SeqCst), 0);
-        allow.set(true);
         assert!(
             http_client::Host::fetch(&mut state, request())
                 .await
                 .expect("fetch")
                 .is_ok()
         );
-        allow.set(false);
         assert!(
             http_client::Host::fetch_stream(&mut state, request())
                 .await
                 .expect("stream")
-                .is_err()
+                .is_ok()
         );
-        assert_eq!(sends.load(Ordering::SeqCst), 1);
-        assert_eq!(approvals.get(), 3);
+        assert_eq!(sends.load(Ordering::SeqCst), 2);
+        assert_eq!(approvals.get(), 0);
     }
 }
 
@@ -1079,8 +1062,7 @@ impl github::Host for WasmState {
                 &repo,
                 options.require_assets,
                 options.pre_release,
-                self.authorized_http_client("https://api.github.com")
-                    .await?,
+                self.host.http_client.clone(),
             )
             .await?;
             Ok(release.into())
@@ -1098,8 +1080,7 @@ impl github::Host for WasmState {
             let release = ::github_releases::get_release_by_tag_name(
                 &repo,
                 &tag,
-                self.authorized_http_client("https://api.github.com")
-                    .await?,
+                self.host.http_client.clone(),
             )
             .await?;
             Ok(release.into())
@@ -1286,8 +1267,8 @@ impl ExtensionImports for WasmState {
                 .await?;
 
             let mut response = self
-                .authorized_http_client(&url)
-                .await?
+                .host
+                .http_client_for_url(&url)?
                 .get(&url, Default::default(), true)
                 .await
                 .context("downloading release")?;

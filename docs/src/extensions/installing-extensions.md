@@ -43,9 +43,9 @@ container configurations don't trigger installation.
 
 ## Running extensions
 
-An installed extension can request access to a download, an HTTP endpoint, a
-managed npm operation, or an external program. Review each request. Approving
-one operation doesn't grant ongoing access. Once launched, an external
+Installed extensions can make HTTP requests and download files without
+prompting. Review each request to perform a managed npm operation or run
+an external program. Approval applies only once. Once launched, an external
 program can make its own network requests. See
 [Capabilities](./capabilities.md) and [Privacy and network access](../privacy.md).
 

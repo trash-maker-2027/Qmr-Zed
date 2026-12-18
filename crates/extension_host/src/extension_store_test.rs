@@ -1227,25 +1227,15 @@ async fn test_extension_store_with_test_extension(cx: &mut TestAppContext) {
         expected_binary_contents
     );
     assert_eq!(language_server_version.lock().http_request_count, 2);
-    use managed_resources::ExtensionOperation::{Network, RunCommand};
+    use managed_resources::ExtensionOperation::RunCommand;
     let expected_launch = RunCommand {
         program: expected_server_path.to_string_lossy().into_owned(),
         args: vec!["lsp".to_string()],
     };
     {
         let requests = std::mem::take(&mut *approvals.lock());
-        assert!(matches!(requests.first(), Some(RunCommand { .. })));
-        assert_eq!(
-            &requests[1..],
-            &[
-                Network {
-                    origin: "https://api.github.com".into()
-                },
-                Network {
-                    origin: "https://fake-download.example.com".into()
-                },
-                expected_launch.clone(),
-            ]
+        assert!(
+            matches!(requests.as_slice(), [RunCommand { .. }, launch] if *launch == expected_launch)
         );
     }
     assert_eq!(

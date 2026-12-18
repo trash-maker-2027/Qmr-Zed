@@ -695,6 +695,15 @@ impl WasmHost {
         Ok(ctx.build())
     }
 
+    fn http_client_for_url(&self, url: &str) -> Result<&dyn HttpClient> {
+        let url = url::Url::parse(url)?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "expected an HTTP(S) URL"
+        );
+        Ok(self.http_client.as_ref())
+    }
+
     pub async fn writeable_path_from_extension(
         &self,
         id: &Arc<str>,
@@ -892,20 +901,6 @@ impl WasmState {
             bail!("extension operation was not approved");
         }
         Ok(())
-    }
-
-    async fn authorized_http_client(&mut self, url: &str) -> Result<Arc<dyn HttpClient>> {
-        let url = url::Url::parse(url)?;
-        anyhow::ensure!(
-            matches!(url.scheme(), "http" | "https"),
-            "expected an HTTP(S) URL"
-        );
-        // The approval UI must never display query parameters or embedded credentials.
-        self.authorize(ExtensionOperation::Network {
-            origin: url.origin().ascii_serialization(),
-        })
-        .await?;
-        Ok(self.host.http_client.clone())
     }
 
     async fn authorize_program(&mut self, program: &str, args: &[String]) -> Result<()> {
