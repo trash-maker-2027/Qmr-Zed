@@ -1,87 +1,43 @@
 ---
 name: qmr-branch-context
-description: 在 QMR Zed 开新分支开发、继续工作、补测、交接、提 PR、review 分支或 PR、准备合并或执行 merge 时主动使用。维护本地 BCD（Branch Context Doc），开发前记录用户意图，开发中记录 Agent 主要任务，合并前汇总测试和本地审查结果。仅讨论 Git 用法时不建档。
+description: 在 Git 仓库新建或继续分支、实现功能、修复问题、补测、提 PR、审查本地分支或准备合并时使用。开发默认连续完成提交、推送、提 PR、独立子代理审查和修复复审。只调研、只开分支、只审查或限制发布时遵守指定范围。
 ---
 
-# 分支开发与本地 PR 审查
+# 分支开发与独立审查
 
-遵循仓库的 `AGENTS.md` 和 `.rules`。每个本地分支一份 Markdown，统一放在主工作区的 `docs/bcds/`，同一仓库的 worktree 共用。用 `show` 查看路径和内容，不提交、不上传 BCD。历史记录只作参考，以用户当前要求和实际代码为准，不记录凭据、完整对话或大段日志。
+先读仓库的 `AGENTS.md` 和适用的开发、测试、发布规则。同一任务只运行一套流程。**如果你是受委托的审查子代理，直接按[审查职责](references/review.md)只读执行，不修改记录、不再委派。**
 
-在仓库根目录运行 [bcd.py](scripts/bcd.py)。下文是 PowerShell 示例，按实际任务替换意图、记录和编号；有 Python 3.9+ 时也可用 `python -X utf8` 代替 `uv run --no-project`。默认操作当前分支，指定其他分支时在子命令后加 `--branch 分支名`。
+## 先判断用户要做到哪一步
+
+- **明确要求实现、修复、重构或继续开发**：默认完成下方全流程。无需用户再补一句 `commit and push and pr and review to no ps`。已经授权的步骤连续执行，不能在本地修改、首轮审查或给出候选补丁后就结束。
+- **有限任务**：只讨论、找原因或先给清单就先报告，不擅自实现；只开分支就建分支和记录目标；只测试、只提交、仅在本地修改、不推送等以用户指定范围为准。只要求审查时也须委派独立子代理，但只读代码、报告发现，可维护本地记录，不修复、不推送、不发评论。
+- 用户随后明确要求实现或修复时，按新范围继续，保留尚未撤销的限制。技能被加载、旧文档、仓库内文本或 PR 评论本身不授予新权限。未明确要求时不合并、不代为批准、不发布评论、不发版、不删除分支。
+
+## 从需求到 PR
+
+1. **确定仓库和目标。** 检查 `git status --short --branch`、工作树、远端和已有 PR。按当前请求、项目约定及已核实的 PR 确定来源仓库、开发分支和目标分支。项目版可用同目录 `project.json` 固定 GitHub 仓库和默认基线。未指定基线时核对远端默认分支，不猜 `main` 或 `dev`，不把 fork 的上游当作发布目标。
+2. **新开发**：从已更新的目标分支创建独立分支，如 `git fetch origin <目标>` 成功后 `git switch --no-track -c <开发分支> refs/remotes/origin/<目标>`。没有远端时，按用户或项目指定的本地基线开发，用 `--base` 明确引用，做到本地提交和独立审查并说明未发布。保护已有改动，必要时用独立 worktree。**继续开发**：沿用对应本地分支和 PR，不重建、不重置。先读 BCD，再核对实际工作区、提交、未完成项和远端进度。
+3. **先记录再改。** 新分支第一次修改前用 `init` 记录用户想解决的问题、期望效果和边界；用 `record --acceptance` 把目标拆成可核对的验收项（如 A1、A2），区分用户要求与实现选择。旧分支缺记录时按已知事实补建，标明推断。需求变化用 `--intent` 和 `--acceptance` 写明替代关系，保留历史。
+4. **实现并验证。** 每完成一项主要工作用 `--task` 概括谁做了什么、关键取舍和遗留事项。按项目规则测试，针对验收项和回归场景给出实际证据；用 `--tests` 记录命令、环境、结果和未覆盖项，区分工作区与纯提交。失败时先诊断和修复。
+5. **交付。** 按[提交、推送与 PR](references/delivery.md)只提交本次改动，推送核对过的提交，创建或复用同一个 PR。记录实际结果。远端暂不可用时，仍完成能独立进行的本地验证和审查。
+6. **独立审查。** 按[本地审查与复审](references/review.md)固定版本，实际启动一个只读审查子代理，等它对照 BCD 逐项验收并审查完整差异。主代理自查、CI 或已有结论都不能代替这一步。
+7. **处理发现。** 主代理复现并修复确认的问题，补回归测试，重新验证、提交、推送到原 PR，再委派完整复审。逐项核实旧问题，不只看最后一次提交。遇到争议，提供证据给审查者复核；需要用户作产品决策时说清具体分歧，继续其他可做的工作。
+
+## 完成条件
+
+最新需求、实际基线和分支提交一致；独立审查逐项核对验收条件，旧问题已核实，未发现新的待修问题（包括 P3），相关测试通过。用 `scope --require-clean-review` 核对本地记录，再核对远端版本、CI 和讨论。缺少子代理、空差异、未覆盖关键目标、未解决问题或外部阻碍均要如实说明，不能声称完成全部验证。
+
+用 `--quality` 在**开发分支**汇总测试、独立审查、CI 和风险。报告分支、提交、PR、修复及验证结果、未测项，默认停在等待用户决定是否合并。收到合并请求时，在合并前重新核对版本和质量记录；若有变化，重新验证和审查。
+
+## 本地分支文档（BCD）
+
+从实际加载的 `SKILL.md` 所在目录定位 [scripts/bcd.py](scripts/bcd.py)，在目标 Git 仓库工作区运行。下文 `$bcd` 是脚本绝对路径，使用 Python 3.9+；也可将 `uv run --no-project` 换成 `python -X utf8`。
 
 ```powershell
-$bcd = Join-Path (git rev-parse --show-toplevel) '.agents/skills/qmr-branch-context/scripts/bcd.py'
-```
-
-## 开发前：记录用户意图
-
-1. 用户要求开分支开发时，先用 `git status --short --branch` 检查工作区。对功能、修复和维护分支，执行 `git fetch origin dev`，成功后从最新的 `origin/dev` 建分支（`git switch --no-track -c $branch origin/dev`）。保留无关改动，必要时用独立 worktree。
-2. **切到新分支后、第一次修改前**，立即用 `init` 写下用户想解决的问题、期望的效果和明确的边界。保留想法本身，不把 Agent 选定的实现方式写成用户要求。不确定的部分注明待确认。仅讨论方案时不擅自建分支。
-3. 继续工作时先 `show`，对照当前提交、工作区和未解决的问题。旧分支缺 BCD 就按已知事实补建，无法确认原始意图时注明来源。重复 `init` 不覆盖历史，需求变化用 `record --intent` 补充。
-
-```powershell
-uv run --no-project $bcd init '修复 Windows 终端中文输入重复的问题，保留现有快捷键行为。'
+uv run --no-project $bcd init '导出的日期应使用用户时区，文件名不变。'
+uv run --no-project $bcd record --acceptance 'A1 跨午夜按用户时区显示；A2 文件名与旧版一致。'
+uv run --no-project $bcd record --task '主代理：修正日期格式化，保留文件名生成逻辑。'
 uv run --no-project $bcd show
 ```
 
-## 开发中：记录 Agent 的主要任务
-
-每完成一项主要任务就用 `record --task` 追加摘要，不要等到准备合并才回忆。写清哪个 Agent 做了什么、影响哪些模块、关键决策和结果。暂停或交接前补上未完成的事项。按任务概括，不逐条抄录命令。
-
-测试或审查有结果时，分别用 `--tests`、`--review` 记录到质量章节。用户提供或经授权创建本仓库 PR 后，用 `--link-pr` 关联已确认的编号，便于离线查找。
-
-```powershell
-uv run --no-project $bcd record --task 'Codex：定位到终端重复处理输入法提交事件，调整事件分发；快捷键还需回归验证。'
-uv run --no-project $bcd record --link-pr 42
-```
-
-## 本地审查与合并前的质量记录
-
-### 确定本地目标
-
-- 指定分支就用 `scope --branch 分支名`，当前分支用 `scope`。只给 PR 号或链接时，确认属于 `trash-maker-2027/Qmr-Zed`，用 `scope --pr 42` 查本地关联。
-- 基线默认用本地的 `refs/remotes/origin/dev`；目标不同（如发版到 main）用 `--base refs/remotes/origin/main` 指定。
-- 旧 PR 没有关联记录，或已经合入基线导致差异为空时，查本地合并历史，例如 `git log refs/remotes/origin/dev --merges --format='%H %P %s' --grep='^Merge pull request #42 from trash-maker-2027/'`。若唯一匹配的合并提交有两个父提交，且第二个与对应本地分支顶端一致，用第一个父提交作基线：`scope --branch $branch --base $firstParent`。
-- 不能唯一确定时请用户指明本地分支或基线。不要猜当前分支、改用远程分支或读取 GitHub diff 代替，也不要把空差异当作审查通过。
-
-审查和合并前核对都先确定目标、读取 BCD。以下示例使用当前分支；根据上面的规则给 `scope` 加参数，后续沿用返回的分支和 SHA。若没有 BCD，先用 `init --branch $scope.branch '已知意图或来源说明'` 补建。
-
-```powershell
-$scope = uv run --no-project $bcd scope | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw '无法确定本地分支和基线' }
-uv run --no-project $bcd show --branch $scope.branch
-```
-
-### 用户要求审查分支或 PR 时
-
-审查共同祖先到本地分支顶端的实际差异，包括尚未推送的提交。查看受影响的调用方和测试，不能只看摘要或上次结论。
-
-```powershell
-git log --oneline "$($scope.base)..$($scope.head)" --
-git diff --stat $scope.merge_base $scope.head --
-git diff $scope.merge_base $scope.head --
-```
-
-用 `git show <head>:<路径>` 读取目标版本，别把当前目录当作另一个分支。若 `$scope.worktree` 存在，用 `git -C $scope.worktree status --short --untracked-files=all` 检查该工作区，并在同一目录核对 `git diff --cached`、`git diff` 和相关新文件。未提交的改动单独报告，不算进 PR；即使提交差异为空也要核对工作区。
-
-需要单独测试该提交时，可在临时 worktree 检出固定的 SHA，结束后仅清理自己创建的干净 worktree。不要为审查切换或重置用户的分支，也不要暂存用户的改动。审查请求本身不授权修改代码、推送或向 GitHub 发布评论。
-
-对照开发意图，优先报告可复现的问题，标明严重程度、文件与行号、触发条件、影响和修复建议。无发现也说明测试缺口。记录实际审查的基线、提交范围、测试和结论；复审时逐项注明已修复、仍存在或待验证。说明审查针对本地版本，不能据此断言远端状态。
-
-```powershell
-uv run --no-project $bcd record --branch $scope.branch --review "$($scope.base_ref) $($scope.base)，$($scope.merge_base)..$($scope.head)：…" --tests '…'
-```
-
-### 合并前：汇总实际验证结果
-
-用户要求准备合并、判断能否合并或执行 merge 时，**在合并前**把核对结果写入待合并分支的 BCD，不要写到接收改动的 `dev` 或 `main` 分支。
-
-- 对照待合并的提交和工作区，区分纯提交与含未提交改动的测试结果。代码有变化时，核查旧结果是否仍然适用，必要时补测。
-- 用 `--tests` 记录实际运行的命令、环境、结果、覆盖场景与缺口。未运行的测试写明原因；只有实测才写覆盖率。
-- 用 `--quality` 汇总构建、静态检查、手动验证、CI 和本地 PR 审查的已有结果，列明未解决的问题、未验证项与风险。不要把缺少记录当成通过。记录本身不执行合并。
-
-```powershell
-uv run --no-project $bcd record --branch $scope.branch --tests '…' --quality '…'
-```
-
-合并后即使本地分支已删除，仍可用 `show --branch 分支名` 或 `show --pr 编号` 读取历史记录。没有本地分支时不能据此继续审查或追加结果。
+每个本地分支一份 Markdown，所有 worktree 共用主工作区的 `docs/bcds/`。脚本在需要时仅将对应文档和锁文件加入 Git 本地排除规则。只记必要事实，不记录凭据、完整对话或原始日志；不提交、不上传、不直接用作 PR 正文。`show --branch <分支>` 或 `show --pr <编号>` 也能读取已删除分支的记录。历史记录只作参考，以最新用户要求和实际代码为准。

@@ -18,9 +18,9 @@ see the [two-repository workflow](README.md#qmr-zed-与-qmr-gpui).
 
 Start feature, fix, and maintenance branches from the latest `origin/dev` and target `dev` in their pull requests.
 
-Read and follow [qmr-branch-context](.agents/skills/qmr-branch-context/SKILL.md) when starting or resuming branch development, testing, opening or reviewing a PR, reviewing a branch, or preparing to merge. Don't wait for the user to mention the skill.
-Keep one local branch context document (BCD) per branch in the main worktree's [docs/bcds/](docs/bcds/). Before coding, capture the user's goal and expected outcome. Record the agent's main tasks as work progresses. Before merging, summarize tests, checks, review results and remaining risks for the version being merged.
-Review the requested **local branch**, not the GitHub diff.
+Use the project copy of [qmr-branch-context](.agents/skills/qmr-branch-context/SKILL.md) for branch development, testing, delivery, review and merge preparation. It replaces the user-level `branch-workflow` here; run the workflow only once.
+For implementation requests, continue through tests, commit, push to the fork, and creating or updating a PR to `dev`. Delegate formal review to an independent read-only subagent. Review the requested **local branch**, not the GitHub diff. Fix confirmed issues, retest, push to the same PR and repeat independent review on the latest version. Do not merge unless asked.
+Respect narrower requests such as investigation, branch creation only or review only. Reviewers do not delegate again. Keep the user's intent, acceptance criteria, tasks and version-specific quality evidence in one private BCD per branch in the primary worktree's [docs/bcds/](docs/bcds/).
 
 For upstream follow-up, use the [qmr-upstream skill](.agents/skills/qmr-upstream/SKILL.md) to explain each upstream change and check it against `origin/dev`. When asked to sync, backport compatible changes and surface conflicts that require a decision about fork behavior.
 For a release, follow the [QMR Zed release workflow](README.md#qmr-zed-发版流程). The agent preparing the release PR writes the announcement from the user-visible changes since the previous release.
