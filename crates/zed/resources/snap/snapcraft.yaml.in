@@ -1,6 +1,6 @@
 name: qmrzed
 title: QMR Zed
-base: core24
+base: core26
 version: "$RELEASE_VERSION"
 summary: QMR Zed code editor
 description: |
@@ -31,12 +31,68 @@ parts:
       # snapcraft has a lint that this is unused, but without it QMR Zed exits with
       # "NoWaylandLib" when run with Wayland.
       - libwayland-client0
+      # QMR Zed fails to start with "error while loading shared libraries:
+      # libX11-xcb.so.1" without this.
+      - libx11-xcb1
       - libxcb1
       - libxkbcommon-x11-0
       - libxkbcommon0
+      # Ship the entire Mesa stack under enable-patchelf so QMR Zed never mixes
+      # snap and host Mesa builds (zed#68017) and keeps lavapipe available in
+      # containers/headless hosts. Keeping these under enable-patchelf (rather
+      # than a no-patchelf part) gives them RPATHs into the snap/base instead
+      # of falling back to the host linker cache.
+      - libegl1
+      - libegl-mesa0
+      - libglx-mesa0
+      - libgl1
+      - libgbm1
+      - mesa-libgallium
+      - libgl1-mesa-dri
+      # Mesa's Vulkan drivers (RADV, lavapipe, ...) for the renderer wgpu
+      # actually uses.
+      - mesa-vulkan-drivers
 
     build-attributes:
       - enable-patchelf
+
+    build-packages:
+      - gcc
+      - patchelf
+
+    override-build: |
+      craftctl default
+      libdir="$CRAFT_PART_INSTALL/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR"
+      # snapcraft's patchelf pass points the bundled Vulkan loader's RPATH at
+      # the base runtime instead of the directory it lives in, so the loader
+      # cannot find the ICD libraries staged next to it: it dlopens them by the
+      # bare sonames in their manifests, and DF_1_NODEFLIB stops it from
+      # falling back to /etc/ld.so.cache. Prepending $ORIGIN keeps the bundled
+      # ICDs reachable without LD_LIBRARY_PATH, which a classic snap should not
+      # set (see the classic confinement documentation).
+      loader="$libdir/libvulkan.so.1"
+      test -e "$loader"
+      old_rpath=$(patchelf --print-rpath "$loader")
+      patchelf --force-rpath \
+          --set-rpath "\$ORIGIN${old_rpath:+:$old_rpath}" "$loader"
+
+      # Build the getenv shim (maps QMR_ZED_SNAP_* to the names Mesa, glvnd and
+      # libvulkan read), attach it as a DT_NEEDED of qmrzed-editor.real only
+      # (deliberately not LD_PRELOAD, which child processes would inherit), and
+      # install the launcher at usr/libexec/qmrzed-editor.
+      gcc -shared -fPIC -O2 -Wall -Wextra \
+          -o "$libdir/libzed_snap_env.so" \
+          "$CRAFT_PROJECT_DIR/crates/zed/resources/snap/zed_snap_env.c" -ldl
+
+      # The dump plugin has not applied `organize` yet at this point, so the
+      # binary is still top-level libexec/; older snapcraft versions apply it
+      # here, hence the second path.
+      editor="$CRAFT_PART_INSTALL/libexec/qmrzed-editor"
+      [ -e "$editor" ] || editor="$CRAFT_PART_INSTALL/usr/libexec/qmrzed-editor"
+      test -e "$editor"
+      patchelf --add-needed libzed_snap_env.so "$editor"
+      mv "$editor" "$editor.real"
+      install -Dm755 "$CRAFT_PROJECT_DIR/crates/zed/resources/snap/zed-launch" "$editor"
 
     prime:
       # Omit unneeded files from the tarball
