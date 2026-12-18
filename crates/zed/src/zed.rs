@@ -5787,6 +5787,7 @@ mod tests {
                 "git_panel",
                 "git_picker",
                 "go_to_line",
+                "gpui", // Canonical names for NoAction and Unbind.
                 "highlights_tree_view",
                 "icon_theme_selector",
                 "image_viewer",
