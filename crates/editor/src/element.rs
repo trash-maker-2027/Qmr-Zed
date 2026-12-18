@@ -9,11 +9,11 @@ pub(crate) use header::{header_jump_data, render_buffer_header};
 use crate::{
     BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
     ConflictsOurs, ConflictsOursMarker, ConflictsOuter, ConflictsTheirs, ConflictsTheirsMarker,
-    ContextMenuPlacement, CursorShape, CustomBlockId, DisplayDiffHunk, DisplayPoint, DisplayRow,
-    Editor, EditorMode, EditorSettings, EditorSnapshot, EditorStyle, FILE_HEADER_HEIGHT,
-    FocusedBlock, GutterDimensions, HalfPageDown, HalfPageUp, HandleInput, InlayHintRefreshReason,
-    LineDown, LineHighlight, LineUp, MAX_LINE_LEN, MINIMAP_FONT_SIZE, PageDown, PageUp, Point,
-    RowExt, RowRangeExt, Selection, SelectionDragState, SizingBehavior, SoftWrap, ToPoint,
+    CursorShape, CustomBlockId, DisplayDiffHunk, DisplayPoint, DisplayRow, Editor, EditorMode,
+    EditorSettings, EditorSnapshot, EditorStyle, FILE_HEADER_HEIGHT, FocusedBlock,
+    GutterDimensions, HalfPageDown, HalfPageUp, HandleInput, InlayHintRefreshReason, LineDown,
+    LineHighlight, LineUp, MAX_LINE_LEN, MINIMAP_FONT_SIZE, PageDown, PageUp, Point, RowExt,
+    RowRangeExt, Selection, SelectionDragState, SizingBehavior, SoftWrap, ToPoint,
     code_context_menus::{CodeActionsMenu, MENU_ASIDE_MAX_WIDTH, MENU_ASIDE_MIN_WIDTH, MENU_GAP},
     column_pixels,
     cursor_animation::{CursorViewport, LogicalCursorPosition, animated_corners_overlap_target},
@@ -3726,39 +3726,13 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<ContextMenuLayout> {
-        let mut min_menu_height = Pixels::ZERO;
-        let mut max_menu_height = Pixels::ZERO;
-        let height_above_menu = Pixels::ZERO;
-        let height_below_menu = Pixels::ZERO;
-
-        let mut context_menu_visible = false;
-        let context_menu_placement;
-
+        let editor = self.editor.read(cx);
+        if !editor.context_menu_visible()
+            || !matches!(
+                editor.context_menu_origin(),
+                Some(crate::ContextMenuOrigin::Cursor)
+            )
         {
-            let editor = self.editor.read(cx);
-
-            if editor.context_menu_visible()
-                && let Some(crate::ContextMenuOrigin::Cursor) = editor.context_menu_origin()
-            {
-                let (min_height_in_lines, max_height_in_lines) = editor
-                    .context_menu_options
-                    .as_ref()
-                    .map_or((3, 12), |options| {
-                        (options.min_entries_visible, options.max_entries_visible)
-                    });
-
-                min_menu_height += line_height * min_height_in_lines as f32 + POPOVER_Y_PADDING;
-                max_menu_height += line_height * max_height_in_lines as f32 + POPOVER_Y_PADDING;
-                context_menu_visible = true;
-            }
-            context_menu_placement = editor
-                .context_menu_options
-                .as_ref()
-                .and_then(|options| options.placement.clone());
-        }
-
-        let visible = context_menu_visible;
-        if !visible {
             return None;
         }
 
@@ -3788,54 +3762,17 @@ impl EditorElement {
                 ..Default::default()
             });
 
-        let min_height = height_above_menu + min_menu_height + height_below_menu;
-        let max_height = height_above_menu + max_menu_height + height_below_menu;
-        let (laid_out_popovers, y_flipped) = self.layout_popovers_above_or_below_line(
+        let max_height =
+            line_height * *editor.context_menu_entry_range.end() as f32 + POPOVER_Y_PADDING;
+        let (menu_bounds, y_flipped) = self.layout_menu_at_position(
             target_position,
             line_height,
-            min_height,
-            max_height,
-            context_menu_placement,
             text_hitbox,
             viewport_bounds,
             window,
             cx,
-            |height, _max_width_for_stable_x, y_flipped, window, cx| {
-                // First layout the menu to get its size - others can be at least this wide.
-                let context_menu = if context_menu_visible {
-                    let menu_height = if y_flipped {
-                        height - height_below_menu
-                    } else {
-                        height - height_above_menu
-                    };
-                    let mut element = self
-                        .render_context_menu(line_height, menu_height, window, cx)
-                        .expect("Visible context menu should always render.");
-                    let size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
-                    Some((CursorPopoverType::CodeContextMenu, element, size))
-                } else {
-                    None
-                };
-
-                [context_menu].into_iter().flatten().collect::<Vec<_>>()
-            },
         )?;
-
-        let (menu_ix, (_, menu_bounds)) = laid_out_popovers
-            .iter()
-            .find_position(|(x, _)| matches!(x, CursorPopoverType::CodeContextMenu))?;
-        let last_ix = laid_out_popovers.len() - 1;
-        let menu_is_last = menu_ix == last_ix;
-        let first_popover_bounds = laid_out_popovers[0].1;
-        let last_popover_bounds = laid_out_popovers[last_ix].1;
-
-        // Bounds to layout the aside around. When y_flipped, the aside goes either above or to the
-        // right, and otherwise it goes below or to the right.
-        let mut target_bounds = Bounds::from_corners(
-            first_popover_bounds.origin,
-            last_popover_bounds.bottom_right(),
-        );
-        target_bounds.size.width = menu_bounds.size.width;
+        let target_bounds = menu_bounds;
 
         // Like `target_bounds`, but with the max height it could occupy. Choosing an aside position
         // based on this is preferred for layout stability.
@@ -3855,44 +3792,19 @@ impl EditorElement {
         let target_bounds = target_bounds.extend(extend_amount);
         let max_target_bounds = max_target_bounds.extend(extend_amount);
 
-        let must_place_above_or_below =
-            if y_flipped && !menu_is_last && menu_bounds.size.height < max_menu_height {
-                laid_out_popovers[menu_ix + 1..]
-                    .iter()
-                    .any(|(_, popover_bounds)| popover_bounds.size.width > menu_bounds.size.width)
-            } else {
-                false
-            };
-
         let aside_bounds = self.layout_context_menu_aside(
             y_flipped,
-            *menu_bounds,
+            menu_bounds,
             target_bounds,
             max_target_bounds,
-            max_menu_height,
-            must_place_above_or_below,
+            max_height,
             text_hitbox,
             viewport_bounds,
             window,
             cx,
         );
-
-        if let Some(menu_bounds) = laid_out_popovers.iter().find_map(|(popover_type, bounds)| {
-            if matches!(popover_type, CursorPopoverType::CodeContextMenu) {
-                Some(*bounds)
-            } else {
-                None
-            }
-        }) {
-            let bounds = if let Some(aside_bounds) = aside_bounds {
-                menu_bounds.union(&aside_bounds)
-            } else {
-                menu_bounds
-            };
-            return Some(ContextMenuLayout { y_flipped, bounds });
-        }
-
-        None
+        let bounds = aside_bounds.map_or(menu_bounds, |aside| menu_bounds.union(&aside));
+        Some(ContextMenuLayout { y_flipped, bounds })
     }
 
     fn layout_gutter_menu(
@@ -3926,62 +3838,35 @@ impl EditorElement {
                 ),
             };
 
-        let (min_height_in_lines, max_height_in_lines) = editor
-            .context_menu_options
-            .as_ref()
-            .map_or((3, 12), |options| {
-                (options.min_entries_visible, options.max_entries_visible)
-            });
-
-        let min_height = line_height * min_height_in_lines as f32 + POPOVER_Y_PADDING;
-        let max_height = line_height * max_height_in_lines as f32 + POPOVER_Y_PADDING;
         let viewport_bounds =
             Bounds::new(Default::default(), window.viewport_size()).extend(Edges {
                 right: -right_margin - MENU_GAP,
                 ..Default::default()
             });
-        self.layout_popovers_above_or_below_line(
+        self.layout_menu_at_position(
             target_position,
             line_height,
-            min_height,
-            max_height,
-            editor
-                .context_menu_options
-                .as_ref()
-                .and_then(|options| options.placement.clone()),
             text_hitbox,
             viewport_bounds,
             window,
             cx,
-            move |height, _max_width_for_stable_x, _, window, cx| {
-                let mut element = self
-                    .render_context_menu(line_height, height, window, cx)
-                    .expect("Visible context menu should always render.");
-                let size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
-                vec![(CursorPopoverType::CodeContextMenu, element, size)]
-            },
         );
     }
 
-    fn layout_popovers_above_or_below_line(
+    fn layout_menu_at_position(
         &self,
         target_position: gpui::Point<Pixels>,
         line_height: Pixels,
-        min_height: Pixels,
-        max_height: Pixels,
-        placement: Option<ContextMenuPlacement>,
         text_hitbox: &Hitbox,
         viewport_bounds: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
-        make_sized_popovers: impl FnOnce(
-            Pixels,
-            Pixels,
-            bool,
-            &mut Window,
-            &mut App,
-        ) -> Vec<(CursorPopoverType, AnyElement, Size<Pixels>)>,
-    ) -> Option<(Vec<(CursorPopoverType, Bounds<Pixels>)>, bool)> {
+    ) -> Option<(Bounds<Pixels>, bool)> {
+        let editor = self.editor.read(cx);
+        let min_height =
+            line_height * *editor.context_menu_entry_range.start() as f32 + POPOVER_Y_PADDING;
+        let max_height =
+            line_height * *editor.context_menu_entry_range.end() as f32 + POPOVER_Y_PADDING;
         let text_style = TextStyleRefinement {
             line_height: Some(DefiniteLength::Fraction(
                 BufferLineHeight::Comfortable.value(),
@@ -3994,11 +3879,7 @@ impl EditorElement {
             let available_above = bottom_y_when_flipped - text_hitbox.top();
             let available_below = text_hitbox.bottom() - target_position.y;
             let y_overflows_below = max_height > available_below;
-            let mut y_flipped = match placement {
-                Some(ContextMenuPlacement::Above) => true,
-                Some(ContextMenuPlacement::Below) => false,
-                None => y_overflows_below && available_above > available_below,
-            };
+            let mut y_flipped = y_overflows_below && available_above > available_below;
             let mut height = cmp::min(
                 max_height,
                 if y_flipped {
@@ -4012,80 +3893,28 @@ impl EditorElement {
             if height < min_height {
                 let available_above = bottom_y_when_flipped;
                 let available_below = viewport_bounds.bottom() - target_position.y;
-                let (y_flipped_override, height_override) = match placement {
-                    Some(ContextMenuPlacement::Above) => {
-                        (true, cmp::min(available_above, min_height))
-                    }
-                    Some(ContextMenuPlacement::Below) => {
-                        (false, cmp::min(available_below, min_height))
-                    }
-                    None => {
-                        if available_below > min_height {
-                            (false, min_height)
-                        } else if available_above > min_height {
-                            (true, min_height)
-                        } else if available_above > available_below {
-                            (true, available_above)
-                        } else {
-                            (false, available_below)
-                        }
-                    }
-                };
-                y_flipped = y_flipped_override;
-                height = height_override;
+                y_flipped = available_below <= min_height && available_above > available_below;
+                height = min_height.min(if y_flipped {
+                    available_above
+                } else {
+                    available_below
+                });
             }
 
-            let max_width_for_stable_x = viewport_bounds.right() - target_position.x;
-
-            // TODO: Use viewport_bounds.width as a max width so that it doesn't get clipped on the left
-            // for very narrow windows.
-            let popovers =
-                make_sized_popovers(height, max_width_for_stable_x, y_flipped, window, cx);
-            if popovers.is_empty() {
-                return None;
-            }
-
-            let max_width = popovers
-                .iter()
-                .map(|(_, _, size)| size.width)
-                .max()
-                .unwrap_or_default();
-
-            let mut current_position = gpui::Point {
-                // Snap the right edge of the list to the right edge of the window if its horizontal bounds
-                // overflow. Include space for the scrollbar.
+            let mut menu = self.render_context_menu(line_height, height, window, cx)?;
+            let size = menu.layout_as_root(AvailableSpace::min_size(), window, cx);
+            let position = gpui::Point {
                 x: target_position
                     .x
-                    .min((viewport_bounds.right() - max_width).max(Pixels::ZERO)),
+                    .min((viewport_bounds.right() - size.width).max(Pixels::ZERO)),
                 y: if y_flipped {
-                    bottom_y_when_flipped
+                    bottom_y_when_flipped - size.height
                 } else {
                     target_position.y
                 },
             };
-
-            let mut laid_out_popovers = popovers
-                .into_iter()
-                .map(|(popover_type, element, size)| {
-                    if y_flipped {
-                        current_position.y -= size.height;
-                    }
-                    let position = current_position;
-                    window.defer_draw(element, current_position, 1, None);
-                    if !y_flipped {
-                        current_position.y += size.height + MENU_GAP;
-                    } else {
-                        current_position.y -= MENU_GAP;
-                    }
-                    (popover_type, Bounds::new(position, size))
-                })
-                .collect::<Vec<_>>();
-
-            if y_flipped {
-                laid_out_popovers.reverse();
-            }
-
-            Some((laid_out_popovers, y_flipped))
+            window.defer_draw(menu, position, 1, None);
+            Some((Bounds::new(position, size), y_flipped))
         })
     }
 
@@ -4096,16 +3925,13 @@ impl EditorElement {
         target_bounds: Bounds<Pixels>,
         max_target_bounds: Bounds<Pixels>,
         max_height: Pixels,
-        must_place_above_or_below: bool,
         text_hitbox: &Hitbox,
         viewport_bounds: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Bounds<Pixels>> {
         let available_within_viewport = target_bounds.space_within(&viewport_bounds);
-        let positioned_aside = if available_within_viewport.right >= MENU_ASIDE_MIN_WIDTH
-            && !must_place_above_or_below
-        {
+        let positioned_aside = if available_within_viewport.right >= MENU_ASIDE_MIN_WIDTH {
             let max_width = cmp::min(
                 available_within_viewport.right - px(1.),
                 MENU_ASIDE_MAX_WIDTH,
@@ -11102,10 +10928,6 @@ impl HighlightedRange {
             window.paint_path(path, self.color);
         }
     }
-}
-
-enum CursorPopoverType {
-    CodeContextMenu,
 }
 
 pub fn register_action<T: Action>(

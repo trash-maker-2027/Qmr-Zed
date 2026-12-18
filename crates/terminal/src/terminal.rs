@@ -2523,11 +2523,6 @@ impl Terminal {
         content_text(&term)
     }
 
-    pub fn last_n_non_empty_lines(&self, n: usize) -> Vec<String> {
-        let terminal = self.term.lock_unfair();
-        last_non_empty_lines(&terminal, n)
-    }
-
     pub fn focus_in(&self) {
         #[cfg(windows)]
         if self.windows_keyboard_enabled() {
