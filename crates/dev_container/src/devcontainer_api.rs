@@ -151,9 +151,10 @@ pub(crate) async fn read_default_devcontainer_configuration(
 pub fn find_devcontainer_configs(workspace: &Workspace, cx: &gpui::App) -> Vec<DevContainerConfig> {
     let project = workspace.project().read(cx);
 
+    let directory = project.active_project_directory(cx);
     let worktree = project
-        .visible_worktrees(cx)
-        .find_map(|tree| tree.read(cx).root_entry()?.is_dir().then_some(tree));
+        .worktrees(cx)
+        .find(|tree| Some(tree.read(cx).abs_path()) == directory);
 
     let Some(worktree) = worktree else {
         log::debug!("find_devcontainer_configs: No worktree found");

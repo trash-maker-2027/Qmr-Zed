@@ -542,22 +542,18 @@ pub fn init(cx: &mut App) {
                 return;
             }
 
-            let fs = workspace.project().read(cx).fs().clone();
-            let configs = find_devcontainer_configs(workspace, cx);
-            let app_state = workspace.app_state().clone();
-            let dev_container_context = DevContainerContext::from_workspace(workspace, cx);
-            let handle = cx.entity().downgrade();
-            workspace.toggle_modal(window, cx, |window, cx| {
-                RemoteServerProjects::new_dev_container(
-                    fs,
-                    configs,
-                    app_state,
-                    dev_container_context,
-                    window,
-                    handle,
-                    cx,
-                )
+            let project_directory = workspace.project().read(cx).active_project_directory(cx);
+            let trusted = match project_directory {
+                Some(directory) => workspace.request_directory_trust(&directory, window, cx),
+                None => Task::ready(true),
+            };
+            let task = cx.spawn_in(window, async move |workspace, cx| {
+                if trusted.await {
+                    workspace.update_in(cx, toggle_dev_container_modal)?;
+                }
+                Ok(())
             });
+            workspace.set_dev_container_task(task);
         });
     });
 
@@ -626,6 +622,29 @@ pub fn add_wsl_distro(
                 projects: BTreeSet::new(),
             })
         }
+    });
+}
+
+fn toggle_dev_container_modal(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let fs = workspace.project().read(cx).fs().clone();
+    let configs = find_devcontainer_configs(workspace, cx);
+    let app_state = workspace.app_state().clone();
+    let dev_container_context = DevContainerContext::from_workspace(workspace, cx);
+    let handle = cx.entity().downgrade();
+    workspace.toggle_modal(window, cx, |window, cx| {
+        RemoteServerProjects::new_dev_container(
+            fs,
+            configs,
+            app_state,
+            dev_container_context,
+            window,
+            handle,
+            cx,
+        )
     });
 }
 
@@ -2891,6 +2910,17 @@ mod tests {
     #[gpui::test]
     async fn test_open_dev_container_action_with_multiple_configs(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        cx.update(|cx| {
+            project::trusted_worktrees::init(
+                [(
+                    None,
+                    [PathBuf::from(path!("/project"))].into_iter().collect(),
+                )]
+                .into_iter()
+                .collect(),
+                cx,
+            );
+        });
 
         app_state
             .fs

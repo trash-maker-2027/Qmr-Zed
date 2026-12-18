@@ -1707,6 +1707,7 @@ pub struct MarkdownElement {
     code_block_renderer: CodeBlockRenderer,
     input_focus_handle: Option<FocusHandle>,
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
+    can_open_image_fallback: Option<Rc<dyn Fn(&mut Window, &mut App) -> Task<bool>>>,
     on_url_hover: Option<UrlHoverCallback>,
     code_span_link: Option<CodeSpanLinkCallback>,
     on_source_click: Option<SourceClickCallback>,
@@ -1734,6 +1735,7 @@ impl MarkdownElement {
             },
             input_focus_handle: None,
             on_url_click: None,
+            can_open_image_fallback: None,
             on_url_hover: None,
             code_span_link: None,
             on_source_click: None,
@@ -1791,6 +1793,15 @@ impl MarkdownElement {
         handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_url_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Controls whether a standalone failed image can open its original URL.
+    pub fn can_open_image_fallback(
+        mut self,
+        check: impl Fn(&mut Window, &mut App) -> Task<bool> + 'static,
+    ) -> Self {
+        self.can_open_image_fallback = Some(Rc::new(check));
         self
     }
 
@@ -1956,6 +1967,7 @@ impl MarkdownElement {
             } else {
                 wrapper
             };
+            let can_open_image_fallback = self.can_open_image_fallback.clone();
             wrapper.child(
                 img(source)
                     .id(("markdown-image", range.start))
@@ -1971,6 +1983,7 @@ impl MarkdownElement {
                             dest_url.clone(),
                             alt_text.clone(),
                             fallback_opens_image_url,
+                            can_open_image_fallback.clone(),
                         )
                     }),
             )
@@ -3480,6 +3493,7 @@ fn image_fallback_element(
     dest_url: SharedString,
     alt_text: Option<SharedString>,
     open_image_url_on_click: bool,
+    can_open: Option<Rc<dyn Fn(&mut Window, &mut App) -> Task<bool>>>,
 ) -> AnyElement {
     let link_label = alt_text
         .filter(|alt| !alt.is_empty())
@@ -3495,8 +3509,21 @@ fn image_fallback_element(
             "Image failed to load. Open `zed: log` for more details.",
         ))
         .when(open_image_url_on_click, |this| {
-            this.cursor_pointer()
-                .on_click(move |_, _, cx| cx.open_url(&dest_url))
+            this.cursor_pointer().on_click(move |_, window, cx| {
+                if let Some(check) = &can_open {
+                    let permission = check(window, cx);
+                    let dest_url = dest_url.clone();
+                    window
+                        .spawn(cx, async move |cx| {
+                            if permission.await {
+                                cx.update(|_, cx| cx.open_url(&dest_url)).ok();
+                            }
+                        })
+                        .detach();
+                } else {
+                    cx.open_url(&dest_url);
+                }
+            })
         })
         .into_any_element()
 }
@@ -7621,18 +7648,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_clicking_image_fallback_opens_image_url(cx: &mut TestAppContext) {
+    fn test_clicking_image_fallback_opens_original_url_when_permitted(cx: &mut TestAppContext) {
+        let url = "https://example.com/diagram%23v2.png";
+        let permitted = Rc::new(Cell::new(false));
         let cx = open_markdown_image_test_window(
-            "![alt text](https://example.com/image.png)",
+            &format!("![alt text]({url})"),
             failing_image_source(),
+            {
+                let permitted = permitted.clone();
+                move |element| {
+                    let permitted = permitted.clone();
+                    element
+                        .on_url_click(|_, _, cx| cx.open_url("https://example.com/link"))
+                        .can_open_image_fallback(move |_, _| Task::ready(permitted.get()))
+                }
+            },
             cx,
         );
 
         cx.simulate_click(point(px(8.), px(8.)), gpui::Modifiers::default());
-        assert_eq!(
-            cx.opened_url(),
-            Some("https://example.com/image.png".to_string())
-        );
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        permitted.set(true);
+        cx.simulate_click(point(px(8.), px(8.)), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
     }
 
     #[gpui::test]
@@ -7640,6 +7680,7 @@ mod tests {
         let cx = open_markdown_image_test_window(
             "[![alt text](https://example.com/image.png)](https://example.com/link)",
             failing_image_source(),
+            |element| element.can_open_image_fallback(|_, _| Task::ready(false)),
             cx,
         );
 
@@ -7655,6 +7696,7 @@ mod tests {
         let cx = open_markdown_image_test_window(
             "[![alt text](https://example.com/image.png)](https://example.com/link)",
             loaded_image_source(),
+            |element| element,
             cx,
         );
 
@@ -9124,20 +9166,22 @@ mod tests {
     fn open_markdown_image_test_window<'a>(
         source: &str,
         image_source: ImageSource,
+        configure: impl Fn(MarkdownElement) -> MarkdownElement + 'static,
         cx: &'a mut TestAppContext,
     ) -> &'a mut gpui::VisualTestContext {
-        struct ImageTestView {
+        struct ImageTestView<F> {
             markdown: Entity<Markdown>,
             image_source: ImageSource,
+            configure: F,
         }
 
-        impl Render for ImageTestView {
+        impl<F: Fn(MarkdownElement) -> MarkdownElement + 'static> Render for ImageTestView<F> {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let image_source = self.image_source.clone();
-                div().size_full().child(
+                div().size_full().child((self.configure)(
                     MarkdownElement::new(self.markdown.clone(), MarkdownStyle::default())
                         .image_resolver(move |_, _| Some(image_source.clone())),
-                )
+                ))
             }
         }
 
@@ -9147,6 +9191,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, cx| ImageTestView {
             markdown: cx.new(|cx| Markdown::new(source.into(), None, None, cx)),
             image_source,
+            configure,
         });
         cx.run_until_parked();
         cx

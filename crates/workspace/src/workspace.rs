@@ -8016,6 +8016,75 @@ impl Workspace {
         });
     }
 
+    fn directory_worktree_id(&self, directory: &Path, cx: &App) -> Option<WorktreeId> {
+        self.project().read(cx).worktrees(cx).find_map(|worktree| {
+            let worktree = worktree.read(cx);
+            (worktree.abs_path().as_ref() == directory).then(|| worktree.id())
+        })
+    }
+
+    pub fn is_directory_trusted(&self, directory: &Path, cx: &mut App) -> bool {
+        self.directory_worktree_id(directory, cx)
+            .is_some_and(|id| self.is_worktree_trusted(id, cx) == Some(true))
+    }
+
+    pub fn request_directory_trust(
+        &mut self,
+        directory: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let Some(id) = self.directory_worktree_id(directory, cx) else {
+            return Task::ready(false);
+        };
+        self.request_worktree_trust(id, window, cx)
+    }
+
+    fn is_worktree_trusted(&self, worktree_id: WorktreeId, cx: &mut App) -> Option<bool> {
+        let trusted_worktrees = TrustedWorktrees::try_get_global(cx)?;
+        let project = self.project().read(cx);
+        project.worktree_for_id(worktree_id, cx)?;
+        let worktree_store = project.worktree_store();
+        Some(trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+            trusted_worktrees.require_trust(&worktree_store, worktree_id, cx)
+        }))
+    }
+
+    /// Confirms that the source worktree still belongs to this project and is trusted.
+    pub fn request_worktree_trust(
+        &mut self,
+        worktree_id: WorktreeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        match self.is_worktree_trusted(worktree_id, cx) {
+            Some(true) => return Task::ready(true),
+            None => return Task::ready(false),
+            Some(false) => {}
+        }
+
+        self.show_worktree_trust_security_modal(false, window, cx);
+        let Some(modal) = self.active_modal::<SecurityModal>(cx) else {
+            return Task::ready(false);
+        };
+        let (closed_sender, closed_receiver) = oneshot::channel();
+        let closed_subscription = cx.observe_release(&modal, move |_, _, _| {
+            closed_sender.send(()).ok();
+        });
+        let project = self.project().downgrade();
+        cx.spawn(async move |workspace, cx| {
+            let closed = closed_receiver.await.is_ok();
+            drop(closed_subscription);
+            closed
+                && workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.project().downgrade() == project
+                            && workspace.is_worktree_trusted(worktree_id, cx) == Some(true)
+                    })
+                    .unwrap_or(false)
+        })
+    }
+
     pub fn show_worktree_trust_security_modal(
         &mut self,
         toggle: bool,
