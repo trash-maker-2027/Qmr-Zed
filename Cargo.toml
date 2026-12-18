@@ -402,7 +402,7 @@ convert_case = "0.11.0"
 core-foundation = "0.10"
 core-foundation-sys = "0.8.6"
 core-services = "1"
-cpal = { git = "https://github.com/RustAudio/cpal", rev = "e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7" }
+cpal = "0.18.2"
 crash-handler = "0.8"
 criterion = { version = "0.8.2", features = ["html_reports"] }
 ctor = "1.0.12"
@@ -501,13 +501,13 @@ palette = { version = "0.7.5", default-features = false, features = ["std"] }
 parking_lot = "0.12.1"
 pciid-parser = "0.8.0"
 percent-encoding = "2.3.2"
-pet = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
-pet-conda = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
-pet-core = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
-pet-fs = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
-pet-poetry = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
-pet-reporter = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
-pet-virtualenv = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
+pet = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-conda = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-core = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-fs = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-poetry = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-reporter = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-virtualenv = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
 plist = "1.3"
 postage = { version = "0.5", default-features = false }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }
@@ -581,7 +581,7 @@ time = { version = "0.3", features = [
 tokio = "1"
 toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
 toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
-tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "43623ec9bf0eaaf7113285c46e8a09018f181b18" }
+tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "80e2aa24464f4388d5436f9f13cd02bb46f0ff9c" }
 tracing = "0.1.40"
 tracing-subscriber = "0.3"
 tree-sitter-bash = "0.25.1"
@@ -664,11 +664,10 @@ features = [
 
 [patch.crates-io]
 vte = { path = "vendor/vte" }
-cpal = { git = "https://github.com/RustAudio/cpal", rev = "e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7" }
 # Unify `tree_sitter_language::LanguageFn` between crates.io grammar crates and
 # the git tree-sitter above; two instances of the crate would make grammar
 # constants type-incompatible with `tree_sitter::Language`.
-tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "43623ec9bf0eaaf7113285c46e8a09018f181b18" }
+tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "80e2aa24464f4388d5436f9f13cd02bb46f0ff9c" }
 async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "38a7dba2fd347920788adf3d7b69e87b393af757" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 notify = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
