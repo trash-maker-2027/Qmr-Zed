@@ -1,65 +1,75 @@
 #![cfg(target_os = "windows")]
 
-use std::{os::windows::ffi::OsStringExt, path::PathBuf};
-
-use windows::{
-    Win32::{
-        Foundation::{
-            CLASS_E_CLASSNOTAVAILABLE, E_FAIL, E_INVALIDARG, E_NOTIMPL, ERROR_INSUFFICIENT_BUFFER,
-            GetLastError, HINSTANCE, MAX_PATH,
-        },
-        Globalization::u_strlen,
-        System::{
-            Com::{IBindCtx, IClassFactory, IClassFactory_Impl},
-            LibraryLoader::GetModuleFileNameW,
-            SystemServices::DLL_PROCESS_ATTACH,
-        },
-        UI::Shell::{
-            ECF_DEFAULT, ECS_ENABLED, IEnumExplorerCommand, IExplorerCommand,
-            IExplorerCommand_Impl, IShellItemArray, SHStrDupW, SIGDN_FILESYSPATH,
-        },
-    },
-    core::{BOOL, GUID, HRESULT, HSTRING, Interface, Ref, Result, implement},
+use std::{
+    ffi::{OsString, c_void},
+    os::windows::ffi::OsStringExt,
+    path::{Path, PathBuf},
+    process::Command,
 };
 
-static mut DLL_INSTANCE: HINSTANCE = HINSTANCE(std::ptr::null_mut());
+use windows::Win32::{
+    Foundation::{
+        CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_INVALIDARG, E_NOTIMPL,
+        E_POINTER, ERROR_FILENAME_EXCED_RANGE, HMODULE, MAX_PATH,
+    },
+    System::{
+        Com::{CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl},
+        LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GetModuleFileNameW, GetModuleHandleExW,
+        },
+    },
+    UI::Shell::{
+        ECF_DEFAULT, ECS_ENABLED, IEnumExplorerCommand, IExplorerCommand, IExplorerCommand_Impl,
+        IShellItemArray, SHStrDupW, SIGDN_FILESYSPATH,
+    },
+};
+use windows_core::{
+    BOOL, Error, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement,
+};
 
-#[unsafe(no_mangle)]
-extern "system" fn DllMain(
-    hinstdll: HINSTANCE,
-    fdwreason: u32,
-    _lpvreserved: *mut core::ffi::c_void,
-) -> bool {
-    if fdwreason == DLL_PROCESS_ATTACH {
-        unsafe { DLL_INSTANCE = hinstdll };
+cfg_select! {
+    feature = "stable" => {
+        const CLASS_ID: GUID = GUID::from_u128(0x6a1f6b13_3b82_48a1_9e06_7bb0a6d0bffd);
+        const CONTEXT_MENU_KEY: &str = r"Software\Classes\QMRZedContextMenu";
     }
-
-    true
+    feature = "preview" => {
+        const CLASS_ID: GUID = GUID::from_u128(0xaf8e85ea_fb20_4db2_93cf_56513c1ec697);
+        const CONTEXT_MENU_KEY: &str = r"Software\Classes\QMRZedPreviewContextMenu";
+    }
+    feature = "nightly" => {
+        const CLASS_ID: GUID = GUID::from_u128(0x266f2cfe_1653_42af_b55c_fe3590c83871);
+        const CONTEXT_MENU_KEY: &str = r"Software\Classes\QMRZedNightlyContextMenu";
+    }
+    _ => {
+        const CLASS_ID: GUID = GUID::from_u128(0x685f4d49_6718_4c55_b271_ebb5c6a48d6f);
+        const CONTEXT_MENU_KEY: &str = r"Software\Classes\QMRZedDevContextMenu";
+    }
 }
 
 #[implement(IExplorerCommand)]
-struct ExplorerCommandInjector;
+struct ExplorerCommand;
 
 #[allow(non_snake_case)]
-impl IExplorerCommand_Impl for ExplorerCommandInjector_Impl {
-    fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<windows_core::PWSTR> {
-        let command_description =
-            retrieve_command_description().unwrap_or(HSTRING::from("Open with QMR Zed"));
-        unsafe { SHStrDupW(&command_description) }
+impl IExplorerCommand_Impl for ExplorerCommand_Impl {
+    fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+        let title = windows_registry::CURRENT_USER
+            .open(CONTEXT_MENU_KEY)
+            .and_then(|key| key.get_hstring("Title"))
+            .unwrap_or_else(|_| HSTRING::from("Open with QMR Zed"));
+        unsafe { SHStrDupW(&title) }
     }
 
-    fn GetIcon(&self, _: Ref<IShellItemArray>) -> Result<windows_core::PWSTR> {
-        let Some(zed_exe) = get_zed_exe_path() else {
-            return Err(E_FAIL.into());
-        };
-        unsafe { SHStrDupW(&HSTRING::from(zed_exe)) }
+    fn GetIcon(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
+        let executable = zed_exe_path()?;
+        unsafe { SHStrDupW(&HSTRING::from(executable.as_path())) }
     }
 
-    fn GetToolTip(&self, _: Ref<IShellItemArray>) -> Result<windows_core::PWSTR> {
+    fn GetToolTip(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
         Err(E_NOTIMPL.into())
     }
 
-    fn GetCanonicalName(&self) -> Result<windows_core::GUID> {
+    fn GetCanonicalName(&self) -> Result<GUID> {
         Ok(GUID::zeroed())
     }
 
@@ -67,24 +77,43 @@ impl IExplorerCommand_Impl for ExplorerCommandInjector_Impl {
         Ok(ECS_ENABLED.0 as _)
     }
 
-    fn Invoke(&self, psiitemarray: Ref<IShellItemArray>, _: Ref<IBindCtx>) -> Result<()> {
-        let items = psiitemarray.ok()?;
-        let Some(zed_exe) = get_zed_exe_path() else {
-            return Ok(());
-        };
-
+    fn Invoke(&self, items: Ref<IShellItemArray>, _: Ref<IBindCtx>) -> Result<()> {
+        let items = items.ok()?;
         let count = unsafe { items.GetCount()? };
-        for idx in 0..count {
-            let item = unsafe { items.GetItemAt(idx)? };
-            let item_path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()? };
-            #[allow(clippy::disallowed_methods, reason = "no async context in sight..")]
-            std::process::Command::new(&zed_exe)
-                .arg(&item_path)
-                .spawn()
-                .map_err(|_| E_INVALIDARG)?;
+        let mut paths = Vec::with_capacity(count as usize);
+        let mut first_error = None;
+        for index in 0..count {
+            let name = unsafe {
+                items
+                    .GetItemAt(index)
+                    .and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH))
+            };
+            let name = match name {
+                Ok(name) => name,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            paths.push(unsafe { OsString::from_wide(name.as_wide()) });
+            unsafe { CoTaskMemFree(Some(name.as_ptr().cast())) };
         }
 
-        Ok(())
+        // Virtual shell items shouldn't prevent opening the files selected alongside them.
+        if paths.is_empty() {
+            return match first_error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            };
+        }
+        let executable = zed_exe_path()?;
+        open_paths(&paths, &mut |batch| {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "Explorer invokes this command synchronously"
+            )]
+            Command::new(&executable).args(batch).spawn().map(|_| ())
+        })
     }
 
     fn GetFlags(&self) -> Result<u32> {
@@ -96,30 +125,43 @@ impl IExplorerCommand_Impl for ExplorerCommandInjector_Impl {
     }
 }
 
-#[implement(IClassFactory)]
-struct ExplorerCommandInjectorFactory;
+fn open_paths(
+    paths: &[OsString],
+    launch: &mut impl FnMut(&[OsString]) -> std::io::Result<()>,
+) -> Result<()> {
+    let Err(error) = launch(paths) else {
+        return Ok(());
+    };
 
-impl IClassFactory_Impl for ExplorerCommandInjectorFactory_Impl {
+    // Let CreateProcessW enforce the command-line limit after Rust quotes the paths.
+    if paths.len() == 1 || error.raw_os_error() != Some(ERROR_FILENAME_EXCED_RANGE.0 as i32) {
+        return Err(error.into());
+    }
+    let (first, second) = paths.split_at(paths.len() / 2);
+    open_paths(first, launch)?;
+    open_paths(second, launch)
+}
+
+#[implement(IClassFactory)]
+struct ExplorerCommandFactory;
+
+impl IClassFactory_Impl for ExplorerCommandFactory_Impl {
     fn CreateInstance(
         &self,
-        punkouter: Ref<windows_core::IUnknown>,
-        riid: *const windows_core::GUID,
-        ppvobject: *mut *mut core::ffi::c_void,
+        outer: Ref<IUnknown>,
+        iid: *const GUID,
+        out: *mut *mut c_void,
     ) -> Result<()> {
-        if ppvobject.is_null() || riid.is_null() {
-            return Err(windows::Win32::Foundation::E_POINTER.into());
+        if out.is_null() || iid.is_null() {
+            return Err(E_POINTER.into());
+        }
+        unsafe { *out = std::ptr::null_mut() };
+        if outer.is_some() {
+            return Err(CLASS_E_NOAGGREGATION.into());
         }
 
-        unsafe {
-            *ppvobject = std::ptr::null_mut();
-        }
-
-        if punkouter.is_none() {
-            let factory: IExplorerCommand = ExplorerCommandInjector {}.into();
-            unsafe { factory.query(riid, ppvobject).ok() }
-        } else {
-            Err(E_INVALIDARG.into())
-        }
+        let command: IExplorerCommand = ExplorerCommand.into();
+        unsafe { command.query(iid, out).ok() }
     }
 
     fn LockServer(&self, _: BOOL) -> Result<()> {
@@ -127,65 +169,100 @@ impl IClassFactory_Impl for ExplorerCommandInjectorFactory_Impl {
     }
 }
 
-const MODULE_ID: GUID = cfg_select! {
-    feature = "stable" => { GUID::from_u128(0x6a1f6b13_3b82_48a1_9e06_7bb0a6d0bffd) },
-    feature = "preview" => { GUID::from_u128(0xaf8e85ea_fb20_4db2_93cf_56513c1ec697) },
-    feature = "nightly" => { GUID::from_u128(0x266f2cfe_1653_42af_b55c_fe3590c83871) },
-    _ => { GUID::from_u128(0x685f4d49_6718_4c55_b271_ebb5c6a48d6f) },
-};
-
 #[unsafe(no_mangle)]
 extern "system" fn DllGetClassObject(
     class_id: *const GUID,
     iid: *const GUID,
-    out: *mut *mut std::ffi::c_void,
+    out: *mut *mut c_void,
 ) -> HRESULT {
     if out.is_null() || class_id.is_null() || iid.is_null() {
         return E_INVALIDARG;
     }
 
+    unsafe { *out = std::ptr::null_mut() };
+    if unsafe { *class_id } != CLASS_ID {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+
+    let factory: IClassFactory = ExplorerCommandFactory.into();
+    unsafe { factory.query(iid, out) }
+}
+
+fn zed_exe_path() -> Result<PathBuf> {
+    // The DLL lives in Zed's appx directory, but the process hosting it belongs to Windows.
+    let mut module = HMODULE::default();
     unsafe {
-        *out = std::ptr::null_mut();
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(DllGetClassObject as *const u16),
+            &mut module,
+        )?;
     }
-    let class_id = unsafe { *class_id };
-    if class_id == MODULE_ID {
-        let instance: IClassFactory = ExplorerCommandInjectorFactory {}.into();
-        unsafe { instance.query(iid, out) }
-    } else {
-        CLASS_E_CLASSNOTAVAILABLE
+
+    let mut buffer = vec![0u16; MAX_PATH as usize];
+    loop {
+        let length = unsafe { GetModuleFileNameW(Some(module), &mut buffer) } as usize;
+        if length == 0 {
+            return Err(Error::from_thread());
+        }
+        if length < buffer.len() {
+            let path = PathBuf::from(OsString::from_wide(&buffer[..length]));
+            let directory = path.parent().and_then(Path::parent).ok_or(E_FAIL)?;
+            return Ok(directory.join("QMRZed.exe"));
+        }
+        buffer.resize(buffer.len() * 2, 0);
     }
 }
 
-fn get_zed_install_folder() -> Option<PathBuf> {
-    let mut buf = vec![0u16; MAX_PATH as usize];
-    unsafe { GetModuleFileNameW(Some(DLL_INSTANCE.into()), &mut buf) };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    while unsafe { GetLastError() } == ERROR_INSUFFICIENT_BUFFER {
-        buf = vec![0u16; buf.len() * 2];
-        unsafe { GetModuleFileNameW(Some(DLL_INSTANCE.into()), &mut buf) };
+    #[test]
+    fn selection_launches_once_and_only_splits_on_length_errors() {
+        let paths = [
+            OsString::from(r"C:\first file.txt"),
+            OsString::from(r"C:\中文.rs"),
+            OsString::from_wide(&[0xd800]),
+        ];
+        let mut batches = Vec::new();
+        open_paths(&paths, &mut |batch| {
+            batches.push(batch.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(batches, [paths.to_vec()]);
+
+        batches.clear();
+        open_paths(&paths, &mut |batch| {
+            if batch.len() > 1 {
+                return Err(std::io::Error::from_raw_os_error(
+                    ERROR_FILENAME_EXCED_RANGE.0 as i32,
+                ));
+            }
+            batches.push(batch.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(batches.len(), paths.len());
+        assert_eq!(batches.concat(), paths);
     }
-    let len = unsafe { u_strlen(buf.as_ptr()) };
-    let path: PathBuf = std::ffi::OsString::from_wide(&buf[..len as usize])
-        .into_string()
-        .ok()?
-        .into();
-    Some(path.parent()?.parent()?.to_path_buf())
-}
 
-#[inline]
-fn get_zed_exe_path() -> Option<String> {
-    get_zed_install_folder().map(|path| path.join("QMRZed.exe").to_string_lossy().into_owned())
-}
-
-#[inline]
-fn retrieve_command_description() -> Result<HSTRING> {
-    const REG_PATH: &str = cfg_select! {
-        feature = "stable" => { r#"Software\Classes\QMRZedContextMenu"# },
-        feature = "preview" => { r#"Software\Classes\QMRZedPreviewContextMenu"# },
-        feature = "nightly" => { r#"Software\Classes\QMRZedNightlyContextMenu"# },
-        _ => { r#"Software\Classes\QMRZedDevContextMenu"# },
-    };
-
-    let key = windows_registry::CURRENT_USER.open(REG_PATH)?;
-    key.get_hstring("Title")
+    #[test]
+    fn selection_does_not_retry_other_errors_or_a_single_oversized_path() {
+        let paths = [OsString::from("a"), OsString::from("b")];
+        for (selection, code) in [
+            (&paths[..], windows::Win32::Foundation::ERROR_ACCESS_DENIED),
+            (&paths[..1], ERROR_FILENAME_EXCED_RANGE),
+        ] {
+            let mut launches = 0;
+            let error = open_paths(selection, &mut |_| {
+                launches += 1;
+                Err(std::io::Error::from_raw_os_error(code.0 as i32))
+            })
+            .unwrap_err();
+            assert_eq!(error.code(), HRESULT::from_win32(code.0));
+            assert_eq!(launches, 1);
+        }
+    }
 }

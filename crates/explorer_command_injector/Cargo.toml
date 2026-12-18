@@ -12,7 +12,10 @@ workspace = true
 crate-type = ["cdylib"]
 path = "src/explorer_command_injector.rs"
 doctest = false
-test = false
+
+[[bin]]
+name = "explorer_command_helper"
+path = "src/explorer_command_helper.rs"
 
 [features]
 default = ["nightly"]
@@ -21,6 +24,13 @@ preview = []
 nightly = []
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { workspace = true, features = ["Win32_Globalization", "Win32_System_SystemServices"] }
+anyhow.workspace = true
+url.workspace = true
+windows = { workspace = true, features = [
+    "ApplicationModel",
+    "Foundation",
+    "Management_Deployment",
+    "Win32_System_WinRT",
+] }
 windows-core.workspace = true
 windows-registry.workspace = true
