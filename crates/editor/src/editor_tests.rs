@@ -5033,6 +5033,7 @@ async fn test_newline_yaml(cx: &mut TestAppContext) {
     test:ˇ
     hello: bye"});
     cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.wait_for_autoindent_applied().await;
     cx.assert_editor_state(indoc! {"
     test:
         ˇ
@@ -5042,6 +5043,7 @@ async fn test_newline_yaml(cx: &mut TestAppContext) {
     cx.set_state(indoc! {"
     test:ˇ"});
     cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.wait_for_autoindent_applied().await;
     cx.assert_editor_state(indoc! {"
     test:
         ˇ"});
@@ -5051,6 +5053,7 @@ async fn test_newline_yaml(cx: &mut TestAppContext) {
     test:
         - foo: barˇ"});
     cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.wait_for_autoindent_applied().await;
     cx.assert_editor_state(indoc! {"
     test:
         - foo: bar
@@ -5062,6 +5065,7 @@ async fn test_newline_yaml(cx: &mut TestAppContext) {
         - foo: bar
         - bar: # testˇ"});
     cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.wait_for_autoindent_applied().await;
     cx.assert_editor_state(indoc! {"
     test:
         - foo: bar
@@ -5074,6 +5078,7 @@ async fn test_newline_yaml(cx: &mut TestAppContext) {
         - foo: bar
         - bar: fooˇ"});
     cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.wait_for_autoindent_applied().await;
     cx.assert_editor_state(indoc! {"
     test:
         - foo: bar
@@ -5085,6 +5090,7 @@ async fn test_newline_yaml(cx: &mut TestAppContext) {
     test:
         - fooˇ"});
     cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.wait_for_autoindent_applied().await;
     cx.assert_editor_state(indoc! {"
     test:
         - foo

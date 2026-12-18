@@ -498,7 +498,7 @@ async fn filter_and_sort_matches(
     snippet_sort_order: SnippetSortOrder,
     cx: &mut TestAppContext,
 ) -> Vec<StringMatch> {
-    let candidates: Arc<[StringMatchCandidate]> = completions
+    let candidates = completions
         .iter()
         .enumerate()
         .map(|(id, completion)| StringMatchCandidate::new(id, completion.filter_text()))
@@ -506,12 +506,12 @@ async fn filter_and_sort_matches(
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let background_executor = cx.executor();
     let matches = fuzzy::match_strings(
-        &candidates,
+        Arc::new(candidates),
         query,
         query.chars().any(|c| c.is_uppercase()),
         false,
         100,
-        &cancel_flag,
+        cancel_flag,
         background_executor,
     )
     .await;

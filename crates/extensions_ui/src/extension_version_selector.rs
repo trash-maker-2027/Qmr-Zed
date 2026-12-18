@@ -45,6 +45,7 @@ impl ExtensionVersionSelector {
 pub struct ExtensionVersionSelectorDelegate {
     selector: WeakEntity<ExtensionVersionSelector>,
     extension_versions: Vec<ExtensionMetadata>,
+    candidates: Arc<Vec<StringMatchCandidate>>,
     selected_index: usize,
     matches: Vec<StringMatch>,
 }
@@ -64,19 +65,27 @@ impl ExtensionVersionSelectorDelegate {
             }
         });
 
-        let matches = extension_versions
+        let candidates = extension_versions
             .iter()
-            .map(|extension| StringMatch {
+            .enumerate()
+            .map(|(index, extension)| {
+                StringMatchCandidate::new(index, &format!("v{}", extension.manifest.version))
+            })
+            .collect::<Vec<_>>();
+        let matches = candidates
+            .iter()
+            .map(|candidate| StringMatch {
                 candidate_id: 0,
                 score: 0.0,
                 positions: Default::default(),
-                string: format!("v{}", extension.manifest.version),
+                string: candidate.string.clone(),
             })
             .collect();
 
         Self {
             selector,
             extension_versions,
+            candidates: Arc::new(candidates),
             selected_index: 0,
             matches,
         }
@@ -118,39 +127,19 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         let background_executor = cx.background_executor().clone();
-        let candidates = self
-            .extension_versions
-            .iter()
-            .enumerate()
-            .map(|(id, extension)| {
-                StringMatchCandidate::new(id, &format!("v{}", extension.manifest.version))
-            })
-            .collect::<Vec<_>>();
+        let candidates = self.candidates.clone();
 
         cx.spawn_in(window, async move |this, cx| {
-            let matches = if query.is_empty() {
-                candidates
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, candidate)| StringMatch {
-                        candidate_id: index,
-                        string: candidate.string,
-                        positions: Vec::new(),
-                        score: 0.0,
-                    })
-                    .collect()
-            } else {
-                match_strings(
-                    &candidates,
-                    &query,
-                    false,
-                    true,
-                    100,
-                    &Default::default(),
-                    background_executor,
-                )
-                .await
-            };
+            let matches = match_strings(
+                candidates,
+                &query,
+                false,
+                true,
+                100,
+                Default::default(),
+                background_executor,
+            )
+            .await;
 
             this.update(cx, |this, _cx| {
                 this.delegate.matches = matches;
