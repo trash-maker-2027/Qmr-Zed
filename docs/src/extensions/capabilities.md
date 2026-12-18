@@ -13,8 +13,11 @@ QMR Zed supports the upstream Zed extension API's capability declarations.
 requests, look up GitHub releases, download files, use managed npm and run
 external programs across local projects. The approval survives restarts.
 Updates and version changes require a new confirmation. Uninstalling removes
-the approval. Development extensions, remote hosts and installations without
-a recorded approval still ask for individual operations.
+the approval. The editor also checks the installed WebAssembly module against
+the SHA-256 digest saved at installation. Replacing the module does not transfer
+approval, even when the version number stays the same. Development extensions,
+remote hosts and installations without a matching approval still ask for
+individual operations.
 
 Download host and path rules, extension work directory boundaries, command
 and package restrictions, and explicit resource denials still apply. General

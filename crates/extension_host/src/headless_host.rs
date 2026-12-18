@@ -291,7 +291,7 @@ impl HeadlessExtensionStore {
         let mut wasm_extension: Option<Arc<dyn Extension>> = None;
         if manifest.allow_remote_load() {
             wasm_extension = Some(Arc::new(
-                WasmExtension::load(&load_dir, &manifest, false, wasm_host, cx).await?,
+                WasmExtension::load(&load_dir, &manifest, None, wasm_host, cx).await?,
             ));
 
             for (language_server_id, language_server_config) in &manifest.language_servers {

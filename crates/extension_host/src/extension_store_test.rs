@@ -368,6 +368,12 @@ schema_version = 1"#;
         archive
             .append_data(&mut header, "extension.toml", manifest.as_slice())
             .await?;
+        let wasm = b"test module";
+        let mut header = async_tar::Header::new_gnu();
+        header.set_size(wasm.len() as u64);
+        archive
+            .append_data(&mut header, "extension.wasm", wasm.as_slice())
+            .await?;
         let bytes = archive.into_inner().await?;
         let mut body = Vec::new();
         GzipEncoder::new(BufReader::new(bytes.as_slice()))
@@ -388,16 +394,26 @@ schema_version = 1"#;
         )
     });
     let mut entry = remote_sync_entry("example", "");
-    assert!(!crate::installation_approved(fs.as_ref(), &installed, &entry).await);
+    assert!(
+        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
+            .await
+            .is_none()
+    );
     store
         .update(cx, |store, cx| {
             store.upgrade_extension("example".into(), "1.0.0".into(), cx)
         })
         .await
         .expect("install approved version");
-    assert!(crate::installation_approved(fs.as_ref(), &installed, &entry).await);
+    let digest = crate::approved_wasm_digest(fs.as_ref(), &installed, &entry).await;
+    assert!(crate::wasm_host::matches_approval(digest, b"test module"));
+    assert!(!crate::wasm_host::matches_approval(digest, b"replacement"));
     entry.dev = true;
-    assert!(!crate::installation_approved(fs.as_ref(), &installed, &entry).await);
+    assert!(
+        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
+            .await
+            .is_none()
+    );
     entry.dev = false;
     assert!(
         store
@@ -409,9 +425,16 @@ schema_version = 1"#;
             .await
             .is_err()
     );
-    assert!(crate::installation_approved(fs.as_ref(), &installed, &entry).await);
+    assert_eq!(
+        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry).await,
+        digest
+    );
     Arc::make_mut(&mut entry.manifest).version = "2.0.0".into();
-    assert!(!crate::installation_approved(fs.as_ref(), &installed, &entry).await);
+    assert!(
+        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
+            .await
+            .is_none()
+    );
     store
         .update(cx, |store, cx| {
             store.uninstall_extension("example".into(), cx)
@@ -419,6 +442,39 @@ schema_version = 1"#;
         .await
         .expect("uninstall");
     assert!(!crate::approval_path(&installed, "example").exists());
+}
+
+#[gpui::test]
+async fn failed_approval_write_restores_the_previous_installation(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let tree = TempTree::new(json!({
+        "installed": {"example": {"old": "preserved"}},
+        "approvals": {"example.json": {"blocked": ""}}
+    }));
+    let root = tree.path().canonicalize().expect("test directory");
+    let fs = RealFs::new(None, cx.executor());
+    let destination = root.join("installed/example");
+    let staging = tempfile::tempdir_in(&root).expect("staging");
+    let staged = staging.path().join("new");
+    fs.create_dir(&staged).await.expect("new extension");
+    assert!(
+        crate::publish_installation(
+            fs.as_ref(),
+            staging,
+            &staged,
+            &destination,
+            root.join("approvals/example.json"),
+            "record".to_owned()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        fs.load(&destination.join("old"))
+            .await
+            .expect("restored version"),
+        "preserved"
+    );
 }
 
 #[gpui::test]
