@@ -1348,6 +1348,8 @@ fn handle_url_click(
             });
         }
     } else {
+        // The user may release Alt while the trust prompt is open.
+        let modifiers = window.modifiers();
         let permission = request_preview_link_trust(view, source_revision, workspace, window, cx);
         let path_part = SharedString::from(path_part.to_owned());
         let fragment = fragment.map(|fragment| SharedString::from(fragment.to_owned()));
@@ -1367,6 +1369,7 @@ fn handle_url_click(
                                 base_directory,
                                 Some(view),
                                 &workspace,
+                                modifiers,
                                 window,
                                 cx,
                             );
@@ -1385,6 +1388,7 @@ fn open_preview_url(
     base_directory: Option<PathBuf>,
     source_view: Option<WeakEntity<MarkdownPreviewView>>,
     workspace: &WeakEntity<Workspace>,
+    modifiers: gpui::Modifiers,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -1398,7 +1402,7 @@ fn open_preview_url(
             .and_then(|fragment| fragment.strip_prefix('L'))
             .and_then(source_position_from_fragment);
 
-        if !window.modifiers().alt
+        if !modifiers.alt
             && workspace
                 .read_with(cx, |workspace, cx| {
                     MarkdownPreviewView::is_markdown_path(
@@ -2992,6 +2996,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3019,6 +3024,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3041,6 +3047,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3076,6 +3083,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3099,6 +3107,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3141,6 +3150,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3191,6 +3201,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3214,6 +3225,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3245,6 +3257,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3276,6 +3289,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3303,13 +3317,14 @@ mod tests {
             "a dead anchor must open the document at the top"
         );
 
+        cx.update(|_, cx| trusted_worktrees::init(Default::default(), cx));
         cx.simulate_modifiers_change(Modifiers::alt());
         multi_workspace.update_in(cx, |_, window, cx| {
-            open_preview_url(
+            handle_url_click(
                 "notes.md:5:3".into(),
-                None,
-                Some(PathBuf::from(path!("/project"))),
-                None,
+                &other_preview.downgrade(),
+                other_preview.read(cx).rendered_source_revision,
+                other_preview.read(cx).base_directory.clone(),
                 &workspace_weak,
                 window,
                 cx,
@@ -3317,6 +3332,17 @@ mod tests {
         });
         cx.run_until_parked();
         cx.simulate_modifiers_change(Modifiers::default());
+        multi_workspace.update_in(cx, |_, window, cx| {
+            assert!(
+                workspace
+                    .read(cx)
+                    .active_modal::<workspace::security_modal::SecurityModal>(cx)
+                    .is_some()
+            );
+            let confirm = cx.build_action("menu::Confirm", None).unwrap();
+            window.dispatch_action(confirm, cx);
+        });
+        cx.run_until_parked();
 
         let raw_editor = workspace.read_with(cx, |workspace, cx| {
             workspace
@@ -3371,6 +3397,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
