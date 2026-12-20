@@ -7264,16 +7264,24 @@ mod tests {
             worktree_path.canonicalize().unwrap(),
         );
 
-        // The new worktree's git metadata directory should report a creation
-        // time, resolved via the worktree's `.git` file.
-        let created_at = repo
-            .worktree_created_at(worktree_path.clone())
-            .await
-            .unwrap();
-        assert!(
-            created_at.is_some(),
-            "creation time should be available for a freshly created worktree"
-        );
+        // Some platforms, including Linux with musl, cannot report birth times.
+        // Compare against Git's own metadata directory so an unsupported time
+        // can't be mistaken for a missing worktree.
+        let git_dir = git_command_output(&worktree_path, ["rev-parse", "--absolute-git-dir"]);
+        let created_at = repo.worktree_created_at(worktree_path.clone()).await;
+        match fs::metadata(git_dir).unwrap().created() {
+            Ok(expected) => assert_eq!(created_at.unwrap(), Some(expected)),
+            Err(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+                assert_eq!(
+                    created_at
+                        .unwrap_err()
+                        .downcast_ref::<std::io::Error>()
+                        .map(std::io::Error::kind),
+                    Some(std::io::ErrorKind::Unsupported),
+                );
+            }
+        }
 
         // A path with no worktree at all reports `None`.
         let missing = repo
