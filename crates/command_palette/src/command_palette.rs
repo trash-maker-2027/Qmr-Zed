@@ -628,12 +628,12 @@ impl PickerDelegate for CommandPaletteDelegate {
                 let candidates = command_search_candidates(&commands, locale);
 
                 let mut matches = fuzzy_nucleo::match_strings_async(
-                    &candidates,
+                    Arc::new(candidates),
                     &query,
-                    fuzzy_nucleo::Case::Smart,
-                    fuzzy_nucleo::LengthPenalty::On,
-                    10000,
-                    &Default::default(),
+                    fuzzy_nucleo::StringMatchOptions {
+                        max_results: fuzzy_nucleo::MaxResults::limit::<10_000>(),
+                        ..Default::default()
+                    },
                     executor,
                 )
                 .await;
@@ -963,16 +963,18 @@ mod tests {
             action: Box::new(zed_actions::OpenSettings),
             usage: None,
         }];
-        let candidates =
-            super::command_search_candidates(&commands, i18n::Locale::SimplifiedChinese);
+        let candidates = Arc::new(super::command_search_candidates(
+            &commands,
+            i18n::Locale::SimplifiedChinese,
+        ));
         for query in ["打开设置", "open settings"] {
             let matches = fuzzy_nucleo::match_strings_async(
-                &candidates,
+                candidates.clone(),
                 query,
-                fuzzy_nucleo::Case::Smart,
-                fuzzy_nucleo::LengthPenalty::On,
-                10,
-                &Default::default(),
+                fuzzy_nucleo::StringMatchOptions {
+                    max_results: fuzzy_nucleo::MaxResults::limit::<10>(),
+                    ..Default::default()
+                },
                 cx.background_executor.clone(),
             )
             .await;

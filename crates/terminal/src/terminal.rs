@@ -41,6 +41,7 @@ use util::{
 };
 
 use std::{
+    any::Any,
     borrow::Cow,
     cell::OnceCell,
     cmp::{self, min},
@@ -1060,6 +1061,7 @@ impl TerminalBuilder {
                 window_id,
             },
             child_exited: None,
+            exit_guard: None,
             keyboard_input_sent: false,
             init_command_startup_marker: None,
             init_command_startup_tx: None,
@@ -1342,6 +1344,7 @@ impl TerminalBuilder {
                     window_id,
                 },
                 child_exited: None,
+                exit_guard: None,
                 keyboard_input_sent: false,
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
@@ -1540,6 +1543,7 @@ pub struct Terminal {
     template: CopyTemplate,
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
+    exit_guard: Option<Box<dyn Any + Send>>,
     keyboard_input_sent: bool,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
@@ -2519,11 +2523,6 @@ impl Terminal {
         content_text(&term)
     }
 
-    pub fn last_n_non_empty_lines(&self, n: usize) -> Vec<String> {
-        let terminal = self.term.lock_unfair();
-        last_non_empty_lines(&terminal, n)
-    }
-
     pub fn focus_in(&self) {
         #[cfg(windows)]
         if self.windows_keyboard_enabled() {
@@ -3180,7 +3179,14 @@ impl Terminal {
         }
     }
 
+    pub fn hold_until_exit(&mut self, guard: Box<dyn Any + Send>) {
+        if self.child_exited.is_none() {
+            self.exit_guard = Some(guard);
+        }
+    }
+
     fn register_shell_exit(&mut self, exit_status: Option<ExitStatus>, cx: &mut Context<Terminal>) {
+        self.exit_guard.take();
         if let Some(tx) = &self.completion_tx {
             tx.try_send(exit_status).ok();
         }
@@ -3440,7 +3446,7 @@ fn normalize_script_command_name(argument: &str) -> Option<String> {
         .and_then(|parent| parent.parent())
         .and_then(|package_path| package_path.file_name())
         .and_then(|package_name| package_name.to_str())
-        .and_then(|package_name| package_name.strip_suffix("-cli").or(Some(package_name)))
+        .map(|package_name| package_name.trim_suffix("-cli"))
         .and_then(normalize_path_command_name)
 }
 
@@ -4700,6 +4706,28 @@ mod tests {
             input_log.is_empty(),
             "init command should not be written after the child has exited, got {input_log:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn exit_guard_is_dropped_when_the_child_exits(cx: &mut TestAppContext) {
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only(
+                SettingsCursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let guard = Arc::new(());
+        terminal.update(cx, |terminal, _| {
+            terminal.hold_until_exit(Box::new(guard.clone()))
+        });
+        assert_eq!(Arc::strong_count(&guard), 2);
+        terminal.update(cx, |terminal, cx| terminal.register_shell_exit(None, cx));
+        assert_eq!(Arc::strong_count(&guard), 1);
     }
 
     #[gpui::test]
@@ -6264,7 +6292,7 @@ mod tests {
 
     pub(super) fn make_display_only_terminal() -> Terminal {
         let dispatcher = gpui::TestDispatcher::new(rand::random());
-        let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(dispatcher));
+        let executor = dispatcher.foreground_executor().background_executor();
         TerminalBuilder::new_display_only(
             SettingsCursorShape::default(),
             AlternateScroll::On,

@@ -80,6 +80,10 @@ pub struct MarkdownPreviewView {
     image_cache: Entity<RetainAllImageCache>,
     base_directory: Option<PathBuf>,
     pending_update_task: Option<Task<Result<()>>>,
+    // The old document stays visible until its replacement finishes parsing.
+    source_revision: usize,
+    submitted_source_revision: usize,
+    rendered_source_revision: usize,
     hovered_url: Option<SharedString>,
     mode: MarkdownPreviewMode,
     /// Search results depend on the parsed markdown, which lags behind the source while a
@@ -414,7 +418,9 @@ impl MarkdownPreviewView {
                         this.sync_active_root_block(cx);
                         let is_parsing = markdown.read(cx).is_parsing();
                         if this.markdown_parse_pending && !is_parsing {
+                            this.rendered_source_revision = this.submitted_source_revision;
                             cx.emit(SearchEvent::MatchesInvalidated);
+                            cx.notify();
                         }
                         this.markdown_parse_pending = is_parsing;
                     },
@@ -425,6 +431,9 @@ impl MarkdownPreviewView {
                 image_cache: RetainAllImageCache::new(cx),
                 base_directory: None,
                 pending_update_task: None,
+                source_revision: 0,
+                submitted_source_revision: 0,
+                rendered_source_revision: 0,
                 hovered_url: None,
                 mode,
                 markdown_parse_pending: false,
@@ -570,6 +579,7 @@ impl MarkdownPreviewView {
                         this.update_markdown_from_active_editor(true, false, window, cx);
                     }
                     EditorEvent::FileHandleChanged => {
+                        this.source_revision += 1;
                         this.base_directory =
                             Self::get_folder_for_active_editor(editor.read(cx), cx);
                         this.update_markdown_from_active_editor(false, false, window, cx);
@@ -594,6 +604,7 @@ impl MarkdownPreviewView {
         );
 
         self.base_directory = Self::get_folder_for_active_editor(editor.read(cx), cx);
+        self.source_revision += 1;
         self.hovered_url = None;
         self.active_editor = Some(EditorState {
             editor,
@@ -711,6 +722,10 @@ impl MarkdownPreviewView {
                         markdown.reset(contents, cx);
                     });
                     view.markdown_parse_pending = view.markdown.read(cx).is_parsing();
+                    view.submitted_source_revision = view.source_revision;
+                    if !view.markdown_parse_pending {
+                        view.rendered_source_revision = view.submitted_source_revision;
+                    }
                     view.sync_preview_to_source_index(selection_start, should_reveal_selection, cx);
                     cx.emit(SearchEvent::MatchesInvalidated);
                 }
@@ -1098,6 +1113,7 @@ impl MarkdownPreviewView {
         let source_project_path = active_editor
             .as_ref()
             .and_then(|editor| Self::project_path_for_active_editor(editor.read(cx), cx));
+        let source_revision = self.rendered_source_revision;
 
         let mut project = None;
         let mut workspace_directory = None;
@@ -1143,11 +1159,19 @@ impl MarkdownPreviewView {
                     handle_url_click(
                         url,
                         &view_handle,
+                        source_revision,
                         base_directory.clone(),
                         &workspace,
                         window,
                         cx,
                     );
+                }
+            })
+            .can_open_image_fallback({
+                let view = cx.entity().downgrade();
+                let workspace = self.workspace.clone();
+                move |window, cx| {
+                    request_preview_link_trust(&view, source_revision, &workspace, window, cx)
                 }
             })
             .on_url_hover({
@@ -1239,9 +1263,50 @@ impl MarkdownPreviewView {
     }
 }
 
+fn request_preview_link_trust(
+    view: &WeakEntity<MarkdownPreviewView>,
+    source_revision: usize,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<bool> {
+    let Ok(Some((source_path, source_project))) = view.read_with(cx, |view, cx| {
+        if view.source_revision != source_revision {
+            return None;
+        }
+        let editor = view.active_editor.as_ref()?.editor.read(cx);
+        let source_path = MarkdownPreviewView::project_path_for_active_editor(editor, cx);
+        Some((source_path, editor.project().cloned()))
+    }) else {
+        return Task::ready(false);
+    };
+    let Some(source_path) = source_path else {
+        return Task::ready(true);
+    };
+    let Some(source_project) = source_project else {
+        return Task::ready(false);
+    };
+    let Ok(trusted) = workspace.update(cx, |workspace, cx| {
+        if workspace.project() != &source_project {
+            return Task::ready(false);
+        }
+        workspace.request_worktree_trust(source_path.worktree_id, window, cx)
+    }) else {
+        return Task::ready(false);
+    };
+    let view = view.clone();
+    cx.spawn(async move |cx| {
+        trusted.await
+            && view
+                .read_with(cx, |view, _| view.source_revision == source_revision)
+                .unwrap_or(false)
+    })
+}
+
 fn handle_url_click(
     url: SharedString,
     view: &WeakEntity<MarkdownPreviewView>,
+    source_revision: usize,
     base_directory: Option<PathBuf>,
     workspace: &WeakEntity<Workspace>,
     window: &mut Window,
@@ -1255,6 +1320,9 @@ fn handle_url_click(
             let slug = SharedString::from(fragment.to_string());
             window.defer(cx, move |window, cx| {
                 if let Some(view) = view.upgrade() {
+                    if view.read(cx).source_revision != source_revision {
+                        return;
+                    }
                     let markdown = view.read(cx).markdown.clone();
                     let active_editor = view
                         .read(cx)
@@ -1280,15 +1348,37 @@ fn handle_url_click(
             });
         }
     } else {
-        open_preview_url(
-            SharedString::from(path_part.to_string()),
-            fragment.map(|fragment| SharedString::from(fragment.to_string())),
-            base_directory,
-            Some(view.clone()),
-            workspace,
-            window,
-            cx,
-        );
+        // The user may release Alt while the trust prompt is open.
+        let modifiers = window.modifiers();
+        let permission = request_preview_link_trust(view, source_revision, workspace, window, cx);
+        let path_part = SharedString::from(path_part.to_owned());
+        let fragment = fragment.map(|fragment| SharedString::from(fragment.to_owned()));
+        let view = view.clone();
+        let workspace = workspace.clone();
+        window
+            .spawn(cx, async move |cx| {
+                if permission.await {
+                    cx.update(|window, cx| {
+                        if view
+                            .read_with(cx, |view, _| view.source_revision == source_revision)
+                            .unwrap_or(false)
+                        {
+                            open_preview_url(
+                                path_part,
+                                fragment,
+                                base_directory,
+                                Some(view),
+                                &workspace,
+                                modifiers,
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                    .ok();
+                }
+            })
+            .detach();
     }
 }
 
@@ -1298,6 +1388,7 @@ fn open_preview_url(
     base_directory: Option<PathBuf>,
     source_view: Option<WeakEntity<MarkdownPreviewView>>,
     workspace: &WeakEntity<Workspace>,
+    modifiers: gpui::Modifiers,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -1311,7 +1402,7 @@ fn open_preview_url(
             .and_then(|fragment| fragment.strip_prefix('L'))
             .and_then(source_position_from_fragment);
 
-        if !window.modifiers().alt
+        if !modifiers.alt
             && workspace
                 .read_with(cx, |workspace, cx| {
                     MarkdownPreviewView::is_markdown_path(
@@ -2359,6 +2450,7 @@ mod tests {
         MouseUpEvent, TestAppContext, VisualTestContext, WindowHandle, px,
     };
     use language::{Buffer, DiskState, Point};
+    use project::trusted_worktrees;
     use project::{Project, ProjectPath};
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -2377,7 +2469,7 @@ mod tests {
     };
 
     use super::{
-        MarkdownPreviewView, filter_non_rendered_matches, open_preview_url,
+        MarkdownPreviewView, filter_non_rendered_matches, handle_url_click, open_preview_url,
         reset_persisted_font_size,
     };
 
@@ -2711,6 +2803,172 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn preview_links_require_trust_for_files_outside_project(cx: &mut TestAppContext) {
+        let url = "https://example.com/guide";
+        let auto_trust_url = "https://example.com/auto-trust";
+        let (project, workspace, window) = markdown_workspace(cx, json!({}), false).await;
+        cx.update(|cx| trusted_worktrees::init(Default::default(), cx));
+        let fs = project.read_with(cx, |project, _| project.fs().as_fake());
+        fs.insert_tree(
+            path!("/outside"),
+            json!({"guide.md": format!("[Guide]({url}) [Auto trust]({auto_trust_url})")}),
+        )
+        .await;
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(
+                        PathBuf::from(path!("/outside/guide.md")),
+                        OpenOptions {
+                            visible: Some(OpenVisible::None),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let preview = open_preview_for_active_editor(cx, &window);
+        cx.run_until_parked();
+
+        project.read_with(cx, |project, cx| {
+            let worktree = project
+                .worktrees(cx)
+                .find(|worktree| worktree.read(cx).is_single_file())
+                .unwrap();
+            assert!(!worktree.read(cx).is_visible());
+        });
+        let click_link = |url: &str, cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    handle_url_click(
+                        url.into(),
+                        &preview.downgrade(),
+                        preview.read(cx).rendered_source_revision,
+                        preview.read(cx).base_directory.clone(),
+                        &workspace.downgrade(),
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let has_trust_prompt = |cx: &TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .active_modal::<workspace::security_modal::SecurityModal>(cx)
+                    .is_some()
+            })
+        };
+
+        click_link(url, cx);
+        assert_eq!(cx.opened_url(), None);
+        assert!(has_trust_prompt(cx));
+        cx.dispatch_action(window.into(), workspace::ToggleWorktreeSecurity);
+        assert!(!has_trust_prompt(cx));
+        assert_eq!(cx.opened_url(), None);
+
+        let set_trust_all = |enabled, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                settings::SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.session.get_or_insert_default().trust_all_worktrees =
+                            Some(enabled);
+                    });
+                });
+            });
+        };
+        set_trust_all(true, cx);
+        click_link(auto_trust_url, cx);
+        assert_eq!(cx.opened_url().as_deref(), Some(auto_trust_url));
+        set_trust_all(false, cx);
+
+        click_link(url, cx);
+        assert_eq!(cx.opened_url().as_deref(), Some(auto_trust_url));
+        assert!(has_trust_prompt(cx));
+        window
+            .update(cx, |_, window, cx| {
+                let confirm = cx.build_action("menu::Confirm", None).unwrap();
+                window.dispatch_action(confirm, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!has_trust_prompt(cx));
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+
+        let editor = preview.read_with(cx, |preview, _| {
+            preview.active_editor.as_ref().unwrap().editor.clone()
+        });
+        editor.update(cx, |editor, cx| {
+            let end = editor.buffer().read(cx).len(cx);
+            editor.edit([(end..end, "\n\nNew paragraph")], cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(199));
+        click_link(auto_trust_url, cx);
+        assert_eq!(cx.opened_url().as_deref(), Some(auto_trust_url));
+    }
+
+    #[gpui::test]
+    async fn preview_opens_links_without_a_backing_file(cx: &mut TestAppContext) {
+        let url = "https://example.com/release-notes";
+        let (project, workspace, window) = markdown_workspace(cx, json!({}), false).await;
+        let buffer = cx.new(|cx| {
+            Buffer::local(
+                format!("[Notes]({url}) [Jump](#details)\n\n## Details\n"),
+                cx,
+            )
+        });
+        let editor = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    let editor = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+                    workspace.add_item_to_active_pane(
+                        Box::new(editor.clone()),
+                        None,
+                        true,
+                        window,
+                        cx,
+                    );
+                    editor
+                })
+            })
+            .unwrap();
+        let preview = open_preview_for_active_editor(cx, &window);
+        cx.run_until_parked();
+
+        window
+            .update(cx, |_, window, cx| {
+                for destination in [url, "#details"] {
+                    handle_url_click(
+                        destination.into(),
+                        &preview.downgrade(),
+                        preview.read(cx).rendered_source_revision,
+                        None,
+                        &workspace.downgrade(),
+                        window,
+                        cx,
+                    );
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+        window
+            .update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let snapshot = editor.snapshot(window, cx);
+                    assert_eq!(editor.selections.newest::<Point>(&snapshot).head().row, 2);
+                });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     async fn opens_preview_file_links_at_positions(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -2738,6 +2996,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -2765,6 +3024,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -2787,6 +3047,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -2822,6 +3083,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -2845,6 +3107,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project/docs"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -2887,6 +3150,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -2937,6 +3201,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -2960,6 +3225,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -2991,6 +3257,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3022,6 +3289,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );
@@ -3049,13 +3317,14 @@ mod tests {
             "a dead anchor must open the document at the top"
         );
 
+        cx.update(|_, cx| trusted_worktrees::init(Default::default(), cx));
         cx.simulate_modifiers_change(Modifiers::alt());
         multi_workspace.update_in(cx, |_, window, cx| {
-            open_preview_url(
+            handle_url_click(
                 "notes.md:5:3".into(),
-                None,
-                Some(PathBuf::from(path!("/project"))),
-                None,
+                &other_preview.downgrade(),
+                other_preview.read(cx).rendered_source_revision,
+                other_preview.read(cx).base_directory.clone(),
                 &workspace_weak,
                 window,
                 cx,
@@ -3063,6 +3332,17 @@ mod tests {
         });
         cx.run_until_parked();
         cx.simulate_modifiers_change(Modifiers::default());
+        multi_workspace.update_in(cx, |_, window, cx| {
+            assert!(
+                workspace
+                    .read(cx)
+                    .active_modal::<workspace::security_modal::SecurityModal>(cx)
+                    .is_some()
+            );
+            let confirm = cx.build_action("menu::Confirm", None).unwrap();
+            window.dispatch_action(confirm, cx);
+        });
+        cx.run_until_parked();
 
         let raw_editor = workspace.read_with(cx, |workspace, cx| {
             workspace
@@ -3117,6 +3397,7 @@ mod tests {
                 Some(PathBuf::from(path!("/project"))),
                 None,
                 &workspace_weak,
+                Modifiers::default(),
                 window,
                 cx,
             );

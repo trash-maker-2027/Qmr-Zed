@@ -2,8 +2,8 @@ use crate::components::KernelListItem;
 use crate::setup_editor_session_actions;
 use crate::{
     kernels::{
-        Kernel, KernelSession, KernelSpecification, NativeRunningKernel, RemoteRunningKernel,
-        SshRunningKernel, WslRunningKernel,
+        Kernel, KernelSession, KernelSpecification, NativeKernelSpecification, NativeRunningKernel,
+        RemoteRunningKernel, SshRunningKernel, WslRunningKernel,
     },
     outputs::{
         ExecutionStatus, ExecutionView, ExecutionViewFinishedEmpty, ExecutionViewFinishedSmall,
@@ -299,7 +299,7 @@ impl Session {
 
         let kernel = match self.kernel_specification.clone() {
             KernelSpecification::Jupyter(kernel_specification) => NativeRunningKernel::new(
-                kernel_specification,
+                NativeKernelSpecification::Jupyter(kernel_specification),
                 entity_id,
                 working_directory,
                 self.fs.clone(),
@@ -308,7 +308,7 @@ impl Session {
                 cx,
             ),
             KernelSpecification::PythonEnv(env_specification) => NativeRunningKernel::new(
-                env_specification.as_local_spec(),
+                NativeKernelSpecification::PythonEnv(env_specification),
                 entity_id,
                 working_directory,
                 self.fs.clone(),

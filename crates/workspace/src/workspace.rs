@@ -64,11 +64,12 @@ use gpui::{
     Bounds, ClipboardItem, Context, CursorStyle, Decorations, DragMoveEvent, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior, Hsla, KeyContext, Keystroke,
     ManagedView, MouseButton, PathPromptOptions, Point, PromptButton, PromptLevel, Render,
-    ResizeEdge, Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt, Tiling,
-    WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas, point,
-    relative, size, transparent_black,
+    ResizeEdge, Size, Stateful, Subscription, Task, TaskExt, Tiling, WeakEntity, WindowBounds,
+    WindowHandle, WindowId, WindowOptions, actions, canvas, point, relative, size,
+    transparent_black,
 };
 pub use history_manager::*;
+use invalid_item_view::InvalidItemView;
 pub use item::{
     Item, ItemHandle, ItemSettings, PreviewTabsSettings, ProjectItem, SerializableItem,
     SerializableItemHandle, WeakItemHandle,
@@ -1010,6 +1011,7 @@ impl ProjectItemRegistry {
                     .is_some_and(|entry| entry.is_file());
                 let entry_abs_path = project.read(cx).absolute_path(&project_path, cx);
                 let is_local = project.read(cx).is_local();
+                let worktree = project.read(cx).worktree_for_id(project_path.worktree_id, cx);
                 let project_item =
                     <T::Item as project::ProjectItem>::try_open(project, &project_path, cx)?;
                 let project = project.clone();
@@ -1052,6 +1054,11 @@ impl ProjectItemRegistry {
                                             )
                                         })?
                                     {
+                                        let broken_project_item_view = if let Some(worktree) = worktree {
+                                            broken_project_item_view.with_project_path(worktree, project_path)
+                                        } else {
+                                            broken_project_item_view
+                                        };
                                         let build_workspace_item = Box::new(
                                             move |_: &mut Pane, _: &mut Window, cx: &mut Context<Pane>| {
                                                 cx.new(|_| broken_project_item_view).boxed_clone()
@@ -5848,6 +5855,9 @@ impl Workspace {
                 if item
                     .project_path(cx)
                     .is_some_and(|path| self.is_deleted_history_path(&path, cx))
+                    || item
+                        .downcast::<InvalidItemView>()
+                        .is_some_and(|view| view.read(cx).has_deleted_file(cx))
                 {
                     pane.update(cx, |pane, _| {
                         pane.nav_history_mut().remove_item(item.item_id())
@@ -6204,10 +6214,13 @@ impl Workspace {
             title = render_window_title_format(default_template, separator, &context);
         }
 
-        let document_path = active_project_path
-            .as_ref()
-            .and_then(|path| project.absolute_path(path, cx));
-        window.set_document_path(document_path.as_deref());
+        #[cfg(target_os = "macos")]
+        {
+            let document_path = active_project_path
+                .as_ref()
+                .and_then(|path| project.absolute_path(path, cx));
+            window.set_document_path(document_path.as_deref());
+        }
 
         if let Some(last_title) = self.last_window_title.as_ref()
             && &title == last_title
@@ -6215,7 +6228,8 @@ impl Workspace {
             return;
         }
         window.set_window_title(&title);
-        SystemWindowTabController::update_tab_title(
+        #[cfg(target_os = "macos")]
+        gpui::SystemWindowTabController::update_tab_title(
             cx,
             window.window_handle().window_id(),
             SharedString::from(&title),
@@ -6310,14 +6324,15 @@ impl Workspace {
         }
     }
 
-    fn update_window_edited(&mut self, window: &mut Window, cx: &mut App) {
+    fn update_window_edited(&mut self, _window: &mut Window, cx: &mut App) {
         if !self.owns_window_chrome() {
             return;
         }
         let is_edited = self.is_window_edited(cx);
         if is_edited != self.window_edited {
             self.window_edited = is_edited;
-            window.set_window_edited(self.window_edited);
+            #[cfg(target_os = "macos")]
+            _window.set_window_edited(self.window_edited);
         }
     }
 
@@ -6342,6 +6357,7 @@ impl Workspace {
         self.apply_window_title(window, cx);
 
         self.window_edited = self.is_window_edited(cx);
+        #[cfg(target_os = "macos")]
         window.set_window_edited(self.window_edited);
     }
 
@@ -7860,16 +7876,18 @@ impl Workspace {
             return;
         };
         let windows = cx.windows();
-        let next_window =
-            SystemWindowTabController::get_next_tab_group_window(cx, current_window_id).or_else(
-                || {
-                    windows
-                        .iter()
-                        .cycle()
-                        .skip_while(|window| window.window_id() != current_window_id)
-                        .nth(1)
-                },
-            );
+        #[cfg(target_os = "macos")]
+        let group_window =
+            gpui::SystemWindowTabController::get_next_tab_group_window(cx, current_window_id);
+        #[cfg(not(target_os = "macos"))]
+        let group_window = None;
+        let next_window = group_window.or_else(|| {
+            windows
+                .iter()
+                .cycle()
+                .skip_while(|window| window.window_id() != current_window_id)
+                .nth(1)
+        });
 
         if let Some(window) = next_window {
             window
@@ -7883,17 +7901,19 @@ impl Workspace {
             return;
         };
         let windows = cx.windows();
-        let prev_window =
-            SystemWindowTabController::get_prev_tab_group_window(cx, current_window_id).or_else(
-                || {
-                    windows
-                        .iter()
-                        .rev()
-                        .cycle()
-                        .skip_while(|window| window.window_id() != current_window_id)
-                        .nth(1)
-                },
-            );
+        #[cfg(target_os = "macos")]
+        let group_window =
+            gpui::SystemWindowTabController::get_prev_tab_group_window(cx, current_window_id);
+        #[cfg(not(target_os = "macos"))]
+        let group_window = None;
+        let prev_window = group_window.or_else(|| {
+            windows
+                .iter()
+                .rev()
+                .cycle()
+                .skip_while(|window| window.window_id() != current_window_id)
+                .nth(1)
+        });
 
         if let Some(window) = prev_window {
             window
@@ -8004,6 +8024,75 @@ impl Workspace {
         settings::update_settings_file(fs, cx, move |settings, _cx| {
             theme_settings::set_mode(settings, next_mode);
         });
+    }
+
+    fn directory_worktree_id(&self, directory: &Path, cx: &App) -> Option<WorktreeId> {
+        self.project().read(cx).worktrees(cx).find_map(|worktree| {
+            let worktree = worktree.read(cx);
+            (worktree.abs_path().as_ref() == directory).then(|| worktree.id())
+        })
+    }
+
+    pub fn is_directory_trusted(&self, directory: &Path, cx: &mut App) -> bool {
+        self.directory_worktree_id(directory, cx)
+            .is_some_and(|id| self.is_worktree_trusted(id, cx) == Some(true))
+    }
+
+    pub fn request_directory_trust(
+        &mut self,
+        directory: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let Some(id) = self.directory_worktree_id(directory, cx) else {
+            return Task::ready(false);
+        };
+        self.request_worktree_trust(id, window, cx)
+    }
+
+    fn is_worktree_trusted(&self, worktree_id: WorktreeId, cx: &mut App) -> Option<bool> {
+        let trusted_worktrees = TrustedWorktrees::try_get_global(cx)?;
+        let project = self.project().read(cx);
+        project.worktree_for_id(worktree_id, cx)?;
+        let worktree_store = project.worktree_store();
+        Some(trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+            trusted_worktrees.require_trust(&worktree_store, worktree_id, cx)
+        }))
+    }
+
+    /// Confirms that the source worktree still belongs to this project and is trusted.
+    pub fn request_worktree_trust(
+        &mut self,
+        worktree_id: WorktreeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        match self.is_worktree_trusted(worktree_id, cx) {
+            Some(true) => return Task::ready(true),
+            None => return Task::ready(false),
+            Some(false) => {}
+        }
+
+        self.show_worktree_trust_security_modal(false, window, cx);
+        let Some(modal) = self.active_modal::<SecurityModal>(cx) else {
+            return Task::ready(false);
+        };
+        let (closed_sender, closed_receiver) = oneshot::channel();
+        let closed_subscription = cx.observe_release(&modal, move |_, _, _| {
+            closed_sender.send(()).ok();
+        });
+        let project = self.project().downgrade();
+        cx.spawn(async move |workspace, cx| {
+            let closed = closed_receiver.await.is_ok();
+            drop(closed_subscription);
+            closed
+                && workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.project().downgrade() == project
+                            && workspace.is_worktree_trusted(worktree_id, cx) == Some(true)
+                    })
+                    .unwrap_or(false)
+        })
     }
 
     pub fn show_worktree_trust_security_modal(
@@ -11919,15 +12008,27 @@ mod tests {
             )])
         });
 
+        let document_path = |cx: &mut gpui::VisualTestContext| {
+            let active_path = workspace.read_with(cx, |workspace, cx| {
+                let path = workspace.active_item(cx)?.project_path(cx)?;
+                workspace.project().read(cx).absolute_path(&path, cx)
+            });
+            #[cfg(target_os = "macos")]
+            assert_eq!(cx.document_path(), active_path);
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(cx.document_path(), None);
+            active_path
+        };
+
         // Initially no document path
-        assert_eq!(cx.document_path(), None);
+        assert_eq!(document_path(cx), None);
 
         // Add an item - document path should be set
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.add_item_to_active_pane(Box::new(item1), None, true, window, cx)
         });
         assert_eq!(
-            cx.document_path(),
+            document_path(cx),
             Some(std::path::PathBuf::from("root/one.txt"))
         );
 
@@ -11936,7 +12037,7 @@ mod tests {
             workspace.add_item_to_active_pane(Box::new(item2), None, true, window, cx)
         });
         assert_eq!(
-            cx.document_path(),
+            document_path(cx),
             Some(std::path::PathBuf::from("root/two.txt"))
         );
 
@@ -11947,7 +12048,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            cx.document_path(),
+            document_path(cx),
             Some(std::path::PathBuf::from("root/one.txt"))
         );
 
@@ -11957,7 +12058,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(cx.document_path(), None);
+        assert_eq!(document_path(cx), None);
     }
 
     #[gpui::test]

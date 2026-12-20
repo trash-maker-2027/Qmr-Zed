@@ -14,8 +14,7 @@ use client::{AnyProtoClient, TypedEnvelope, proto};
 use collections::{BTreeMap, HashMap, HashSet};
 use extension::{
     CodeLabel, Command, Completion, ContextServerConfiguration, Extension, ExtensionHostProxy,
-    KeyValueStoreDelegate, LibManifestEntry, ProjectDelegate, SlashCommand,
-    SlashCommandArgumentCompletion, SlashCommandOutput, Symbol, WorktreeDelegate,
+    KeyValueStoreDelegate, LibManifestEntry, ProjectDelegate, Symbol, WorktreeDelegate,
 };
 use fs::{FakeFs, Fs, RealFs, RemoveOptions};
 use futures::{AsyncReadExt, FutureExt, StreamExt, io::BufReader};
@@ -4780,23 +4779,6 @@ impl Extension for FakeExtension {
         _language_server_id: LanguageServerName,
         _symbols: Vec<Symbol>,
     ) -> anyhow::Result<Vec<Option<CodeLabel>>> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn complete_slash_command_argument(
-        &self,
-        _command: SlashCommand,
-        _arguments: Vec<String>,
-    ) -> anyhow::Result<Vec<SlashCommandArgumentCompletion>> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn run_slash_command(
-        &self,
-        _command: SlashCommand,
-        _arguments: Vec<String>,
-        _worktree: Option<Arc<dyn WorktreeDelegate>>,
-    ) -> anyhow::Result<SlashCommandOutput> {
         anyhow::bail!("not supported by FakeExtension")
     }
 

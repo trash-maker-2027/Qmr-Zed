@@ -10,11 +10,10 @@ use editor::{Editor, EditorEvent, MultiBufferOffset, SelectionEffects, scroll::A
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
-    Action, App, AsyncApp, AvailableSpace, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div,
-    Entity, FocusHandle, Focusable, Global, KeyContext, ListState, ReadGlobal as _, Role,
-    ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
-    WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, container_query, div,
-    list, point, prelude::*, px, uniform_list,
+    Action, App, AsyncApp, AvailableSpace, ClipboardItem, Div, Entity, FocusHandle, Focusable,
+    Global, KeyContext, ListState, ReadGlobal as _, Role, ScrollHandle, Stateful, Subscription,
+    Task, TitlebarOptions, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowOptions, actions, container_query, div, list, point, prelude::*, px, uniform_list,
 };
 
 use language::Buffer;
@@ -23,9 +22,7 @@ use project::{Project, ProjectPath, Worktree, WorktreeId};
 use release_channel::ReleaseChannel;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use settings::{
-    IntoGpui, Settings, SettingsContent, SettingsStore, initial_project_settings_content,
-};
+use settings::{Settings, SettingsContent, SettingsStore, initial_project_settings_content};
 use std::{
     any::{Any, TypeId},
     cell::RefCell,
@@ -546,7 +543,7 @@ fn open_settings_editor_with(
             .ui_font_size(cx)
             .into();
 
-        let default_bounds = DEFAULT_ADDITIONAL_WINDOW_SIZE;
+        let default_bounds = gpui::size(px(900.), px(750.));
         let default_rem_size = 16.0;
         let scale_factor = current_rem_size / default_rem_size;
         let scaled_bounds: gpui::Size<Pixels> = default_bounds.map(|axis| axis * scale_factor);
@@ -671,7 +668,7 @@ struct SearchDocument {
 
 struct SearchIndex {
     documents: Vec<SearchDocument>,
-    fuzzy_match_candidates: Vec<StringMatchCandidate>,
+    fuzzy_match_candidates: Arc<Vec<StringMatchCandidate>>,
     key_lut: Vec<SearchKeyLUTEntry>,
     language_fields: HashMap<&'static str, FileMask>,
 }
@@ -2132,14 +2129,13 @@ impl SettingsWindow {
                         .collect::<Vec<usize>>()
                 }
             });
-            let cancel_flag = std::sync::atomic::AtomicBool::new(false);
             let fuzzy_search_task = fuzzy::match_strings(
-                search_index.fuzzy_match_candidates.as_slice(),
+                search_index.fuzzy_match_candidates.clone(),
                 &query,
                 false,
                 true,
                 search_index.fuzzy_match_candidates.len(),
-                &cancel_flag,
+                Default::default(),
                 cx.background_executor().clone(),
             );
 
@@ -2325,7 +2321,7 @@ impl SettingsWindow {
             documents,
             key_lut,
             language_fields,
-            fuzzy_match_candidates,
+            fuzzy_match_candidates: Arc::new(fuzzy_match_candidates),
         }));
     }
 
@@ -4136,57 +4132,6 @@ impl SettingsWindow {
         false
     }
 
-    /// Navigate to a setting by its json_path.
-    /// Clears the sub-page stack and scrolls to the setting item.
-    /// Returns true if the setting was found, false otherwise.
-    pub fn navigate_to_setting(
-        &mut self,
-        json_path: &str,
-        window: &mut Window,
-        cx: &mut Context<SettingsWindow>,
-    ) -> bool {
-        self.sub_page_stack.clear();
-        if json_path.starts_with("languages.") && !self.filter_by_json_path(json_path).is_empty() {
-            self.open_path(json_path, window, cx);
-            return !self.sub_page_stack.is_empty();
-        }
-
-        for (page_index, page) in self.pages.iter().enumerate() {
-            for (item_index, item) in page.items.iter().enumerate() {
-                let path = canonical_path(json_path);
-                let found = match item {
-                    SettingsPageItem::SettingItem(setting) => {
-                        setting.field.json_path() == Some(path)
-                    }
-                    SettingsPageItem::DynamicItem(dynamic) => {
-                        std::iter::once(&dynamic.discriminant)
-                            .chain(dynamic.fields.iter().flatten())
-                            .any(|setting| setting.field.json_path() == Some(path))
-                    }
-                    _ => false,
-                };
-                if found {
-                    if let Some(navbar_entry_index) = self
-                        .navbar_entries
-                        .iter()
-                        .position(|e| e.page_index == page_index && e.is_root)
-                    {
-                        self.open_and_scroll_to_navbar_entry(
-                            navbar_entry_index,
-                            None,
-                            false,
-                            window,
-                            cx,
-                        );
-                        self.scroll_to_content_item(item_index, window, cx);
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
     pub(crate) fn pop_sub_page(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
         if let Some(popped) = self.sub_page_stack.pop()
             && popped.link.r#type == SubPageType::SkillCreator
@@ -4958,11 +4903,10 @@ fn render_font_picker(
     _window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
-    let current_value = field
-        .value
-        .as_ref()
-        .cloned()
-        .map_or_else(|| SharedString::default(), |value| value.into_gpui());
+    let current_value = field.value.as_ref().cloned().map_or_else(
+        || SharedString::default(),
+        |value| SharedString::from(value.0),
+    );
 
     let handle = ui::PopoverMenuHandle::default();
     PopoverMenu::new("font-picker")
@@ -5130,12 +5074,12 @@ pub mod test {
         let index = view.read_with(cx, |view, _| view.search_index.clone().unwrap());
         for query in ["界面语言", "Language", "display_language"] {
             let matches = fuzzy::match_strings(
-                &index.fuzzy_match_candidates,
+                index.fuzzy_match_candidates.clone(),
                 query,
                 false,
                 true,
                 10,
-                &std::sync::atomic::AtomicBool::new(false),
+                Default::default(),
                 cx.background_executor.clone(),
             )
             .await;

@@ -365,15 +365,7 @@ fn find_target(
 }
 
 fn is_numeric_string(s: &str) -> bool {
-    if s.is_empty() {
-        return false;
-    }
-
-    let (_, rest) = if let Some(r) = s.strip_prefix('-') {
-        (true, r)
-    } else {
-        (false, s)
-    };
+    let rest = s.trim_prefix('-');
 
     if rest.is_empty() {
         return false;

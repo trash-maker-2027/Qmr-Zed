@@ -313,6 +313,19 @@ or by right-clicking and selecting **Copy Permalink to Line**.
 From a file tab or the Project Panel, you can also **Open File Permalink** or **Copy File Permalink**
 for the whole file (without a line selection).
 
+### Commit Links
+
+QMR Zed opens a commit from a link of the format `qmrzed://git/commit/<revision>?repo=<path>`.
+`<revision>` is a commit SHA or another Git revision, such as `HEAD`, `HEAD~1`, or a branch name.
+`<path>` is the path to the repository.
+
+```sh
+qmrzed "qmrzed://git/commit/HEAD?repo=/path/to/repo"
+```
+
+Any `#`, `?`, or `%` in a revision must be percent-encoded.
+For example, a branch named `topic#1` is written as `topic%231`.
+
 ## Diff Hunk Keyboard Shortcuts
 
 When viewing files with changes, QMR Zed displays diff hunks that can be expanded or collapsed for detailed review:

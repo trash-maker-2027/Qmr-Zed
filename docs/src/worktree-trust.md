@@ -25,6 +25,13 @@ remote projects are evaluated separately.
 Restricted Mode prevents project settings from being applied and project
 language servers from being installed or started. Global tools can still run.
 
+QMR Zed also blocks [dev containers](./dev-containers.md), including
+`initializeCommand` on the host, until you trust the project.
+
+Links in a Markdown preview, including links to images that failed to load,
+require trust in the worktree containing the Markdown file. You can still jump
+to a heading in the same document.
+
 Trusting the worktree does not install extensions. [Extension approvals](./extensions/capabilities.md)
 are separate from worktree trust.
 

@@ -96,7 +96,6 @@ impl KeyBinding {
                 focus_handle: Some(focus),
             } => window
                 .highest_precedence_binding_for_action_in(action.as_ref(), focus)
-                .or_else(|| window.highest_precedence_binding_for_action(action.as_ref()))
                 .is_some(),
             _ => false,
         }
@@ -185,6 +184,23 @@ impl KeyBinding {
         self
     }
 
+    fn binding_for_action(
+        action: &dyn Action,
+        focus: Option<&FocusHandle>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<gpui::KeyBinding> {
+        // A menu may target a list while focus is still in a text field. Falling back
+        // to that field would label a different action with the same shortcut.
+        if let Some(focus) = focus {
+            return window.highest_precedence_binding_for_action_in(action, focus);
+        }
+        window
+            .focused(cx)
+            .and_then(|focus| window.highest_precedence_binding_for_action_in(action, &focus))
+            .or_else(|| window.highest_precedence_binding_for_action(action))
+    }
+
     /// Resolves this keybinding's keystrokes the same way rendering does
     /// (matching the visible accelerator). Returns `None` when there is no
     /// binding.
@@ -194,13 +210,8 @@ impl KeyBinding {
                 action,
                 focus_handle,
             } => {
-                let binding = focus_handle
-                    .clone()
-                    .or_else(|| window.focused(cx))
-                    .and_then(|focus| {
-                        window.highest_precedence_binding_for_action_in(action.as_ref(), &focus)
-                    })
-                    .or_else(|| window.highest_precedence_binding_for_action(action.as_ref()))?;
+                let binding =
+                    Self::binding_for_action(action.as_ref(), focus_handle.as_ref(), window, cx)?;
                 binding.keystrokes().to_vec()
             }
             Source::Keystrokes { keystrokes } => keystrokes.to_vec(),
@@ -301,12 +312,7 @@ impl RenderOnce for KeyBinding {
             Source::Action {
                 action,
                 focus_handle,
-            } => focus_handle
-                .or_else(|| window.focused(cx))
-                .and_then(|focus| {
-                    window.highest_precedence_binding_for_action_in(action.as_ref(), &focus)
-                })
-                .or_else(|| window.highest_precedence_binding_for_action(action.as_ref()))
+            } => Self::binding_for_action(action.as_ref(), focus_handle.as_ref(), window, cx)
                 .map(|binding| render_keybinding(binding.keystrokes())),
             Source::Keystrokes { keystrokes } => Some(render_keybinding(keystrokes.as_ref())),
         }
@@ -642,12 +648,6 @@ impl KeyIcon {
         self.size = size.into();
         self
     }
-}
-
-/// Returns a textual representation of the key binding for the given [`Action`].
-pub fn text_for_action(action: &dyn Action, window: &Window, cx: &App) -> Option<String> {
-    let key_binding = window.highest_precedence_binding_for_action(action)?;
-    Some(text_for_keybinding_keystrokes(key_binding.keystrokes(), cx))
 }
 
 pub fn text_for_keystrokes(keystrokes: &[Keystroke], cx: &App) -> String {

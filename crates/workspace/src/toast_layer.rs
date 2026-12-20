@@ -160,14 +160,6 @@ impl ToastLayer {
         cx.notify();
     }
 
-    pub fn active_toast<V>(&self) -> Option<Entity<V>>
-    where
-        V: 'static,
-    {
-        let active_toast = self.active_toast.as_ref()?;
-        active_toast.toast.view().downcast::<V>().ok()
-    }
-
     pub fn has_active_toast(&self) -> bool {
         self.active_toast.is_some()
     }

@@ -1,4 +1,3 @@
-#![cfg_attr(not(target_os = "windows"), allow(unused))]
 #![allow(clippy::test_attr_in_doctest)]
 
 use perf::*;
@@ -6,7 +5,7 @@ use proc_macro::TokenStream;
 use quote::{ToTokens, quote};
 use syn::{ItemFn, LitStr, parse_macro_input, parse_quote};
 
-/// A macro used in tests for cross-platform path string literals in tests. On Windows it replaces
+/// A cross-platform path string literal for tests. On Windows it replaces
 /// `/` with `\\` and adds `C:` to the beginning of absolute paths. On other platforms, the path is
 /// returned unmodified.
 ///
@@ -14,7 +13,7 @@ use syn::{ItemFn, LitStr, parse_macro_input, parse_quote};
 /// ```rust
 /// use util_macros::path;
 ///
-/// let path = path!("/Users/user/file.txt");
+/// let path = format!(path!("/Users/{}/file.txt"), "user");
 /// #[cfg(target_os = "windows")]
 /// assert_eq!(path, "C:\\Users\\user\\file.txt");
 /// #[cfg(not(target_os = "windows"))]
@@ -22,20 +21,12 @@ use syn::{ItemFn, LitStr, parse_macro_input, parse_quote};
 /// ```
 #[proc_macro]
 pub fn path(input: TokenStream) -> TokenStream {
-    let path = parse_macro_input!(input as LitStr);
-    let mut path = path.value();
-
-    #[cfg(target_os = "windows")]
-    {
-        path = path.replace("/", "\\");
-        if path.starts_with("\\") {
-            path = format!("C:{}", path);
-        }
+    let path = parse_macro_input!(input as LitStr).value();
+    let mut windows_path = path.replace('/', "\\");
+    if windows_path.starts_with('\\') {
+        windows_path.insert_str(0, "C:");
     }
-
-    TokenStream::from(quote! {
-        #path
-    })
+    platform_literal(&path, &windows_path)
 }
 
 /// This macro replaces the path prefix `file:///` with `file:///C:/` for Windows.
@@ -53,15 +44,8 @@ pub fn path(input: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro]
 pub fn uri(input: TokenStream) -> TokenStream {
-    let uri = parse_macro_input!(input as LitStr);
-    let uri = uri.value();
-
-    #[cfg(target_os = "windows")]
-    let uri = uri.replace("file:///", "file:///C:/");
-
-    TokenStream::from(quote! {
-        #uri
-    })
+    let uri = parse_macro_input!(input as LitStr).value();
+    platform_literal(&uri, &uri.replace("file:///", "file:///C:/"))
 }
 
 /// This macro replaces the line endings `\n` with `\r\n` for Windows.
@@ -79,15 +63,20 @@ pub fn uri(input: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro]
 pub fn line_endings(input: TokenStream) -> TokenStream {
-    let text = parse_macro_input!(input as LitStr);
-    let text = text.value();
+    let text = parse_macro_input!(input as LitStr).value();
+    platform_literal(&text, &text.replace('\n', "\r\n"))
+}
 
-    #[cfg(target_os = "windows")]
-    let text = text.replace("\n", "\r\n");
-
-    TokenStream::from(quote! {
-        #text
-    })
+// Proc macros run on the host. Select the literal on the caller's target instead,
+// keeping it usable as a format string or a pattern.
+fn platform_literal(original: &str, windows: &str) -> TokenStream {
+    quote! {
+        ::core::cfg_select! {
+            target_os = "windows" => { #windows },
+            _ => { #original },
+        }
+    }
+    .into()
 }
 
 /// Inner data for the perf macro.

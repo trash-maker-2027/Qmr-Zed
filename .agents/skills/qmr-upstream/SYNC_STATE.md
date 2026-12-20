@@ -3,11 +3,26 @@
 ## 当前状态
 
 ```text
-last_reviewed_sha: 344bcda06a42124147911e689684d48a8853ef6b
-last_ported_sha: 954db7a35d0bb4a94def7d26c0e6d2282707d6fd
+last_reviewed_sha: 19a29e344f5a187606f8ee865563b26dd458bfc3
+last_ported_sha: 3db79f291a3d326ab8589d1aa6a81f87300154bb
 merge_base_sha: 26363aabdb31a0c016728634202e1ad5067033aa
-updated_at: 2026-12-13
+updated_at: 2026-12-18
 ```
+
+## 2026-12-18 双仓同步
+
+以 `origin/dev@289aaa88d0` 为基线，连续核对至 [`19a29e344f`](https://github.com/zed-industries/zed/commit/19a29e344f5a187606f8ee865563b26dd458bfc3)。
+[Zed 逐项记录](reviews/2026-12-18-19a29e344f.md) 覆盖 116 个新提交、16 个历史挂起项及另外 8 个前置提交。
+新增范围移入 53 项，历史挂起中移入 14 项，连同前置共移入 75 个不同提交。最新移植为 #68360；
+之后的 #68340 仅涉及已移除的 DAP。#67489 的服务端表已不在本项目，原挂起项只保留 #66287。
+
+[GPUI 逐项记录](reviews/2026-12-18-gpui-d515a5c87e.md) 单列 263 项。
+组织库 [PR #1](https://github.com/trash-maker-2027/Qmr-GPUI/pull/1) 已合并到 `dev` [`821ab22bd8`](https://github.com/trash-maker-2027/Qmr-GPUI/commit/821ab22bd870997e7f8a01543cd69d7872a7d77a)，包含上游 [`d515a5c87e`](https://github.com/zed-industries/gpui/commit/d515a5c87e7c46db8db2478ec22cfea301f6e549)。
+8 个直接依赖及锁文件中 20 个包固定为 [`ccdcfdc600`](https://github.com/trash-maker-2027/Qmr-GPUI/commit/ccdcfdc6009be59bbf77ddb298525ede8421e07a)。原有键盘输入、窗口退出、
+应用字体与旧按键别名继续使用。QMR 在 `eef3373d1f` 已移除通话与屏幕共享，旧的采集接口不再构成升级前置。
+
+本轮保留 QMR 的逐屏终端通知、扩展独立授权和发布政策。Unix 远端命令改用一次性引用，
+连接不支持该协议的服务端时需先升级。下方较早记录描述当时的仓库状态；同一 SHA 以最新条目为准。
 
 ## 2026-12-13 GPUI 拆分
 
@@ -417,24 +432,149 @@ fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先�
 | 2026-12-13 | `2b464f8cac9596dbcd4179fdca4b08b61b1c5040` | #68052 | gpui: Use GPUI from the zed-industries/gpui repository | 适配移植 | `27e23148c7` | 改用组织内 GPUI 仓库；编辑器不再维护库的发布与 Web 示例工具。 |
 | 2026-12-13 | `fa851cb00024c339db871f2231833117fbfa2b45` | #68085 | editor: Fix panic when soft wrap splits an unmeasured fold placeholder | 已移植 | `c6bbd6af30` | 软换行时不拆开尚未测量的折叠占位符。 |
 | 2026-12-13 | `954db7a35d0bb4a94def7d26c0e6d2282707d6fd` | #68131 | Bump gpui to latest | 适配移植 | `27e23148c7` | 以 Zed 使用的独立库版本为基线，适配包名、显示服务、测试日志及绝对路径。 |
+| 2026-12-18 | `b21a93769673ef009ef3ca6ff12ca48c9587275e` | #67754 | project: Keep the cursor line's indentation when on-type formatting strips it | 直接移植 | `4bdcb98083` | QMR 的 lsp_command 与 lsp_store 仍处理这种编辑，补入编辑器及项目集成测试。 |
+| 2026-12-18 | `f75f0d5f5008a654213d25511ebade1ecabf090f` | #67801 | Support preselected LSP completions | 适配移植 | `cbdb312b32` | code_context_menus 共用已有排序层级，保留 QMR 的标签、代码片段和分批补全。 |
+| 2026-12-18 | `91d08a079b952cce7d44d57e0ad1a861adaf5360` | #67364 | sqlez: Reset `Statement` even if callback panics | 直接移植 | `a4d1e535c4` | sqlez 的 Statement 复用路径相同，加入展开调用栈后的复用回归。 |
+| 2026-12-18 | `dd6fe73c1887fb363bbd71c72c3e1cac523fda03` | #61894 | language: Fix block auto-indent when the pasted block starts with a blank line | 直接移植 | `074f9e0f2f` | language::Buffer 与 Vim 粘贴都保留，覆盖空行和缩进的组合。 |
+| 2026-12-18 | `7b60a6b30f77d62c47625c3e2cfe6e9e6cf62dfa` | #67354 | agent_ui: Skip hidden link destinations in thread search | 不适用 | — | agent_ui 已删除；markdown_preview_view 中已有 filter_non_rendered_matches。为不存在的第二个调用方改共享解析方式没有收益。 |
+| 2026-12-18 | `16e3b7d3fe1ef7df93e462624ac1d917f89ca2f3` | #67957 | Use the canonical GLSL grammar repository | 不适用 | — | 仓库没有 extensions/glsl/extension.toml；扩展市场的外部清单不由本仓库维护。 |
+| 2026-12-18 | `20c548677bb9bbeb63d9682454df13a1f0299b47` | #61368 | gpui: Fix compositor-assigned Wayland layer-shell dimensions | 随库 | GPUI `ccdcfdc600` | 拆分前已在 GPUI 7e34f825 引入，06475145 还区分了请求尺寸与合成器配置，不能用早期补丁覆盖。 |
+| 2026-12-18 | `fdba18ab532257537baac90f61c48dffdcbf0aa8` | #67972 | gpui_windows: Record the current Arabic combining mark offset | 随库 | GPUI `ccdcfdc600` | GPUI dd9a3520 已修复 Windows 文本布局；编辑器没有独立 DirectWrite 实现。 |
+| 2026-12-18 | `67a9611f289a406fe04d65d9dabfbe71e621c009` | #67967 | vim: Use the published nvim-rs 0.9.2 release | 直接移植 | `eff29c16fe` | 开发依赖仍指向 Git 修订，切换为发布版并同步锁文件，不改 Vim 行为。 |
+| 2026-12-18 | `ad561e3eb4cfb32c7d1de8ca38b437f9b8e9a5e8` | #67963 | Use the published YAML grammar | 直接移植 | `a47a5a3e9a` | Cargo 清单和锁文件切到 0.7.2，保留现有 YAML 查询与语言注册。 |
+| 2026-12-18 | `0b1f17d4ee072b1acd566896d8eeda89373049d4` | #67964 | Use upstream Python Environment Tools | 适配移植 | `92acac541f` | 合并 PET 来源、工作区依赖和锁文件，保留 QMR 现有 Python 工具链选择入口。 |
+| 2026-12-18 | `5e09df0f8a9901d3a73bb32a91873c5103d2d6ef` | #67961 | Use the published HEEx grammar in language tests | 直接移植 | `8932d9232e` | 测试依赖更新到 tree-sitter-heex 0.8.1，不改变用户安装扩展的方式。 |
+| 2026-12-18 | `d036a8a6875102db5e5e3d217f753b8bb8447bd8` | #67956 | Use CPAL 0.18.2 from crates.io | 适配移植 | `92acac541f` | 保留所需音频依赖，和 PET、语法及 Wasmtime 一次更新 Cargo.lock，未恢复通话。 |
+| 2026-12-18 | `02ca32e83cf35cf412dba615b9de773c137c7ae7` | #60933 | Fix centered number field overflow | 直接移植 | `bb8077fdde` | editor::element 中将居中偏移下限设为零，保留短行的正常居中。 |
+| 2026-12-18 | `a17a89be9de583ff59e6ef603d7a3d3e411f6df9` | #67965 | Drop the local scratch crate patch | 适配移植 | `3a3b11ade2` | QMR 已不使用原 WebRTC 链，移除残留补丁目录和 Nix 构建覆盖，保持独立 GPUI 来源。 |
+| 2026-12-18 | `0b4d57c2d5c9dc3a57c4200ad9a203ceb19db469` | #65704 | tests: Ignore tabs_separate_rows_and_keep_footer_visible test in release mode | 直接移植 | `db3fbc73ee` | watcher_debug 的测试在调试构建继续执行，仅调整 release 标记。 |
+| 2026-12-18 | `7cf61283a2e82ae62502233bb95b206b18eea586` | #67955 | Use the async-task 4.8 release | 已有 | — | 原 Cargo.lock 已解析到 4.8.0；REPL 配合新 GPUI 改用执行器接口，无须再加 Git 补丁。 |
+| 2026-12-18 | `5c1065061f35ed3761fcc1338fbad0a07047aa9d` | #67960 | Use the oo7 0.7 release for Linux credentials | 已有 | — | 编辑器与 GPUI 的旧锁文件已经是 0.7.3，本轮保留该版本。 |
+| 2026-12-18 | `ee81223d903a756a4b815a463bfc27bc18a0c9bd` | #67920 | Render all Mermaid diagram families with the editor theme | 适配移植 | `1a19b0bd05` | 补齐 #66874 的渲染接口，升级 merman 到 0.12.2，并与 GPUI 对齐 usvg 0.51 和应用字体。 |
+| 2026-12-18 | `1734436932805c50e79f7961661ca4add705f3ab` | #67917 | gpui: Add per-window glyph cache | 随库 | GPUI `ccdcfdc600` | GPUI 48f1a25e 已含缓存；新窗口生命周期和文字缓存继续在独立库维护。 |
+| 2026-12-18 | `283998a867daa1bb5b817221de6c6e1105d5a1c2` | #67966 | gpui_wgpu: Use the wgpu and Naga 31.0.1 releases | 随库 | GPUI `ccdcfdc600` | GPUI 9de60b30 已引入，两边锁文件都解析至 31.0.1，无需编辑器补丁。 |
+| 2026-12-18 | `a0ff17c7fc123215fd9d2af191ba678755f99ffe` | #67979 | Restore public system Node discovery | 直接移植 | `b624bd77b6` | node_runtime 公开 SystemNode 与 NodeDiscoveryError，运行时仍按 QMR 授权策略使用 Node。 |
+| 2026-12-18 | `fb4fcc2084f0fe9015d68f2abac6b162c85bfd93` | #67975 | gpui_macos: End IME composition on mouse down | 随库 | GPUI `ccdcfdc600` | 独立 GPUI 的 19950869 已处理原生事件，不改编辑器的文本输入。 |
+| 2026-12-18 | `278361180c07efbbe137a99321888c3c5a014aa4` | #67984 | xtask: Plan releases from the standalone GPUI repository | 不适用 | — | QMR 的两个仓库分别管理 dev，编辑器的 qmr_release 不运行上游 xtask 发版流程。 |
+| 2026-12-18 | `b918b8eb8585e6bde4576d3ccbc18537355f1e73` | #67417 | gpui_linux: Highlight active IME segment and move cursor to it on Wayland | 随库 | GPUI `ccdcfdc600` | GPUI 90d82f93 已接入 Wayland 输入法处理，不重复创建平台代码。 |
+| 2026-12-18 | `7db02c06faffa9fbbaf92eb127d329b46f493e67` | #68012 | Remove unused language model helpers and file-edit intents | 不适用 | — | language_model 与模型请求类型已从 QMR 移除，不存在需保留的调用者。 |
+| 2026-12-18 | `7abc5cfe5bdc22a4a980a98c75e14449cb1291de` | #68004 | Update to ACP SDK 5.7.0 and enable stable auth status | 不适用 | — | Cargo 清单无 ACP SDK，也没有外部助手连接与认证界面。 |
+| 2026-12-18 | `bfd215d8096f3d7fbcceb0e3e370b0781bc0bf85` | #68011 | Remove unused AI extension host hooks | 适配移植 | `1fbd4f1e6a` | QMR 已删除模型代理，但 Extension、WasmHost 与测试替身仍有残余接口。清除这些入口，保留客体 WIT、市场元数据和 QMR 资源授权。 |
+| 2026-12-18 | `8cfe0494c9c6352eed6865dceb3d6321f5c42ac4` | #68008 | gpui: Limit image bytes read from files and URLs | 随库 | GPUI `ccdcfdc600` | GPUI 24084dc6 已有字节限制；编辑器按新图像加载接口接入，不额外实现同一限制。 |
+| 2026-12-18 | `56a9b857580e74df3411d63afd608fd2dab34d7d` | #68013 | Open the legacy Rules Library only during migration | 不适用 | — | sidebar 和 visual_test_runner 均无 prompt_store 初始化，QMR 不带此迁移入口。 |
+| 2026-12-18 | `a8c488e54e7864f748b83728bd5e5684602c2d2e` | #68016 | rope: Skip empty pushes before updating the tree | 直接移植 | `9a84751103` | rope 仍为底层文本存储，保留非空追加行为，空串直接返回。 |
+| 2026-12-18 | `6f7e232ea02dc46923c552e28fabb6b896bba0ad` | #67991 | language_model: Support provider tool search for deferred tools | 不适用 | — | agent、language_model 和各提供商请求链已删除，不涉及项目文件搜索。 |
+| 2026-12-18 | `dae18d9b7141c2860032fcdd03e1221b0771da8e` | #68027 | sandbox_linux: Security review | 不适用 | — | 没有 sandbox_linux、broker 或 supervisor；QMR 的扩展资源授权使用另一套实现，不能直接套用。 |
+| 2026-12-18 | `9c4be0217f90527a842a388200f8ef0bd88dacdd` | #68028 | Prevent a panic on non-object Tailwind settings | 直接移植 | `66e116b522` | QMR 保留 Tailwind 的语言配置处理，直接采用类型检查和回归用例。 |
+| 2026-12-18 | `c6e642ca02a6442954dfb352d7b23ea243aa257b` | #68029 | gpui_web: Honor request timeouts and abort dropped Fetch requests | 随库 | GPUI `ccdcfdc600` | GPUI 2383c131 已在 Web 平台实现；编辑器没有同一浏览器后端。 |
+| 2026-12-18 | `5e63e6da9fbb768b526ba1262f9be2281275f6b3` | #68053 | Account for GPUI move in GPUI automation | 不适用 | — | QMR 没有 publish_gpui 工作流或对应 xtask；不引入官方发布账号。 |
+| 2026-12-18 | `2b464f8cac9596dbcd4179fdca4b08b61b1c5040` | #68052 | gpui: Use GPUI from the zed-industries/gpui repository | 已有 | `27e23148c7` | 27e23148c7 已完成组织仓库拆分，保留 gpui_tokio、TLS、Maple 字体和 ConPTY。版本更新另见 #68187、#68274。 |
+| 2026-12-18 | `4541b987dfe3f1b9f26a101f17b190b6dd306b9e` | #68058 | Simplify GPUI release planning | 不适用 | — | fork 的 qmr_release 使用自己的版本和标签，不运行 GPUI 发布计划。 |
+| 2026-12-18 | `58e0af4de4c7afbb90857dc927184b238b6d2ca3` | #68060 | Add a dry run to the GPUI release workflow | 不适用 | — | QMR 没有官方库上传脚本或凭据，不引入发布入口。 |
+| 2026-12-18 | `0e7e2d57b34ec0c743f2badf7b095dbf5727ecc0` | #68059 | Bump Zed to v1.34.0 | 不适用 | — | crates/zed/Cargo.toml 采用 QMR 日期版号，保留自己的发布周期。 |
+| 2026-12-18 | `e5d5c7a0643ec3beccb254182f54491b4e697f34` | #68066 | Fix zed-scap publish in the GPUI release workflow | 不适用 | — | fork 不发布 zed-scap；屏幕共享的历史调用已随协作功能移除。 |
+| 2026-12-18 | `d68056de83980c92283bc9db0479ab0576e06b15` | #68032 | Remove the Inline Assistant | 适配移植 | `552a046967` | QMR 已移除助手 UI，但残留终端滚动偏移和菜单配置。按现有单菜单与工作区终端简化布局，保留旧键位迁移逻辑和终端原生输入。 |
+| 2026-12-18 | `16c77d8d8390221b0ddb24199de746143cf8cbf9` | #68076 | Update chacha20 to 0.10.2 to fix illegal instruction crash on Linux | 直接移植 | `fa444e8386` | 编辑器锁文件仍为 0.10.1，更新到与独立库相同的修订。 |
+| 2026-12-18 | `e6da2954a9bac53642aaf11bc142ff621d024a83` | #68077 | Remove GPUI release note filtering | 不适用 | — | QMR 没有 draft-release-notes 脚本，说明由本项目发版流程编写。 |
+| 2026-12-18 | `1ca4abb38f24eff690db1e896ed4df6d9ffd041d` | #67978 | Start wednesday release process on a schedule | 不适用 | — | qmr_release 由 fork 自己触发，不能导入官方定时任务。 |
+| 2026-12-18 | `9b1c33735d465c2e521d5a65199a9db3087d5cf5` | #68081 | Improve GPUI release workflow | 不适用 | — | 没有上游 publish_plan、CODEOWNERS 和 crates.io 发布职责，不更改仓库权限。 |
+| 2026-12-18 | `f556ceff869b3b4b21a36eb2732c4ca189b999a3` | #68078 | agent_servers: Fork external agent threads with ACP session/fork | 不适用 | — | 外部助手和对话线程均已删除，与 Git 分支和分屏终端无关。 |
+| 2026-12-18 | `fa851cb00024c339db871f2231833117fbfa2b45` | #68085 | editor: Fix panic when soft wrap splits an unmeasured fold placeholder | 已有 | `c6bbd6af30` | QMR c6bbd6af30 已移植 wrap_map 和相应用例，核对实际逻辑后不重复提交。 |
+| 2026-12-18 | `a663519dcc94edc84c340ea7f4601cee219d54b6` | #68099 | Update to ACP SDK 5.8.0 | 不适用 | — | QMR 的 sidebar 已无 ACP 线程及实验标记，工作区也未依赖该 SDK。 |
+| 2026-12-18 | `f15d484002262ecfe82c9c801a99a37d0dd0abd4` | #66511 | project: Discard pending conflict parses when conflict status clears | 适配移植 | `8d2e19ee1e` | 在现有 git_store 的状态更新处取消任务并补竞态测试，不替换 QMR 仓库监听方式。 |
+| 2026-12-18 | `9d8742092a526bc4ed23267ffca6d72cbbd701bf` | #56000 | debugger_ui: Fix invisible session menu when docked to the side and wrap controls in narrow pane | 不适用 | — | debugger_ui 与 debugger_panel 已删除，终端布局不使用该控件。 |
+| 2026-12-18 | `1e20d4d9d8384613cd0245463ba6576b79ba1c37` | #68113 | open_ai: Drop prior thinking from Chat Completions requests without interleaved reasoning | 不适用 | — | OpenAI 请求适配器已删除，不涉及语言服务器补全。 |
+| 2026-12-18 | `4c7c109a8b3eb03130dec51199edb0cdecf6d723` | #68122 | Cleanup development infrastructure | 已有 | — | 六个目标文件在 QMR 都不存在；开发容器和 SSH 入口与这些脚本独立。 |
+| 2026-12-18 | `7195139d1d1d4f67f8a0e7d893b9f009fcb3016f` | #63391 | dev_container: Fix string-form initializeCommand on Windows hosts | 适配移植 | `84a7c8a70b` | QMR 已区分字符串与参数数组。增加 cmd 引号和数组直传用例，保留 PowerShell 偏好及容器内的 /bin/sh。 |
+| 2026-12-18 | `3d441af761a4d5c31d92e38c08fd87ab64035648` | #68119 | git: Reject commit references that start with a dash | 直接移植 | `dccc424c36` | git::repository 和 open_listener 都接受修订名，两处同时检查；链接文档另改用 QMR 协议。 |
+| 2026-12-18 | `954db7a35d0bb4a94def7d26c0e6d2282707d6fd` | #68131 | Bump gpui to latest | 已有 | `27e23148c7` | 上次 27e23148c7 已适配到组织库的 1c184b4e，后续更新以此为起点，不切回官方依赖。 |
+| 2026-12-18 | `58c721ddd0da6f43b1949ca4fb7d1df6694c0a44` | #68123 | git: Reject branch names and revisions that start with a dash | 直接移植 | `28047fdea2` | 保留的 Git 图、推送目标、搜索、重置和分支比较共用 repository 校验逻辑。 |
+| 2026-12-18 | `7a4505974c05f34cd65e91d4fc1c87cb2462d4bd` | #68130 | zed: Decode the revision in commit links | 直接移植 | `0ed578bc81`、`e534f0a7d4` | open_listener 解码后按 #68119 校验，补入 qmrzed:// 示例和旧协议回归，避免编码后的短横线绕过检查。 |
+| 2026-12-18 | `4617e17e05838f2de6d9977400ec56096be5d760` | #66919 | languages: Highlight builtin types in C++ functional casts | 适配移植 | `84826a6090`、`ef309e745d` | 调整 cpp/highlights.scm，匹配当前语法树，测试沿用 QMR 高亮初始化方式。 |
+| 2026-12-18 | `002a87ba0982b2112a7afdd6afa9e3b03d25e83a` | #68141 | Ask for worktree trust before opening dev containers | 适配移植 | `2ba8d37e49` | 使用实际容器目录和现有 security_modal，覆盖最近项目与远程入口；未获信任不启动，保留 QMR 的资源授权。 |
+| 2026-12-18 | `84fc9dfd5544452651cd795c448e6ab23719661d` | #68159 | Document self-serve billing email updates | 不适用 | — | QMR 没有官方账号、计费服务或 docs/src/account/billing.md。 |
+| 2026-12-18 | `3eac46f51dbe8de1931d2d6a617278879551c5fd` | #68158 | Clean up docs instructions, brand-writer skill, and agent system prompt | 不适用 | — | docs/AGENTS.md 已含 QMR 专节，官方指令涉及其站点、品牌和发布分支；保留现有仓库规则，不恢复助手。 |
+| 2026-12-18 | `3e2624fd97a3af7744eb4413d8ebbc8598662722` | #68055 | Add link to snap in Linux installation docs | 不适用 | — | 该商店条目安装的是上游 Zed。QMR 提供自己的 tar.gz，不能把用户引到另一产品。 |
+| 2026-12-18 | `7d0c075aec33f8adcf0dd800eaf02e3ab7d1a586` | #68166 | Add a screenshot of Zed to the README | 不适用 | — | README 首段和功能说明属于 QMR，上游截图与当前界面、已移除的功能不符。 |
+| 2026-12-18 | `07bdb60c87f89c437caf2064da241397e8ed1c3a` | #68170 | workspace: Fix error when dropping a directory onto a pane | 直接移植 | `bf04cf5fd7` | workspace::Pane 仍有这条拖放路径；保留单文件拖放与分栏操作。 |
+| 2026-12-18 | `7257a97d6b22b1f1c3776c5c7f1348bce1b1fcf9` | #68180 | Improve and simplify Windows installer | 适配移植 | `3a617cfc6e` | 142 个扩展名与 fork 一致，安装和取消选择共用清单。新助手仅处理本渠道和安装目录，保留双语、QMR 图标、协议归属、独立菜单选项及未签名时的经典菜单。没有官方更新对话框。 |
+| 2026-12-18 | `e67381a803f66c832951f40a3b1759c3d5e7e59e` | #68179 | editor: Fix uncommenting after multibyte characters | 直接移植 | `a798565e0b` | editor::input 仍有相同分支，加入多字节文本回归，适用于中文。 |
+| 2026-12-18 | `42fb30949a644b13e03fd6bf3fa611c8e98c09e0` | #68178 | lsp: Declare gopls's semantic token modifiers in client capabilities | 直接移植 | `e6b6ac1662` | lsp 的语义标记能力由保留的语言服务器共用，无需恢复助手。 |
+| 2026-12-18 | `4e097e741f72836636768e2e17d3e634610e5b54` | #68197 | collab: Match connection server ids in room and project lookups | 不适用 | — | 没有 collab 数据库或跨服务器房间查询；SSH 连接走独立的远程协议。 |
+| 2026-12-18 | `3c13985892fd12d6d262cc60500da974f4240baa` | #68205 | Document GPT-6.3 Astra as a Zed-hosted model | 不适用 | — | QMR 没有托管模型选择或该账号文档。 |
+| 2026-12-18 | `c83be5b12dd520ce67c7ce22b5e53ebb2ee7ab0b` | #65262 | llama_cpp: Respect the agent thinking toggle | 不适用 | — | language_models/provider/llama_cpp 已删除。 |
+| 2026-12-18 | `605464ec86683de35b4ec26c4e86986530584f52` | #68193 | Replace scoped background execution with owned GPUI tasks | 适配移植 | `c205320dd8` | 补齐 #66747 和 #66982，迁移模糊匹配、搜索、补全和工作树扫描；保留中文检索、硬链接、Maple 字体及现有基准。 |
+| 2026-12-18 | `2d4d2e4497364379f9a520375ca99a6df76917e5` | #66887 | Don't request single-thread execution when debug stepping | 不适用 | — | 没有调试会话或 DAP 单步请求，远程终端不发送该字段。 |
+| 2026-12-18 | `aacbe9b0f4100aae57d2cd870d367d819b109ce3` | #68227 | project: Extract managed npm installation for registry servers | 不适用 | — | QMR 不含 LocalRegistryNpxAgent 或 MCP 注册表，已有 npm 资源授权并非该调用方。 |
+| 2026-12-18 | `66b1db5cb282432f1b7862d88245615e5ccab405` | #68228 | project: Extract versioned archive installation for registry servers | 适配移植 | `474c8d02e8` | 仅移植仍在使用的 github_releases 层，保留摘要校验和暂存目录，下载前拒绝把路径当文件名。无 ACP 安装器。 |
+| 2026-12-18 | `b1984ab992c2821bbb820698257427d582f7b727` | #68230 | agent_ui: Extract shared registry UI components from the ACP registry | 不适用 | — | 没有 agent_ui 或其注册表页面；扩展市场不是同一套组件。 |
+| 2026-12-18 | `142e32cc8affac66a028902c76e6fd3d2fcb2740` | #68079 | remote: Stage Unix remote commands over RPC instead of launcher argv | 适配移植 | `9fbec36d52` | 适配终端和 Vim 的 shell 调用，限制暂存量、校验同用户并在退出时释放。旧 Unix 服务端提示升级，不退回明文参数；Windows 远端保留原路径。 |
+| 2026-12-18 | `ac62a72ccaca2d3f70a52c56cfb4929ab128dc03` | #68107 | language_models: Update OpenAI models | 不适用 | — | QMR 不带 OpenAI 提供商和模型列表。 |
+| 2026-12-18 | `f02543d50dbbe430514cdde20d29979d2af93af5` | #68189 | Handle fonts without a lowercase m glyph | 直接移植 | `9e31e01575` | 编辑器、Markdown 自动滚动和终端都依赖这些宽度；结合 GPUI 的回退字体测试验证。 |
+| 2026-12-18 | `daca364c57608774074806fa17312c4aa4163a23` | #68151 | Move screen capture from GPUI into a Zed crate | 适配移植 | `1a19b0bd05` | eef3373d1f 已删除通话和共享。移除无调用方的采集依赖及特性，不移回 screen_capture 和 LiveKit。 |
+| 2026-12-18 | `8effd6096fada62fd9016ede0fda52918dbc1265` | #68187 | Bump gpui to latest | 适配移植 | `1a19b0bd05` | cli 通过管道取得服务进程 ID，windows_only_instance 处理现有实例。保留 QMR 互斥体、协议与原生输入。 |
+| 2026-12-18 | `b30d01564ebc2dc6bdd6811d83fbe847e53d4289` | #68237 | rpc: Bound RPC message decompression | 不适用 | — | QMR 的 rpc 已没有 message_stream.rs 或该 WebSocket 解压入口；SSH 的标准输入输出帧不使用此压缩格式。 |
+| 2026-12-18 | `75db2194d57508d9feedd6ecba76f6349dc26360` | #68095 | collab: Reject requests from guests to restore trashed entries | 适配移植 | `626580635a` | 无协作访客，但本地和 SSH 项目仍可共享同一个文件系统回收站。在 Worktree::restore_entry 先检查归属，不消耗其他工作树的记录。 |
+| 2026-12-18 | `890f6d5bb5294ecccbaa0967872fcda7afa15a80` | #67909 | sidebar: Show the full thread title in a tooltip on hover | 不适用 | — | 目标 ui/components/ai/thread_item 已删除，工作区终端列表不是对话线程。 |
+| 2026-12-18 | `635c316ad0416d98d06e4d6f2262bb8b85fc6e43` | #68244 | sandbox_linux: Broker futimens and legacy utime syscalls | 不适用 | — | 仓库没有 sandbox_linux 及其系统调用代理，不调整普通终端权限。 |
+| 2026-12-18 | `1d956f3a7bbf4c3cb781751631774b95bd1e5970` | #68259 | rpc: Remove the PKCS#1 v1.5 fallback for access tokens | 已有 | — | rpc/src/auth.rs 和账号令牌握手已移除，Cargo 不再为此启用 RSA；SSH 认证不走该实现。 |
+| 2026-12-18 | `6bc3a7c384fa7d639a694c73f2418e7ee4010b2f` | #68274 | Bump GPUI to ae352876 | 适配移植 | `1a19b0bd05`、`9fbec36d52`、`68a57b438b` | QMR 的 GPUI 已覆盖该修订并继续跟到 d515a5c8。八项直接依赖和锁文件统一指向组织库，保留旧键位名、窗口退出与字体约定。 |
+| 2026-12-18 | `85a4de32bf20bbf35627644980dc8ac6e9bbc220` | #68283 | sandbox: Debug mac seatbelt configs | 不适用 | — | 无 sandbox/src/macos_seatbelt.rs，不向终端注入 Delta 调试变量。 |
+| 2026-12-18 | `7adfdaddfeb3c7231d047707796563e5f32f9974` | #68224 | agent: Skip symlinks in project-wide grep searches | 不适用 | — | 上游仅在 agent/tools/grep_tool 请求 skip_symlinks；普通搜索的默认值仍为 false。QMR 没有该助手调用，不改变用户选择的扫描策略。 |
+| 2026-12-18 | `329ef4875474f3074993e546f7f64034836ef073` | #68065 | Require worktree trust to open Markdown preview links | 适配移植 | `2ba8d37e49` | 复用 security_modal，检查来源而非只看目标路径。未授权时普通链接、加载失败的图片链接和隐藏工作树均不能直接跳转。 |
+| 2026-12-18 | `e54bdaf07fefc7d263736e1a83fba32b43296fd5` | #68215 | cpp: put name first in C and C++ completions and type after | 适配移植 | `ef309e745d` | 调整 languages/c.rs 的标签、过滤范围和高亮偏移，保留 QMR 已用的语法接口。 |
+| 2026-12-18 | `617112c2a4a9a00037640d758179c4c8f223012e` | #68294 | Fix a crash during incremental JSON parsing | 适配移植 | `92acac541f` | 从 0.27 升至修复版本 0.28，补入 #66185 的查询与扩展语法内存接口，加入 syntax_map 回归。 |
+| 2026-12-18 | `71c3c746abc944c0f6d4913f30475d51dc117f20` | #68221 | fs: Open worktree handles on the background executor | 直接移植 | `cbe5442341` | fs 的真实句柄与集成测试路径均保留；仍按原逻辑处理模拟文件系统。 |
+| 2026-12-18 | `db0cc69ec88580378734c3e869c4cf404a32ea32` | #68235 | agent_ui: Improve safeguards for prompts imported via deeplinks | 不适用 | — | QMR 无 agent_panel 或提示词导入入口；不为官方助手链接增设处理器。 |
+| 2026-12-18 | `56fe3b83ad355691f8b891ad5dda83c0ea615547` | #68302 | Update to ACP SDK 5.9.0 and fix forking without history replay | 不适用 | — | 没有 ACP 协议栈、会话恢复或相关 SDK 依赖。 |
+| 2026-12-18 | `04053f427af87860e905853da35869d640669094` | #68262 | copilot: Fix invalid anchor panic after edits with no net text change | 不适用 | — | crates/copilot 已删除；普通 LSP 补全的锚点另见 #67247。 |
+| 2026-12-18 | `94963a084a8d8af389f44932d9ae0f967212548b` | #68289 | dev_container: Fail startup when initializeCommand exits non-zero | 适配移植 | `24077c2bdc` | 在 dev_container 处理单个和多个命令的结果，等全部并行命令结束，按稳定顺序汇报错误，不提前启动容器。 |
+| 2026-12-18 | `65ac535d8a1cc1f6170dccb74dd6b16625d2df1d` | #68309 | util: Allow callers to set a child process signal mask on macOS | 直接移植 | `fb6420f436` | util::command::darwin 接入可选设置，不改其他系统的默认行为。 |
+| 2026-12-18 | `2a8cadb1810dcad67712ddf3503324cc4cb377d7` | #68314 | Bump Zed to v1.35.0 | 不适用 | — | 保留 QMR 的日期版号和现有发版流程，与 #68059 相同。 |
+| 2026-12-18 | `2d6ca04bffad7e77b9596c20194eefaf0e5834f8` | #68315 | open_ai: Report Responses cache-write tokens | 不适用 | — | 没有 open_ai 请求及模型计费统计。 |
+| 2026-12-18 | `c4c3537ecba7e15fde897dcbda5587f3070f5090` | #68316 | ui: Enable chrono's clock feature | 适配移植 | `58d0f6b026` | 在 ui/Cargo.toml 中明确声明所需特性，沿用工作区版本。 |
+| 2026-12-18 | `1cab1cb9ebe027150c744a112051e60916659a4b` | #67985 | Update Wasmtime to 48.0.11 | 适配移植 | `92acac541f` | 扩展宿主原锁定 48.0.7；同步关联运行时和编译器依赖，不改变扩展的网络及资源权限。 |
+| 2026-12-18 | `7de85334f17d1260bd7b1ab88657028a2973f9d9` | #68307 | Support session rewind for ACP v2 agents | 不适用 | — | 没有 acp_thread 的会话与重放状态机；与编辑器撤销命令无关。 |
+| 2026-12-18 | `d4b102c50767f554c14c0744eb3b71f249d33d3a` | #68330 | dev_container: Quote feature option values in devcontainer-features.env | 直接移植 | `027cf63974` | 采用 features 和 devcontainer_manifest 的序列化改动及回归。 |
+| 2026-12-18 | `71f1c50f1c1986e252728e8a2151b97be1a2dd68` | #67002 | repl: Honor kernelspec environment variables for local Python environments | 适配移植 | `80ad7a468f` | 本地环境按内核配置展开变量，保留 QMR 的依赖与文档链接。Windows 的 NUL 以读到 EOF 验证，不假设终端标志。 |
+| 2026-12-18 | `8670954e482a0dd1718129db65e17374db697c40` | #68312 | Respect GPUI publish settings and use per-minor release branches | 不适用 | — | 不移植官方 publish_gpui 和分支自动化，组织库按 dev 提交锁定。 |
+| 2026-12-18 | `9ebc3feecb79e900b67a577dab38eec35f4b5433` | #68129 | Fix host library search in snap | 适配移植 | `f81a918770` | 只更新本地 script/snap-build 及模板，补 #66941 的 Core 26 依赖；保留 QMR tar.gz 地址、桌面标识与 qmrzed-editor，未添加商店发布任务。 |
+| 2026-12-18 | `153e5d35993894a81706a7b4d70db13d21ec1727` | #68336 | cloud_api_types: Rename Delta plans | 不适用 | — | cloud_api_types 与付费状态均已移除，QMR onboarding 不读取 Plan。 |
+| 2026-12-18 | `729ff577c89b4a54253cd8cde5fa253e7a0c6c88` | #68319 | collab: Prevent project-defined MCP servers from running on guests | 不适用 | — | 无协作访客、context_server_store 或 MCP 运行入口。普通 SSH 项目仍执行独立的扩展权限协商。 |
+| 2026-12-18 | `856708cfac338492c57521653b22585a462ccdc1` | #68344 | sandbox_linux: Reference docs and related tests | 不适用 | — | 没有对应沙箱模块及规则解释器，无法套用其测试。 |
+| 2026-12-18 | `11f973cc2d2beaa15fd5f9eeffedd231446927f3` | #68111 | Fix relative line numbers across folded excerpts | 直接移植 | `313228b3c6` | editor::display_map、block_map 与行号显示仍使用该映射，保留折叠布局回归。 |
+| 2026-12-18 | `e3fce01cb7a888311cad4489cbbac16914189b7c` | #68358 | agent: Protect project `.zed` and `.agents/skills` folders in the sandbox | 不适用 | — | 没有助手沙箱或 ACP 终端；不能把仅针对助手的限制强加给交互式终端。 |
+| 2026-12-18 | `f01b078c08c0df933fc647acdee4cb23ce20977b` | #68347 | Fix SSH process outliving Zed | 适配移植 | `c6345b4829` | 保留关闭订阅直至断开完成；Windows 使用作业对象，Linux 使用父进程退出信号。未依赖已删除的协作客户端。 |
+| 2026-12-18 | `b43872e6e7de06c5ec12ea23542b12ad81715baf` | #68137 | remote: Validate paths before SSH uploads | 适配移植 | `caa52c6eb2` | 在启动子进程前拒绝不合法的操作数，保留 fork 的服务端路径和扩展打包流程，补 Windows 模拟文件系统用例。 |
+| 2026-12-18 | `3db79f291a3d326ab8589d1aa6a81f87300154bb` | #68360 | docs: Update Ruby `language_servers` example for opt-in servers | 直接移植 | `9743d7ad25` | 更新保留的 configuring-languages.md，与现有按需启用的行为一致。 |
+| 2026-12-18 | `19a29e344f5a187606f8ee865563b26dd458bfc3` | #68340 | dap: Report download complete only after the adapter is downloaded | 不适用 | — | 没有 crates/dap/src/adapters.rs 或调试器下载状态，不能套用到语言服务器。 |
+| 2026-12-18 | `c31063a050c987da77bf48053132600b91d383b0` | #67367 | rust: Adopt `trim_{prefix,suffix}` | 适配移植 | `371a6c74c3` | 复查：Rust 1.100 已满足。移入 23 个保留文件，不引回任务、云端克隆、频道或官方首页标题。 |
+| 2026-12-18 | `1a391ced25745cbc82de8169eddb0e5b36a83935` | #67277 | Fix remote completion trigger context and stale completion refreshes | 直接移植 | `9a3bdea27e` | 复查：先引入 #66936 的逐服务器触发上下文，再移植 GetCompletions 和响应刷新处理。 |
+| 2026-12-18 | `e224d55b90b976b951e23e34fa1072dd7c0a839c` | #67247 | project: Fix stale completion position in remote projects | 适配移植 | `ad8f50593b` | 复查：沿用 #67277 的协议和菜单，保留 QMR 批量诊断及显式补全范围的处理。 |
+| 2026-12-18 | `2acb26ac1acef02b535c7f64f5653439e1c747e2` | #67387 | gpui: Make frame and input latency telemetry consistent across platforms | 适配移植 | `f18d8dae5a`、`4ead5eda2d` | 复查：GPUI 已有计时逻辑；本地报告增加 0–1、1–2、2–4 毫秒三档及计数回归，不发送遥测。 |
+| 2026-12-18 | `8202394e984087c42906aafbf44ff267ab8aff1e` | #67122 | path: Find the first differing byte in RelPath::cmp with XOR | 直接移植 | `aee46b82bd` | 复查：先补入 #67023 的分块比较，再更新 RelPath::cmp，保留路径分隔符排序语义。 |
+| 2026-12-18 | `ae31872139cb5badeb879ded17ec0ac3eaf36354` | #63613 | remote: Fix switching git worktrees inside a dev container | 适配移植 | `2fa23647a6` | 复查：每个传输任务管理自己的代理进程，保留 Docker 与 Podman 的模拟断开和重连，验证共享连接的两端互不影响。 |
+| 2026-12-18 | `60de3892e87860401b8a9340918d6ec1113f85c7` | #66287 | Use native notifications for agent and terminal threads | 挂起 | `944d7cfd9f` | 复查：944d7cfd9f 已设置应用身份。更换后端会改变 workspace_terminal_panel 的逐屏分发和聚焦撤回；本轮保留 QMR 行为，待有等价实现或明确选择替换。 |
+| 2026-12-18 | `eadffde6e96b08b7016f44cdaba81d62a91198f2` | #67664 | Remove dead code, orphaned files, and unused config entries | 适配移植 | `4a5cf9343d`、`9bb9b9188c` | 复查：清理废弃监视器、适配器、Vim 夹具及旧依赖。project_diff 仍调用 move_to_project_path，保留两层实现以及仓库规则。 |
+| 2026-12-18 | `55fd8046c71d7530c7038e1fefa82baf9ab8561a` | #67680 | Remove dead code, orphaned templates, and stale config | 适配移植 | `71aec0c9f6` | 复查：仅移除通用 DivRegistrar，保留主程序实际使用的 PaneDivRegistrar、register_pane_search_actions 和反序列化仍用的 deserialize_selection。 |
+| 2026-12-18 | `95d025b54fdadd69eec3f1d59ca170777d3c0620` | #67224 | editor: Measure auto-height editors only when their rows change | 直接移植 | `ff3a2196bf` | 复查：独立 GPUI 已能复用测量结果；编辑器改用行数及布局条件失效，覆盖换行变化。 |
+| 2026-12-18 | `1e928b8fb744dd1c66b30fa75bf3530b9c4b6457` | #67739 | file_finder: Fix absolute paths for Unix remotes on Windows | 适配移植 | `385ff38035` | 复查：补齐 #66227 的工作树外 Match::Absolute、预览、历史与打开流程。保留已有工作树内修复，分别验证 Windows 本地与 Unix 远端。 |
+| 2026-12-18 | `ac5625d58169cdafb176c7f37427a89dbe6abd34` | #67202 | Add macOS Quick Look to the Project Panel | 适配移植 | `5a3c94a2c1`、`b57b35dd04` | 复查：接入独立 GPUI 的预览接口，只允许合适的本地文件；增加中英文标签，文件夹仍用空格展开。 |
+| 2026-12-18 | `aa63306ff9f090a8fe2c8c046a9c9b3462021629` | #67464 | tab_switcher: Fix open in active pane when file is opened in a multibuffer as well | 适配移植 | `08f40e9bdd` | 复查：使用已有 single_file_project_path 只对普通文件去重，保留当前预览行为，不依赖上游的额外设置。 |
+| 2026-12-18 | `80d66a3b035207e37ec72aed8c86143bcddfd366` | #67695 | Isolate Git panel list keybindings from picker input | 适配移植 | `b657fdf846` | 复查：按显示目标解析菜单快捷键，不回退到其他焦点。覆盖 QMR 分支选择器、提交输入框、历史列表及菜单首帧，不引入模型选择和分支比较模式。 |
+| 2026-12-18 | `0ad6d70f1b520918cffe20dd1a4816a10a702023` | #67752 | editor: Keep hunk controls off the cursor line | 适配移植 | `78e5ab78a9` | 复查：单栏、分栏与已暂存和未暂存视图共用可选控件布局，保留中文按钮，不恢复协作跟随模式。 |
+| 2026-12-18 | `445c08aa996fbb8adb5c94d682c19f62dc078690` | #67489 | collab: Store the current extension description | 不适用 | — | 复查：eef3373d1f 已删除 collab 服务及其数据库迁移，本仓库不再部署该表，原迁移前置不再适用。 |
+| 2026-12-18 | `e30095febcfd25ae81d52e59d7d80c2bd21830c6` | #66185 | Update Tree-sitter and extension grammar memory imports | 适配移植 | `ff7067f750` | 前置：#68294 需要新的语法接口。只改保留的捕获点与编译路径，沿用本项目 WASI 工具链。 |
+| 2026-12-18 | `483b746b568256e125538769ce5474a5347069a3` | #66227 | Support opening files by abs path in the file finder | 适配移植 | `385ff38035` | 前置：为 #67739 补齐打开链路。保持临时工作树的生命周期，不引入频道结果，切换预览来源时取消未完成加载。 |
+| 2026-12-18 | `1b93c47b17db258955e2a833144fed5ebf5f694a` | #66747 | fuzzy_nucleo: Add `StringMatchOptions` and `PathMatchOptions` | 适配移植 | `a820538d40` | 前置：为 #68193 迁移候选集及其调用方，保留现有选择器和基准。 |
+| 2026-12-18 | `78a8526196a11eb7c9b63069777fb416876a88f0` | #66874 | Update merman to 0.9.3 | 适配移植 | `1a19b0bd05` | 前置：作为 #67920 的升级前置，合并迁移到最终版本，避免锁文件停留在 0.9.3。 |
+| 2026-12-18 | `5f27a0a02ab0f66755a15871b55f2cd8069325e0` | #66982 | fuzzy: Move segment results instead of cloning them | 直接移植 | `9aaee33e5f` | 前置：与 #66747 和 #68193 配套，减少合并候选项的复制。 |
+| 2026-12-18 | `a701d985a8caac9c26f33e61afff4e102a32b303` | #66936 | Fix missing Vue prop completions when Emmet is enabled | 直接移植 | `37ee3a6065` | 前置：为 #67277 补齐按服务器选择请求上下文的前置。 |
+| 2026-12-18 | `96362135eb98a011ac17b56a5c90cf77f9f597f1` | #67023 | path: Compare RelPaths without splitting them into components | 直接移植 | `747c437a4d` | 前置：为 #67122 提供成块比较的实现和对照测试。 |
+| 2026-12-18 | `8c514d28edaf0454f50cc1f2ca62c90711d56d52` | #66941 | Add official Snap package for Linux | 适配移植 | `f81a918770` | 前置：只采用 #68129 需要的基础镜像与库；QMR 保留原有手动打包接口，不引入官方商店或定时发布流程。 |
 
 ## 挂起
 
 | SHA | PR | 标题 | 原因及待验证项 | 日期 |
 |---|---|---|---|---|
-| `c31063a050c987da77bf48053132600b91d383b0` | #67367 | rust: Adopt `trim_{prefix,suffix}` | Rust 1.100 前置已满足；仅迁移编辑器保留的 trim_prefix、trim_suffix 调用。 | 2026-12-13 |
-| `1a391ced25745cbc82de8169eddb0e5b36a83935` | #67277 | Fix remote completion trigger context and stale completion refreshes | 静态补丁可套用，但缺基线前 #66936（a701d985a8）的按语言服务器选择触发上下文及字符的实现。先适配多服务器逻辑，再验证远端 GetCompletions 与菜单的迟到响应。 | 2026-12-03 |
-| `e224d55b90b976b951e23e34fa1072dd7c0a839c` | #67247 | project: Fix stale completion position in remote projects | 依赖 #67277 的远程补全上下文。待协议与菜单适配后再用锚点和版本校验处理编辑期间返回的结果。 | 2026-12-03 |
-| `2acb26ac1acef02b535c7f64f5653439e1c747e2` | #67387 | gpui: Make frame and input latency telemetry consistent across platforms | 独立库已含帧计时调整。编辑器 input_latency_ui 的 1 ms、2 ms 统计分桶尚未迁移。 | 2026-12-13 |
-| `8202394e984087c42906aafbf44ff267ab8aff1e` | #67122 | path: Find the first differing byte in RelPath::cmp with XOR | 基线前 #67023 才引入 RelPath 分块比较。现有 components().cmp() 没有可替换的块级扫描。 | 2026-12-03 |
-| `ae31872139cb5badeb879ded17ec0ac3eaf36354` | #63613 | remote: Fix switching git worktrees inside a dev container | 上游按每个 IO 任务回收 Docker 代理，同时把 DockerExecConnection::kill 改为空操作。fork 有模拟断开入口。需保留其行为或先决定取舍，并验证并行工作树关闭与真实重连。 | 2026-12-03 |
-| `60de3892e87860401b8a9340918d6ec1113f85c7` | #66287 | Use native notifications for agent and terminal threads | 本轮 #67860 已接入 Windows 的 QMR 应用身份登记。是否用系统通知替换工作区终端的逐屏分发与聚焦撤回策略仍待决定。 | 2026-12-06 |
-| `eadffde6e96b08b7016f44cdaba81d62a91198f2` | #67664 | Remove dead code, orphaned files, and unused config entries | 上游删除的 move_to_project_path 仍被 fork 的 project_diff 调用。需逐个核对公共代码、配置与 fork 仓库规则。 | 2026-12-03 |
-| `55fd8046c71d7530c7038e1fefa82baf9ab8561a` | #67680 | Remove dead code, orphaned templates, and stale config | 先核对 fork 仍调用的 pane 搜索操作及 PaneDivRegistrar，再划出可以移除的孤立配置和文件。 | 2026-12-03 |
-| `95d025b54fdadd69eec3f1d59ca170777d3c0620` | #67224 | editor: Measure auto-height editors only when their rows change | GPUI 已能按测量参数复用布局结果。仍需适配自动高度编辑器，并核对字体、换行与行数变化时的缓存失效。 | 2026-12-13 |
-| `1e928b8fb744dd1c66b30fa75bf3530b9c4b6457` | #67739 | file_finder: Fix absolute paths for Unix remotes on Windows | Windows 客户端可以正确解析 Unix 远端工作树内的绝对路径。本地 Windows 路径处理沿用原逻辑。工作树外文件的显示与打开仍依赖基线前 #66227（483b746b56）的 Match::Absolute、选择器与工作区打开路径，需补齐后验证。 | 2026-12-03 |
-| `ac5625d58169cdafb176c7f37427a89dbe6abd34` | #67202 | Add macOS Quick Look to the Project Panel | 独立库已含平台预览接口。项目面板仍需接入 macOS Quick Look、菜单与本地化。 | 2026-12-13 |
-| `aa63306ff9f090a8fe2c8c046a9c9b3462021629` | #67464 | tab_switcher: Fix open in active pane when file is opened in a multibuffer as well | 依赖 #67383 的 single_file_project_path。本轮已移入前置，下一批需验证 TabSwitcher 去重和在活动窗格打开时的行为。 | 2026-12-03 |
-| `80d66a3b035207e37ec72aed8c86143bcddfd366` | #67695 | Isolate Git panel list keybindings from picker input | 需要适配 fork 的 Git 面板焦点和嵌套菜单上下文，略去不存在的 #66482 分支模式并调整键位测试。 | 2026-12-03 |
-| `0ad6d70f1b520918cffe20dd1a4816a10a702023` | #67752 | editor: Keep hunk controls off the cursor line | 现有 Git hunk 绘制接口要求返回控件。需在单栏、分栏和已暂存视图共同接入可选控件与光标位置。 | 2026-12-03 |
-| `445c08aa996fbb8adb5c94d682c19f62dc078690` | #67489 | collab: Store the current extension description (#67489) | QMR 目前只在版本表保存描述。原补丁可套用，但只附测试 schema，上游生产迁移在独立仓库。部署 fork 服务端前需确认目标库已加列，或提供对应迁移。 | 2026-12-06 |
+| `60de3892e87860401b8a9340918d6ec1113f85c7` | #66287 | Use native notifications for agent and terminal threads | 启动身份已登记。工作区终端仍按屏幕分发通知，聚焦时撤回各屏通知；系统通知无法直接保留这两项行为。待验证等价实现，或明确选择改为系统通知。 | 2026-12-18 |

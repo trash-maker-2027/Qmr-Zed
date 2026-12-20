@@ -467,10 +467,15 @@ impl KeymapFile {
             return Err("expected action name string or [name, input] array.".to_string());
         }
 
-        if key_binding.action().name() == Unbind::name_for_type() {
+        if gpui::is_unbind(key_binding.action()) {
+            let name = action
+                .0
+                .get(0)
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| key_binding.action().name());
             return Err(format!(
                 "can't use {} as an unbind target.",
-                MarkdownInlineCode(&format!("\"{}\"", Unbind::name_for_type()))
+                MarkdownInlineCode(&format!("\"{name}\""))
             ));
         }
 
@@ -746,8 +751,9 @@ impl KeymapFile {
                 deprecations.get(name).copied()
             };
 
+            let canonical_name = deprecations.get(name).copied().unwrap_or(name);
             let include_in_unbind_target_schema =
-                name != NoAction.name() && name != Unbind::name_for_type();
+                canonical_name != NoAction.name() && canonical_name != Unbind::name_for_type();
 
             // Add an alternative for plain action names.
             let mut plain_action = json_schema!({
@@ -1677,30 +1683,28 @@ mod tests {
 
     #[gpui::test]
     fn keymap_unbind_rejects_unbind_action(cx: &mut App) {
-        match KeymapFile::load(
-            indoc::indoc! {r#"
-                [
-                    {
-                        "unbind": {
-                            "ctrl-a": ["zed::Unbind", "test_keymap_file::StringAction"]
-                        }
-                    }
-                ]
-            "#},
-            cx,
-        ) {
-            crate::keymap_file::KeymapFileLoadResult::SomeFailedToLoad {
-                key_bindings,
-                error_message,
-            } => {
-                assert!(key_bindings.is_empty());
-                assert!(
-                    error_message
-                        .0
-                        .contains("can't use `\"zed::Unbind\"` as an unbind target.")
-                );
+        for name in ["zed::Unbind", "gpui::Unbind"] {
+            let keymap = serde_json::json!([{
+                "unbind": {
+                    "ctrl-a": [name, "test_keymap_file::StringAction"]
+                }
+            }]);
+            match KeymapFile::load(&keymap.to_string(), cx) {
+                crate::keymap_file::KeymapFileLoadResult::SomeFailedToLoad {
+                    key_bindings,
+                    error_message,
+                } => {
+                    assert!(key_bindings.is_empty());
+                    assert!(
+                        error_message
+                            .0
+                            .contains(&format!("can't use `\"{name}\"` as an unbind target.")),
+                        "{}",
+                        error_message.0
+                    );
+                }
+                other => panic!("expected SomeFailedToLoad, got {other:?}"),
             }
-            other => panic!("expected SomeFailedToLoad, got {other:?}"),
         }
     }
 
@@ -1730,10 +1734,17 @@ mod tests {
             .expect("missing UnbindTargetAction schema");
 
         assert!(!schema_allows(unbind_schema, &Value::Null));
-        assert!(!schema_allows(
-            unbind_schema,
-            &Value::String(Unbind::name_for_type().to_string())
-        ));
+        for name in [
+            gpui::NoAction.name(),
+            Unbind::name_for_type(),
+            "zed::NoAction",
+            "zed::Unbind",
+        ] {
+            assert!(
+                !schema_allows(unbind_schema, &Value::String(name.into())),
+                "{name}"
+            );
+        }
         assert!(schema_allows(
             unbind_schema,
             &Value::String("test_keymap_file::StringAction".to_string())

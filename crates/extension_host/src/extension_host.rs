@@ -556,7 +556,7 @@ impl ExtensionStore {
                 // Only acknowledge requests consumed before this scan. A reload
                 // queued during I/O belongs to the next batch.
                 let mut completions = Vec::<oneshot::Sender<()>>::new();
-                let mut debounce_timer = cx.background_spawn(futures::future::pending()).fuse();
+                let mut debounce_timer = futures::future::Fuse::terminated();
 
                 loop {
                     select_biased! {

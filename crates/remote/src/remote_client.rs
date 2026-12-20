@@ -21,7 +21,7 @@ use futures::{
         mpsc::{self, Sender, UnboundedReceiver, UnboundedSender},
         oneshot,
     },
-    future::{BoxFuture, Shared, WeakShared},
+    future::{self, BoxFuture, Either, Shared, WeakShared},
     select, select_biased,
     stream::BoxStream,
 };
@@ -38,13 +38,14 @@ use rpc::{
 };
 use semver::Version;
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     fmt,
     ops::ControlFlow,
     path::PathBuf,
     sync::{
         Arc, Weak,
-        atomic::{AtomicU32, AtomicU64, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
     },
     time::{Duration, Instant},
 };
@@ -121,6 +122,27 @@ pub struct CommandTemplate {
     pub program: String,
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
+}
+
+pub struct StagedLaunch {
+    pub command: CommandTemplate,
+    pub reservation: Option<StagedCommandReservation>,
+}
+
+pub struct StagedCommandReservation {
+    client: Arc<ChannelClient>,
+    token: String,
+}
+
+impl Drop for StagedCommandReservation {
+    fn drop(&mut self) {
+        self.client
+            .send(proto::ReleaseStagedCommand {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                token: std::mem::take(&mut self.token),
+            })
+            .log_err();
+    }
 }
 
 /// Whether a command should be run with TTY allocation for interactive use.
@@ -335,6 +357,8 @@ pub struct RemoteClient {
     connection_options: RemoteConnectionOptions,
     path_style: PathStyle,
     platform: RemotePlatform,
+    shell: String,
+    default_system_shell: String,
     state: Option<State>,
     reconnect_task: Option<Task<()>>,
 }
@@ -436,6 +460,8 @@ impl RemoteClient {
 
                 let path_style = remote_connection.path_style();
                 let platform = remote_connection.remote_platform();
+                let shell = remote_connection.shell();
+                let default_system_shell = remote_connection.default_system_shell();
                 let connection_options = remote_connection.connection_options();
                 let this = cx.new(|_| Self {
                     client: client.clone(),
@@ -443,6 +469,8 @@ impl RemoteClient {
                     connection_options,
                     path_style,
                     platform,
+                    shell,
+                    default_system_shell,
                     state: Some(State::Connecting),
                     reconnect_task: None,
                 });
@@ -563,6 +591,7 @@ impl RemoteClient {
         shutdown_request: Option<T>,
         executor: BackgroundExecutor,
     ) -> Option<impl Future<Output = ()> + use<T>> {
+        self.reconnect_task.take();
         let state = self.state.take()?;
         log::info!("shutting down remote processes");
 
@@ -573,9 +602,13 @@ impl RemoteClient {
             delegate,
         } = state
         else {
+            drop(state);
+            self.client.fail_pending_requests();
             return None;
         };
 
+        drop(heartbeat_task);
+        self.client.fail_pending_requests();
         let client = self.client.clone();
 
         Some(async move {
@@ -591,7 +624,6 @@ impl RemoteClient {
             // child of master_process.
             drop(multiplex_task);
             // Now drop the rest of state, which kills master process.
-            drop(heartbeat_task);
             drop(remote_connection);
             drop(delegate);
         })
@@ -787,6 +819,10 @@ impl RemoteClient {
                 });
 
                 if reconnected {
+                    if let Some(connection) = this.remote_connection() {
+                        this.shell = connection.shell();
+                        this.default_system_shell = connection.default_system_shell();
+                    }
                     cx.emit(RemoteClientEvent::Reconnected);
                 }
 
@@ -894,7 +930,9 @@ impl RemoteClient {
         missed_heartbeats: usize,
         cx: &mut Context<Self>,
     ) -> ControlFlow<()> {
-        let state = self.state.take().unwrap();
+        let Some(state) = self.state.take() else {
+            return ControlFlow::Break(());
+        };
         let next_state = if missed_heartbeats > 0 {
             state.heartbeat_missed()
         } else {
@@ -979,6 +1017,7 @@ impl RemoteClient {
         self.state.replace(state);
 
         if is_reconnect_exhausted || is_server_not_running {
+            self.client.fail_pending_requests();
             cx.emit(RemoteClientEvent::Disconnected {
                 server_not_running: is_server_not_running,
             });
@@ -987,11 +1026,18 @@ impl RemoteClient {
     }
 
     pub fn shell(&self) -> Option<String> {
-        Some(self.remote_connection()?.shell())
+        self.remote_connection()
+            .map(|connection| connection.shell())
+            .or_else(|| self.is_reconnecting().then(|| self.shell.clone()))
     }
 
     pub fn default_system_shell(&self) -> Option<String> {
-        Some(self.remote_connection()?.default_system_shell())
+        self.remote_connection()
+            .map(|connection| connection.default_system_shell())
+            .or_else(|| {
+                self.is_reconnecting()
+                    .then(|| self.default_system_shell.clone())
+            })
     }
 
     pub fn shares_network_interface(&self) -> bool {
@@ -1027,6 +1073,104 @@ impl RemoteClient {
             return Err(anyhow!("no remote connection"));
         };
         connection.build_stdio_command(command)
+    }
+
+    fn live_connection(&self) -> Option<Arc<dyn RemoteConnection>> {
+        match self.state.as_ref()? {
+            State::Connected {
+                remote_connection, ..
+            }
+            | State::HeartbeatMissed {
+                remote_connection, ..
+            } => Some(remote_connection.clone()),
+            _ => None,
+        }
+    }
+
+    fn is_reconnecting(&self) -> bool {
+        matches!(
+            self.state.as_ref(),
+            Some(State::Reconnecting | State::ReconnectFailed { .. })
+        )
+    }
+
+    pub fn build_staged_command(
+        &self,
+        program: Option<String>,
+        args: Vec<String>,
+        env: HashMap<String, String>,
+        working_dir: Option<String>,
+        interactive: Interactive,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<StagedLaunch>> {
+        let client = self.client.clone();
+        if let Some(connection) = self.live_connection() {
+            match prepare_staged_command(
+                &connection,
+                &client,
+                program,
+                args,
+                env,
+                working_dir,
+                interactive,
+            ) {
+                Ok(PreparedStagedCommand::Direct(launch)) => Task::ready(Ok(launch)),
+                Ok(PreparedStagedCommand::Staged {
+                    working_dir,
+                    token,
+                    reservation,
+                    response,
+                }) => cx.spawn(async move |remote_client, cx| {
+                    finish_staged_command(
+                        remote_client,
+                        client,
+                        working_dir,
+                        token,
+                        reservation,
+                        response,
+                        interactive,
+                        cx,
+                    )
+                    .await
+                }),
+                Err(error) => Task::ready(Err(error)),
+            }
+        } else if self.is_reconnecting() {
+            cx.spawn(async move |remote_client, cx| {
+                let connection = wait_for_live_connection(&remote_client, &client, cx).await?;
+                match prepare_staged_command(
+                    &connection,
+                    &client,
+                    program,
+                    args,
+                    env,
+                    working_dir,
+                    interactive,
+                )? {
+                    PreparedStagedCommand::Direct(launch) => Ok(launch),
+                    PreparedStagedCommand::Staged {
+                        working_dir,
+                        token,
+                        reservation,
+                        response,
+                    } => {
+                        finish_staged_command(
+                            remote_client,
+                            client,
+                            working_dir,
+                            token,
+                            reservation,
+                            response,
+                            interactive,
+                            cx,
+                        )
+                        .await
+                    }
+                }
+            })
+        } else {
+            Task::ready(Err(anyhow!("no remote connection")))
+        }
     }
 
     pub fn build_forward_ports_command(
@@ -1105,13 +1249,19 @@ impl RemoteClient {
         self.connection_options.connection_type()
     }
 
-    /// Forcibly disconnects from the remote server by killing the underlying connection.
+    /// Forcibly disconnects from the remote server.
     /// This will trigger the reconnection logic if reconnection attempts remain.
     /// Useful for testing reconnection behavior in real environments.
     pub fn force_disconnect(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
         let Some(connection) = self.remote_connection() else {
             return Task::ready(Err(anyhow!("no active remote connection to disconnect")));
         };
+
+        if matches!(self.connection_options, RemoteConnectionOptions::Docker(_)) {
+            // The connection is shared by all worktrees in the container.
+            // Reconnecting drops just this client's proxy and starts another.
+            return Task::ready(self.reconnect(cx));
+        }
 
         log::info!("force_disconnect: killing remote connection");
 
@@ -1509,6 +1659,20 @@ pub trait RemoteConnection: Send + Sync {
             "stdio commands are not supported by this remote connection"
         ))
     }
+    fn prepare_remote_command(&self, command: RemoteCommand) -> RemoteCommand {
+        command
+    }
+    fn build_staged_command(
+        &self,
+        _working_dir: Option<String>,
+        _socket_path: &str,
+        _token: &str,
+        _interactive: Interactive,
+    ) -> Result<CommandTemplate> {
+        Err(anyhow!(
+            "staged commands are not supported by this remote connection"
+        ))
+    }
     fn build_forward_ports_command(
         &self,
         forwards: Vec<(u16, String, u16)>,
@@ -1525,9 +1689,159 @@ pub trait RemoteConnection: Send + Sync {
     fn simulate_disconnect(&self, _: &AsyncApp) {}
 }
 
-type ResponseChannels = Mutex<HashMap<MessageId, oneshot::Sender<(Envelope, oneshot::Sender<()>)>>>;
+type ResponseChannels =
+    Arc<Mutex<HashMap<MessageId, oneshot::Sender<(Envelope, oneshot::Sender<()>)>>>>;
 type StreamResponseChannels =
     Arc<Mutex<HashMap<MessageId, UnboundedSender<(Result<Envelope>, oneshot::Sender<()>)>>>>;
+
+enum PreparedStagedCommand<F> {
+    Direct(StagedLaunch),
+    Staged {
+        working_dir: Option<String>,
+        token: String,
+        reservation: StagedCommandReservation,
+        response: F,
+    },
+}
+
+fn prepare_staged_command(
+    connection: &Arc<dyn RemoteConnection>,
+    client: &Arc<ChannelClient>,
+    program: Option<String>,
+    args: Vec<String>,
+    env: HashMap<String, String>,
+    working_dir: Option<String>,
+    interactive: Interactive,
+) -> Result<
+    PreparedStagedCommand<
+        impl 'static + Future<Output = Result<proto::StageRemoteCommandResponse>>,
+    >,
+> {
+    if connection.remote_platform().os.is_windows() {
+        return Ok(PreparedStagedCommand::Direct(StagedLaunch {
+            command: connection.build_command(
+                program,
+                &args,
+                &env,
+                working_dir,
+                None,
+                interactive,
+            )?,
+            reservation: None,
+        }));
+    }
+    anyhow::ensure!(
+        client
+            .wait_for_remote_started()
+            .peek()
+            .and_then(Option::as_ref)
+            .is_some_and(|started| started.supports_staged_commands),
+        "The remote server needs to be updated before it can launch commands securely."
+    );
+    let (program, args) = match program {
+        Some(program) => (program, args),
+        None => (connection.shell(), vec![String::from("-l")]),
+    };
+    let mut command = connection.prepare_remote_command(RemoteCommand {
+        program,
+        args,
+        env,
+        working_dir,
+    });
+    command.retain_valid_env();
+    command.ensure_no_nul_bytes()?;
+    let working_dir = command.working_dir.take();
+    command.ensure_fits_size_limit()?;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let reservation = StagedCommandReservation {
+        client: client.clone(),
+        token: token.clone(),
+    };
+    let response = client.request(proto::StageRemoteCommand {
+        token: token.clone(),
+        program: command.program,
+        args: command.args,
+        env: command.env.into_iter().collect(),
+    });
+    Ok(PreparedStagedCommand::Staged {
+        working_dir,
+        token,
+        reservation,
+        response,
+    })
+}
+
+async fn finish_staged_command(
+    remote_client: WeakEntity<RemoteClient>,
+    client: Arc<ChannelClient>,
+    working_dir: Option<String>,
+    token: String,
+    reservation: StagedCommandReservation,
+    response: impl Future<Output = Result<proto::StageRemoteCommandResponse>>,
+    interactive: Interactive,
+    cx: &mut AsyncApp,
+) -> Result<StagedLaunch> {
+    let response = response
+        .await
+        .map_err(|error| anyhow!("Failed to stage the remote command: {error:#}"))?;
+    let connection = wait_for_live_connection(&remote_client, &client, cx).await?;
+    Ok(StagedLaunch {
+        command: connection.build_staged_command(
+            working_dir,
+            &response.socket_path,
+            &token,
+            interactive,
+        )?,
+        reservation: Some(reservation),
+    })
+}
+
+async fn wait_for_live_connection(
+    remote_client: &WeakEntity<RemoteClient>,
+    client: &Arc<ChannelClient>,
+    cx: &mut AsyncApp,
+) -> Result<Arc<dyn RemoteConnection>> {
+    let Some(remote_client) = remote_client.upgrade() else {
+        return Err(anyhow!("no remote connection"));
+    };
+    let (connection_tx, connection_rx) = oneshot::channel();
+    let subscription = cx.update(|cx| {
+        let client_state = remote_client.read(cx);
+        if let Some(connection) = client_state.live_connection() {
+            return Ok(Either::Left(connection));
+        }
+        if !client_state.is_reconnecting() {
+            return Err(anyhow!("no remote connection"));
+        }
+        let connection_tx = RefCell::new(Some(connection_tx));
+        let subscription = cx.observe(&remote_client, move |remote_client, cx| {
+            let client_state = remote_client.read(cx);
+            let outcome = if let Some(connection) = client_state.live_connection() {
+                Some(Ok(connection))
+            } else if !client_state.is_reconnecting() {
+                Some(Err(anyhow!("no remote connection")))
+            } else {
+                None
+            };
+            if let Some(outcome) = outcome
+                && let Some(tx) = connection_tx.borrow_mut().take()
+            {
+                tx.send(outcome).ok();
+            }
+        });
+        Ok(Either::Right(subscription))
+    })?;
+    let _subscription = match subscription {
+        Either::Left(connection) => return Ok(connection),
+        Either::Right(subscription) => subscription,
+    };
+    let mut disconnected = client.wait_for_disconnect().fuse();
+    let mut connection_rx = connection_rx.fuse();
+    select_biased! {
+        result = connection_rx => result.map_err(|_| anyhow!("no remote connection"))?,
+        _ = disconnected => Err(anyhow!("no remote connection")),
+    }
+}
 
 struct Signal<T: 'static> {
     tx: Mutex<Option<oneshot::Sender<T>>>,
@@ -1571,6 +1885,8 @@ pub(crate) struct ChannelClient {
     name: &'static str,
     task: Mutex<Task<Result<()>>>,
     remote_started: Signal<proto::RemoteStarted>,
+    disconnected_signal: Signal<()>,
+    disconnected: AtomicBool,
     has_wsl_interop: bool,
     executor: BackgroundExecutor,
 }
@@ -1599,6 +1915,8 @@ impl ChannelClient {
                 &cx.to_async(),
             )),
             remote_started: Signal::new(cx),
+            disconnected_signal: Signal::new(cx),
+            disconnected: AtomicBool::new(false),
             has_wsl_interop,
         })
     }
@@ -1607,11 +1925,16 @@ impl ChannelClient {
         self.remote_started.wait()
     }
 
+    fn wait_for_disconnect(&self) -> Shared<Task<Option<()>>> {
+        self.disconnected_signal.wait()
+    }
+
     fn send_handshake(&self) -> Result<u32> {
         let handshake_id = self.next_message_id.fetch_add(1, SeqCst);
         let envelope = proto::RemoteStarted {
             supports_resource_policy_status: true,
             supports_workspace_extension_sync: true,
+            supports_staged_commands: cfg!(unix),
         }
         .into_envelope(handshake_id, None, None);
         self.outgoing_tx.lock().unbounded_send(envelope)?;
@@ -1880,6 +2203,18 @@ impl ChannelClient {
         .await
     }
 
+    fn fail_pending_requests(&self) {
+        self.disconnected.store(true, SeqCst);
+        self.disconnected_signal.set(());
+        self.buffer.lock().clear();
+        self.response_channels.lock().clear();
+        for (_, sender) in self.stream_response_channels.lock().drain() {
+            sender
+                .unbounded_send((Err(anyhow!("connection lost")), oneshot::channel().0))
+                .ok();
+        }
+    }
+
     fn send<T: EnvelopedMessage>(&self, payload: T) -> Result<()> {
         log::debug!("remote send name:{}", T::NAME);
         self.send_dynamic(payload.into_envelope(0, None, None))
@@ -1893,16 +2228,28 @@ impl ChannelClient {
     ) -> impl 'static + Future<Output = Result<proto::Envelope>> {
         envelope.id = self.next_message_id.fetch_add(1, SeqCst);
         let (tx, rx) = oneshot::channel();
-        let mut response_channels_lock = self.response_channels.lock();
-        response_channels_lock.insert(MessageId(envelope.id), tx);
-        drop(response_channels_lock);
+        if let Err(error) =
+            self.register_response_channel(&self.response_channels, MessageId(envelope.id), tx)
+        {
+            return Either::Left(future::ready(Err(error)));
+        }
+        let cleanup_response_channel = util::defer({
+            let response_channels = Arc::downgrade(&self.response_channels);
+            let message_id = MessageId(envelope.id);
+            move || {
+                if let Some(response_channels) = response_channels.upgrade() {
+                    response_channels.lock().remove(&message_id);
+                }
+            }
+        });
 
         let result = if use_buffer {
             self.send_buffered(envelope)
         } else {
             self.send_unbuffered(envelope)
         };
-        async move {
+        Either::Right(async move {
+            let _cleanup_response_channel = cleanup_response_channel;
             if let Err(error) = &result {
                 log::error!("failed to send message: {error}");
                 anyhow::bail!("failed to send message: {error}");
@@ -1913,7 +2260,7 @@ impl ChannelClient {
                 return Err(RpcError::from_proto(error, type_name));
             }
             Ok(response)
-        }
+        })
     }
 
     fn request_stream_dynamic(
@@ -1925,10 +2272,14 @@ impl ChannelClient {
         let message_id = MessageId(envelope.id);
         let (tx, rx) = mpsc::unbounded();
         let stream_response_channels = self.stream_response_channels.clone();
-        stream_response_channels.lock().insert(message_id, tx);
+        if let Err(error) =
+            self.register_response_channel(&stream_response_channels, message_id, tx)
+        {
+            return Either::Left(future::ready(Err(error)));
+        }
 
         let result = self.send_buffered(envelope);
-        async move {
+        Either::Right(async move {
             if let Err(error) = &result {
                 log::error!("failed to send message: {error}");
                 anyhow::bail!("failed to send message: {error}");
@@ -1962,7 +2313,19 @@ impl ChannelClient {
                     })
                 })
                 .boxed())
-        }
+        })
+    }
+
+    fn register_response_channel<K: Eq + std::hash::Hash, T>(
+        &self,
+        channels: &Mutex<HashMap<K, T>>,
+        key: K,
+        channel: T,
+    ) -> Result<()> {
+        let mut channels = channels.lock();
+        anyhow::ensure!(!self.disconnected.load(SeqCst), "connection lost");
+        channels.insert(key, channel);
+        Ok(())
     }
 
     pub fn send_dynamic(&self, mut envelope: proto::Envelope) -> Result<()> {
@@ -1972,7 +2335,12 @@ impl ChannelClient {
 
     fn send_buffered(&self, mut envelope: proto::Envelope) -> Result<()> {
         envelope.ack_id = Some(self.max_received.load(SeqCst));
-        self.buffer.lock().push_back(envelope.clone());
+        {
+            let mut buffer = self.buffer.lock();
+            if !self.disconnected.load(SeqCst) {
+                buffer.push_back(envelope.clone());
+            }
+        }
         // ignore errors on send (happen while we're reconnecting)
         // assume that the global "disconnected" overlay is sufficient.
         self.outgoing_tx.lock().unbounded_send(envelope).ok();
@@ -2077,6 +2445,93 @@ mod tests {
             })
             .connection_type(),
             "podman"
+        );
+    }
+
+    #[gpui::test]
+    async fn container_disconnect_reconnects_only_its_own_proxy(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let (options, _server, guard) = MockConnection::new(cx, server_cx);
+        drop(guard);
+        let shared = cx
+            .update(|cx| {
+                cx.default_global::<MockConnectionRegistry>()
+                    .take(&options)
+                    .unwrap()
+            })
+            .await;
+        let (proxy_tx, mut proxy_rx) = mpsc::unbounded();
+        *shared.proxy_tx.lock() = Some(proxy_tx);
+        let shared: Arc<dyn RemoteConnection> = shared;
+        cx.update(|cx| {
+            release_channel::init_test(Version::new(0, 0, 0), ReleaseChannel::Dev, cx);
+            settings::init(cx);
+            settings::SettingsStore::update(cx, |store, cx| {
+                store.set_user_settings("{}", cx).expect("valid settings");
+            });
+            cx.default_global::<ConnectionPool>().connections.insert(
+                shared.connection_options(),
+                ConnectionPoolEntry::Connected(Arc::downgrade(&shared)),
+            );
+        });
+
+        let mut open_workspace = async |cx: &mut TestAppContext| {
+            let (_cancel, cancellation) = oneshot::channel();
+            let pending = cx.update(|cx| {
+                RemoteClient::new(
+                    ConnectionIdentifier::setup(),
+                    shared.clone(),
+                    cancellation,
+                    Arc::new(MockDelegate),
+                    cx,
+                )
+            });
+            let (incoming, mut outgoing) = proxy_rx.next().await.unwrap();
+            let greeting = outgoing.next().await.unwrap();
+            incoming
+                .unbounded_send(proto::RemoteStarted::default().into_envelope(0, None, None))
+                .unwrap();
+            assert_eq!(outgoing.next().await.unwrap().responding_to, Some(0));
+            let ping = outgoing.next().await.unwrap();
+            incoming
+                .unbounded_send(proto::Ack {}.into_envelope(1, Some(ping.id), None))
+                .unwrap();
+            assert_ne!(greeting.id, ping.id);
+            let client = pending.await.unwrap().unwrap();
+            client.update(cx, |client, _| {
+                // Keep the mock wire protocol but use the dev-container disconnect policy.
+                client.connection_options = RemoteConnectionOptions::Docker(Default::default());
+            });
+            (client, incoming, outgoing)
+        };
+
+        let (first, _first_incoming, _first_outgoing) = open_workspace(cx).await;
+        let (second, _second_incoming, mut second_outgoing) = open_workspace(cx).await;
+        first
+            .update(cx, |client, cx| client.force_disconnect(cx))
+            .await
+            .unwrap();
+        assert_eq!(
+            first.read_with(cx, |client, _| client.connection_state()),
+            ConnectionState::Reconnecting
+        );
+        let (_incoming, mut outgoing) = proxy_rx.next().await.unwrap();
+        assert!(matches!(
+            outgoing.next().await.unwrap().payload,
+            Some(proto::envelope::Payload::RemoteStarted(_))
+        ));
+        second.update(cx, |client, _| {
+            client.client.send(proto::Test { id: 42 }).unwrap()
+        });
+        assert!(matches!(
+            second_outgoing.next().await.unwrap().payload,
+            Some(proto::envelope::Payload::Test(proto::Test { id: 42 }))
+        ));
+        assert_eq!(
+            second.read_with(cx, |client, _| client.connection_state()),
+            ConnectionState::Connected
         );
     }
 
@@ -2393,6 +2848,45 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_channel_client_releases_request_waiters_without_response(
+        cx: &mut TestAppContext,
+    ) {
+        let (_incoming_tx, incoming_rx) = mpsc::unbounded::<Envelope>();
+        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded::<Envelope>();
+
+        let client =
+            cx.update(|cx| ChannelClient::new(incoming_rx, outgoing_tx, cx, "test-client", false));
+
+        let _drain_outgoing = cx
+            .executor()
+            .spawn(async move { while outgoing_rx.next().await.is_some() {} });
+
+        let request = client.request_dynamic(
+            proto::Test { id: 0 }.into_envelope(0, None, None),
+            "Test",
+            false,
+        );
+        assert_eq!(client.response_channels.lock().len(), 1);
+
+        drop(request);
+        assert_eq!(client.response_channels.lock().len(), 0);
+
+        let request = client.request_dynamic(
+            proto::Test { id: 1 }.into_envelope(0, None, None),
+            "Test",
+            false,
+        );
+        drop(client);
+        cx.run_until_parked();
+        assert_eq!(
+            request
+                .now_or_never()
+                .map(|response| response.map_err(|error| error.to_string()).err()),
+            Some(Some(String::from("connection lost")))
+        );
+    }
+
+    #[gpui::test]
     async fn test_channel_client_dropping_stream_request_before_completion(
         cx: &mut TestAppContext,
     ) {
@@ -2437,6 +2931,39 @@ mod tests {
             0,
             "stream channel should be removed once the consumer has dropped the stream"
         );
+    }
+
+    #[gpui::test]
+    async fn test_channel_client_fail_pending_requests_clears_replay_buffer(
+        cx: &mut TestAppContext,
+    ) {
+        let (_incoming_tx, incoming_rx) = mpsc::unbounded();
+        let (outgoing_tx, _outgoing_rx) = mpsc::unbounded();
+        let client =
+            cx.update(|cx| ChannelClient::new(incoming_rx, outgoing_tx, cx, "test-client", false));
+
+        client
+            .send(proto::StageRemoteCommand {
+                token: String::from("token"),
+                program: String::from("sh"),
+                args: Vec::new(),
+                env: [(String::from("API_KEY"), String::from("secret"))]
+                    .into_iter()
+                    .collect(),
+            })
+            .unwrap();
+        assert_eq!(client.buffer.lock().len(), 1);
+
+        client.fail_pending_requests();
+        assert_eq!(client.buffer.lock().len(), 0);
+
+        client
+            .send(proto::ReleaseStagedCommand {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                token: String::from("token"),
+            })
+            .unwrap();
+        assert_eq!(client.buffer.lock().len(), 0);
     }
 
     #[test]

@@ -14,7 +14,7 @@ path = "src/ui.rs"
 
 [dependencies]
 i18n.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 component.workspace = true
 documented.workspace = true
 gpui.workspace = true

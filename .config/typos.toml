@@ -41,18 +41,20 @@ extend-exclude = [
 
 [default]
 extend-ignore-re = [
+    # Upstream reviews use abbreviated commit IDs.
+    '`[0-9a-f]{10}`',
+    # Win32 constant and the installer's Extensible Data Notation association.
+    "ERROR_FILENAME_EXCED_RANGE",
+    'TextFileAssociation\("edn",',
     # PNG is a file format, not a typo
     "PNG",
     'cl\[ist]',
-    '\[lan\]guage',
     '"ba"',
     "doas",
     # ProtoLS crate with tree-sitter Protobuf grammar.
     "protols",
     # x11rb SelectionNotifyEvent struct field
     "requestor",
-    # macOS version
-    "Big Sur",
     # Not an actual typo but an intentionally invalid color, in `color_extractor`
     "#fof",
     # Stripped version of reserved keyword `type`

@@ -391,7 +391,10 @@ message Envelope {
     GetTerminalShell get_terminal_shell = 494;
     GetTerminalShellResponse get_terminal_shell_response = 495;
     ResourceApprovalRequest resource_approval_request = 505;
-    ResourceApprovalResponse resource_approval_response = 506; // current max
+    ResourceApprovalResponse resource_approval_response = 506;
+    StageRemoteCommand stage_remote_command = 507;
+    StageRemoteCommandResponse stage_remote_command_response = 508;
+    ReleaseStagedCommand release_staged_command = 509; // current max
   }
 
   // Never reuse retired envelope tags: supported remote operations keep their wire IDs.
@@ -489,6 +492,7 @@ message RemoteStarted {
   // The host suspends managed operations until it receives the desktop's policy status.
   bool supports_resource_policy_status = 1;
   bool supports_workspace_extension_sync = 2;
+  bool supports_staged_commands = 3;
 }
 
 message SpawnKernel {

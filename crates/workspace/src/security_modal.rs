@@ -195,7 +195,7 @@ impl Render for SecurityModal {
                             )
                             .child(
                                 Label::localized(
-                                    "Review .zed/settings.json for any tools or commands configured by this project.",
+                                    "Review .zed/settings.json and .devcontainer for any tools or commands configured by this project.",
                                 )
                                 .color(Color::Muted),
                             ),
@@ -204,7 +204,8 @@ impl Render for SecurityModal {
                         v_flex()
                             .child(Label::localized("Restricted Mode prevents:").color(Color::Muted))
                             .child(ListBulletItem::new(i18n::text("Project settings from being applied", cx)))
-                    .child(ListBulletItem::new(i18n::text("Language servers from running", cx))),
+                            .child(ListBulletItem::new(i18n::text("Language servers from running", cx)))
+                            .child(ListBulletItem::new(i18n::text("Dev containers from starting", cx))),
                     )
                     .map(|this| {
                         let Some(trust_label) = trust_label else {

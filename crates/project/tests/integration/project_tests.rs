@@ -35,11 +35,11 @@ use gpui::{
 };
 use itertools::Itertools;
 use language::{
-    Buffer, BufferEvent, Diagnostic, DiagnosticEntry, DiagnosticEntryRef, DiagnosticMessage,
+    Bias, Buffer, BufferEvent, Diagnostic, DiagnosticEntry, DiagnosticEntryRef, DiagnosticMessage,
     DiagnosticSet, DiagnosticSourceKind, DiskState, FakeLspAdapter, Language, LanguageAwareStyling,
-    LanguageConfig, LanguageMatcher, LanguageName, LineEnding, ManifestName, ManifestProvider,
-    ManifestQuery, OffsetRangeExt, Point, ToPoint, Toolchain, ToolchainList, ToolchainLister,
-    ToolchainMetadata,
+    LanguageConfig, LanguageConfigOverride, LanguageMatcher, LanguageName, LineEnding,
+    ManifestName, ManifestProvider, ManifestQuery, OffsetRangeExt, Override, Point, ToPoint,
+    Toolchain, ToolchainList, ToolchainLister, ToolchainMetadata,
     language_settings::{
         Formatter, FormatterList, LanguageSettings, LanguageSettingsContent, LineEndingSetting,
     },
@@ -6873,6 +6873,405 @@ async fn test_edits_from_lsp_with_replacement_followed_by_adjacent_insertion(
 }
 
 #[gpui::test]
+async fn test_on_type_format_newline_skips_replies_converted_before_buffer_changed(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let indent_reply = || Vec::from([lsp_edit((1, 0), (1, 4), "        \n")]);
+    let cases = [
+        (
+            "a(\n    \n)\nb(\nx\n)\n",
+            Vec::from([Vec::from([
+                lsp_edit((1, 0), (2, 0), "\n"),
+                lsp_edit((3, 2), (5, 0), "\n    x\n"),
+            ])]),
+            Some((13, "Q")),
+            "a(\n    \n)\nb(\nQx\n)\n",
+        ),
+        (
+            "a(\n    \n)\n",
+            Vec::from([indent_reply(), indent_reply()]),
+            None,
+            "a(\n        \n\n)\n",
+        ),
+    ];
+    let mut tree = serde_json::Map::new();
+    for (ix, (text, ..)) in cases.iter().enumerate() {
+        tree.insert(format!("{ix}.rs"), json!(text));
+    }
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), serde_json::Value::Object(tree))
+        .await;
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp("Rust", FakeLspAdapter::default());
+    let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
+
+    let mut fake_server = None;
+    for (ix, (_, replies, typed, expected_text)) in cases.into_iter().enumerate() {
+        let (buffer, _handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(
+                    Path::new(path!("/dir")).join(format!("{ix}.rs")),
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        if fake_server.is_none() {
+            fake_server = fake_servers.next().await;
+        }
+        cx.executor().run_until_parked();
+        let server_id = fake_server.as_ref().unwrap().server.server_id();
+        let (adapter, server) = lsp_store.read_with(cx, |lsp_store, _| {
+            (
+                lsp_store.language_server_adapter_for_id(server_id).unwrap(),
+                lsp_store.language_server_for_id(server_id).unwrap(),
+            )
+        });
+
+        let mut async_cxs = replies.iter().map(|_| cx.to_async()).collect::<Vec<_>>();
+        let mut transactions = replies
+            .into_iter()
+            .zip(&mut async_cxs)
+            .map(|(lsp_edits, async_cx)| {
+                Box::pin(project::lsp_store::LocalLspStore::deserialize_text_edits(
+                    lsp_store.clone(),
+                    buffer.clone(),
+                    lsp_edits,
+                    true,
+                    Some(PointUtf16::new(1, 4)),
+                    adapter.clone(),
+                    server.clone(),
+                    async_cx,
+                ))
+            })
+            .collect::<Vec<_>>();
+        for transaction in &mut transactions {
+            assert!(transaction.as_mut().now_or_never().is_none());
+        }
+        if let Some((offset, text)) = typed {
+            buffer.update(cx, |buffer, cx| {
+                buffer.edit([(offset..offset, text)], None, cx)
+            });
+        }
+        for transaction in transactions {
+            transaction.await.unwrap();
+        }
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), expected_text);
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_on_type_format_newline_preserves_blank_line_indent(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let cases = [
+        (
+            "f(\n  ˇ  \n  x)\n",
+            Vec::from([lsp_edit((1, 2), (1, 4), ""), lsp_edit((2, 0), (2, 2), "")]),
+            "f(\n  ˇ\nx)\n",
+        ),
+        (
+            "        Foo(\n            \n            ˇ\n        )\n",
+            Vec::from([lsp_edit((0, 12), (3, 8), "\n                \n        ")]),
+            "        Foo(\n                ˇ\n        )\n",
+        ),
+        (
+            "    \n    ˇ\n\n",
+            Vec::from([lsp_edit((0, 0), (0, 4), ""), lsp_edit((0, 4), (1, 0), "")]),
+            "    ˇ\n\n",
+        ),
+        (
+            "{\n    foo();\n    \n        ˇ\n\n}\n",
+            Vec::from([lsp_edit((1, 10), (5, 0), "\n    \n\n")]),
+            "{\n    foo();\n    \nˇ\n}\n",
+        ),
+        (
+            "\n    ˇ\n{\n    };\n",
+            Vec::from([
+                lsp_edit((0, 0), (0, 0), "\n{\n"),
+                lsp_edit((1, 0), (1, 4), ""),
+                lsp_edit((2, 0), (3, 0), ""),
+            ]),
+            "\n{\n\n\n    };\n",
+        ),
+        (
+            "a(\n    ˇ\n)\n",
+            Vec::from([lsp_edit((1, 0), (1, 4), "        \n")]),
+            "a(\n        ˇ\n\n)\n",
+        ),
+        (
+            "        Foo(\n            \n            ˇ\n        )\n",
+            Vec::from([lsp_edit((0, 12), (3, 8), "\n\n        ")]),
+            "        Foo(\n            ˇ\n        )\n",
+        ),
+        (
+            "a(\n    ˇ\n    \n    \n)\n",
+            Vec::from([lsp_edit((0, 0), (5, 0), "a(\n\n    \n\n)\n")]),
+            "a(\n    ˇ\n    \n\n)\n",
+        ),
+        (
+            "😀(  \n    ˇ\n)\n",
+            Vec::from([lsp_edit((0, 3), (2, 0), "\n\n")]),
+            "😀(\n    ˇ\n)\n",
+        ),
+        (
+            "namespace a { \n    ˇ    \n}\n",
+            Vec::from([
+                lsp_edit((0, 13), (1, 4), "\n"),
+                lsp_edit((1, 4), (1, 8), ""),
+            ]),
+            "namespace a {\n    ˇ\n}\n",
+        ),
+        (
+            "f(\n\n    ˇ\n\n)\n",
+            Vec::from([lsp_edit((1, 0), (2, 0), ""), lsp_edit((2, 0), (3, 0), "\n")]),
+            "f(\n    ˇ\n\n)\n",
+        ),
+        (
+            "f(\n\n    ˇ\n\n)\n",
+            Vec::from([lsp_edit((1, 0), (2, 0), ""), lsp_edit((2, 0), (2, 4), "")]),
+            "f(\n    ˇ\n\n)\n",
+        ),
+        (
+            "a(\n    ˇ\n)\n",
+            Vec::from([lsp_edit((1, 4), (1, 4), "\n")]),
+            "a(\n    \nˇ\n)\n",
+        ),
+        (
+            "def foo\n  ˇ\n",
+            Vec::from([lsp_edit((1, 0), (2, 0), "\nend\n")]),
+            "def foo\n\nend\n",
+        ),
+        (
+            "a(\n  ˇ\n)\n",
+            Vec::from([lsp_edit((1, 2), (2, 0), "  \n  \n")]),
+            "a(\n    ˇ\n  \n)\n",
+        ),
+        (
+            "a(\n    ˇ  \n)\n",
+            Vec::from([lsp_edit((1, 0), (1, 5), "\n"), lsp_edit((1, 5), (1, 6), "")]),
+            "a(\n\n    ˇ\n)\n",
+        ),
+        (
+            "f(\nˇ    \n)\n",
+            Vec::from([
+                lsp_edit((0, 2), (1, 0), "\n    "),
+                lsp_edit((1, 0), (1, 4), ""),
+            ]),
+            "f(\nˇ    \n)\n",
+        ),
+        (
+            "int f() {\n  ˇ\n  }\n",
+            Vec::from([lsp_edit((1, 2), (1, 2), "  "), lsp_edit((2, 0), (2, 2), "")]),
+            "int f() {\n    ˇ\n}\n",
+        ),
+        (
+            "foo(\n    ˇ\n)\n",
+            Vec::from([lsp_edit((0, 4), (2, 0), "\n\n        \n")]),
+            "foo(\n\n        ˇ\n)\n",
+        ),
+        (
+            "a(\n  ˇ\n ",
+            Vec::from([
+                lsp_edit((0, 2), (2, 1), "\n"),
+                lsp_edit((3, 0), (3, 0), "\n"),
+            ]),
+            "a(\n\n\n",
+        ),
+        (
+            "f(\n    ˇ\n)\n",
+            Vec::from([lsp_edit((0, 0), (2, 0), "f(\n\n")]),
+            "f(\n    ˇ\n)\n",
+        ),
+        (
+            "f(\n    ˇ\n)\n",
+            Vec::from([
+                lsp_edit((0, 0), (1, 0), "f(\n\n"),
+                lsp_edit((1, 0), (2, 0), ""),
+            ]),
+            "f(\n    ˇ\n)\n",
+        ),
+        (
+            "a(\n    ˇ\n)\n",
+            Vec::from([lsp_edit((0, 2), (2, 0), "\n\n")]),
+            "a(\n    ˇ\n)\n",
+        ),
+        (
+            "a(\n    ˇ\n)\n",
+            Vec::from([
+                lsp_edit((0, 2), (1, 2), ""),
+                lsp_edit((1, 2), (2, 0), "\n\n"),
+            ]),
+            "a(\n    ˇ\n)\n",
+        ),
+        (
+            "\n{\n\n\n ˇ\n",
+            Vec::from([
+                lsp_edit((0, 0), (3, 0), "{\n"),
+                lsp_edit((4, 0), (5, 0), " \n  \n"),
+            ]),
+            "{\n\n ˇ\n  \n",
+        ),
+        (
+            "a(\n\n    ˇ\n\n)\n",
+            Vec::from([lsp_edit((0, 2), (4, 0), "\n\n\n")]),
+            "a(\n\n    ˇ\n)\n",
+        ),
+        (
+            "a(\n    ˇ\n)\nb(\n  x\n)\n",
+            Vec::from([
+                lsp_edit((1, 0), (2, 0), "\n"),
+                lsp_edit((3, 2), (5, 0), "\n x\n"),
+            ]),
+            "a(\n    ˇ\n)\nb(\n x\n)\n",
+        ),
+        (
+            "void f(){\na();\na();\na();\na();\na();\na();\na();\na();\n    ˇ\n}\n",
+            Vec::from([lsp_edit(
+                (0, 0),
+                (11, 0),
+                "void f() {\n    a();\n    a();\n    a();\n    a();\n    a();\n    a();\n    a();\n    a();\n\n}\n",
+            )]),
+            "void f() {\n    a();\n    a();\n    a();\n    a();\n    a();\n    a();\n    a();\n    a();\n    ˇ\n}\n",
+        ),
+    ];
+
+    let mut tree = serde_json::Map::new();
+    for (ix, (marked_text, ..)) in cases.iter().enumerate() {
+        tree.insert(
+            format!("{ix}.rs"),
+            json!(marked_text_offsets(marked_text).0),
+        );
+    }
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), serde_json::Value::Object(tree))
+        .await;
+
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                document_on_type_formatting_provider: Some(lsp::DocumentOnTypeFormattingOptions {
+                    first_trigger_character: String::from("\n"),
+                    more_trigger_character: None,
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            ..FakeLspAdapter::default()
+        },
+    );
+
+    let mut fake_server = None;
+    for (ix, (marked_text, lsp_edits, expected_marked_text)) in cases.into_iter().enumerate() {
+        let (buffer, _handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(
+                    Path::new(path!("/dir")).join(format!("{ix}.rs")),
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        if fake_server.is_none() {
+            fake_server = fake_servers.next().await;
+        }
+        cx.executor().run_until_parked();
+
+        let cursor_offset = marked_text_offsets(marked_text).1[0];
+        let (cursor, cursor_point, untouched_code) = buffer.read_with(cx, |buffer, _| {
+            let edited_ranges = lsp_edits
+                .iter()
+                .map(|edit| {
+                    let point = |position: lsp::Position| {
+                        buffer.clip_point_utf16(
+                            Unclipped(PointUtf16::new(position.line, position.character)),
+                            Bias::Left,
+                        )
+                    };
+                    buffer.point_utf16_to_offset(point(edit.range.start))
+                        ..buffer.point_utf16_to_offset(point(edit.range.end))
+                })
+                .collect::<Vec<_>>();
+            let untouched_code = buffer
+                .text()
+                .char_indices()
+                .filter(|(offset, ch)| {
+                    !ch.is_whitespace() && !edited_ranges.iter().any(|range| range.contains(offset))
+                })
+                .map(|(offset, ch)| {
+                    let end = offset + ch.len_utf8();
+                    let line_end = (buffer.chars_at(end).next() == Some('\n')
+                        && edited_ranges.iter().zip(&lsp_edits).all(|(range, edit)| {
+                            range.start != end
+                                || !range.is_empty() && edit.new_text.starts_with('\n')
+                        }))
+                    .then(|| buffer.anchor_after(end));
+                    (buffer.anchor_after(offset), line_end, ch)
+                })
+                .collect::<Vec<_>>();
+            (
+                buffer.anchor_after(cursor_offset),
+                buffer.offset_to_point(cursor_offset),
+                untouched_code,
+            )
+        });
+        let _requests = fake_server
+            .as_ref()
+            .unwrap()
+            .set_request_handler::<lsp::request::OnTypeFormatting, _, _>(move |params, _| {
+                assert_eq!(
+                    params.text_document_position.position,
+                    lsp::Position::new(cursor_point.row, cursor_point.column)
+                );
+                let lsp_edits = lsp_edits.clone();
+                async move { Ok(Some(lsp_edits)) }
+            });
+        project
+            .update(cx, |project, cx| {
+                project.on_type_format(buffer.clone(), cursor_offset, String::from("\n"), true, cx)
+            })
+            .unwrap()
+            .await
+            .unwrap();
+
+        let (expected_text, expected_cursor) = marked_text_offsets(expected_marked_text);
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), expected_text, "case {marked_text:?}");
+            if let Some(expected_cursor) = expected_cursor.first() {
+                assert_eq!(
+                    cursor.to_offset(buffer),
+                    *expected_cursor,
+                    "cursor for case {marked_text:?}"
+                );
+            }
+            for (anchor, line_end, ch) in &untouched_code {
+                assert_eq!(
+                    buffer.chars_at(anchor.to_offset(buffer)).next(),
+                    Some(*ch),
+                    "untouched code for case {marked_text:?}"
+                );
+                if let Some(line_end) = line_end {
+                    assert_eq!(
+                        buffer.reversed_chars_at(line_end.to_offset(buffer)).next(),
+                        Some(*ch),
+                        "line end after untouched code for case {marked_text:?}"
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[gpui::test]
 async fn test_invalid_edits_from_lsp2(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -7418,6 +7817,265 @@ async fn test_definition(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_completion_context_uses_target_server_triggers(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    for dynamic in [false, true] {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "a.ts": "a" })).await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+        language_registry.add(typescript_lang());
+        let mut servers = Vec::new();
+        for (name, triggers) in [
+            (
+                "typescript",
+                if dynamic {
+                    None
+                } else {
+                    Some(vec![".".into()])
+                },
+            ),
+            ("emmet", Some(vec!["a".into()])),
+            ("no-triggers", None),
+        ] {
+            servers.push(language_registry.register_fake_lsp(
+                "TypeScript",
+                FakeLspAdapter {
+                    name,
+                    capabilities: lsp::ServerCapabilities {
+                        completion_provider: if dynamic && name == "typescript" {
+                            None
+                        } else {
+                            Some(lsp::CompletionOptions {
+                                trigger_characters: triggers,
+                                ..Default::default()
+                            })
+                        },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ));
+        }
+
+        let (buffer, _handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path!("/dir/a.ts"), cx)
+            })
+            .await
+            .unwrap();
+        let mut fake_servers = Vec::new();
+        for server in &mut servers {
+            fake_servers.push(server.next().await.unwrap());
+        }
+        cx.run_until_parked();
+
+        if dynamic {
+            fake_servers[0]
+                .request::<lsp::request::RegisterCapability>(
+                    lsp::RegistrationParams {
+                        registrations: vec![lsp::Registration {
+                            id: "completion".into(),
+                            method: "textDocument/completion".into(),
+                            register_options: Some(json!({
+                                "documentSelector": [{ "language": "typescript", "scheme": "file" }],
+                                "triggerCharacters": ["."]
+                            })),
+                        }],
+                    },
+                    DEFAULT_LSP_REQUEST_TIMEOUT,
+                )
+                .await
+                .into_response()
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.completion_triggers().clone()),
+            BTreeSet::from([".".into(), "a".into()])
+        );
+        let contexts = Arc::new(Mutex::new(HashMap::default()));
+        let _handlers = fake_servers
+            .iter()
+            .enumerate()
+            .map(|(index, server)| {
+                let contexts = contexts.clone();
+                server.set_request_handler::<lsp::request::Completion, _, _>(move |params, _| {
+                    contexts.lock().insert(index, params.context.unwrap());
+                    async move {
+                        Ok(Some(lsp::CompletionResponse::Array(vec![
+                            lsp::CompletionItem {
+                                label: "available".into(),
+                                ..Default::default()
+                            },
+                        ])))
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+
+        for (kind, trigger) in [
+            (lsp::CompletionTriggerKind::TRIGGER_CHARACTER, Some("a")),
+            (lsp::CompletionTriggerKind::TRIGGER_CHARACTER, Some(".")),
+            (lsp::CompletionTriggerKind::TRIGGER_CHARACTER, Some("!")),
+            (lsp::CompletionTriggerKind::INVOKED, None),
+            (
+                lsp::CompletionTriggerKind::TRIGGER_FOR_INCOMPLETE_COMPLETIONS,
+                None,
+            ),
+        ] {
+            contexts.lock().clear();
+            let context = lsp::CompletionContext {
+                trigger_kind: kind,
+                trigger_character: trigger.map(str::to_string),
+            };
+            let responses = project
+                .update(cx, |project, cx| {
+                    project.completions(&buffer, 1, context.clone(), cx)
+                })
+                .await
+                .unwrap();
+            assert_eq!(responses.len(), 3);
+            assert!(
+                responses
+                    .iter()
+                    .all(|response| response.completions.len() == 1)
+            );
+
+            let contexts = contexts.lock();
+            assert_eq!(contexts.len(), 3);
+            for (index, own_trigger) in [Some("."), Some("a"), None].into_iter().enumerate() {
+                let expected = if kind == lsp::CompletionTriggerKind::TRIGGER_CHARACTER
+                    && trigger != own_trigger
+                {
+                    DEFAULT_COMPLETION_CONTEXT
+                } else {
+                    context.clone()
+                };
+                assert_eq!(contexts[&index], expected);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_completion_context_survives_stale_trigger_replay(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "a.ts": "a." })).await;
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(typescript_lang());
+    let [mut primary_servers, mut secondary_servers] =
+        [("typescript", ":"), ("emmet", ".")].map(|(name, trigger)| {
+            language_registry.register_fake_lsp(
+                "TypeScript",
+                FakeLspAdapter {
+                    name,
+                    capabilities: lsp::ServerCapabilities {
+                        completion_provider: Some(lsp::CompletionOptions {
+                            trigger_characters: Some(vec![trigger.to_string()]),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+        });
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/dir/a.ts"), cx)
+        })
+        .await
+        .expect("open buffer with both language servers");
+    let primary_server = primary_servers.next().await.expect("start primary server");
+    let secondary_server = secondary_servers
+        .next()
+        .await
+        .expect("start secondary server");
+    cx.run_until_parked();
+
+    let old_version = buffer.read_with(cx, |buffer, _| buffer.version());
+    let stale_operations = buffer
+        .read_with(cx, |buffer, cx| buffer.serialize_ops(Some(old_version), cx))
+        .await
+        .into_iter()
+        .map(language::proto::deserialize_operation)
+        .collect::<Result<Vec<_>>>()
+        .expect("deserialize the collaborator's old buffer state");
+
+    primary_server
+        .request::<lsp::request::RegisterCapability>(
+            lsp::RegistrationParams {
+                registrations: vec![lsp::Registration {
+                    id: "additional-completion-trigger".into(),
+                    method: "textDocument/completion".into(),
+                    register_options: Some(json!({
+                        "documentSelector": [{ "language": "typescript", "scheme": "file" }],
+                        "triggerCharacters": ["."]
+                    })),
+                }],
+            },
+            DEFAULT_LSP_REQUEST_TIMEOUT,
+        )
+        .await
+        .into_response()
+        .expect("register an additional trigger on the primary server");
+    cx.run_until_parked();
+
+    let contexts = Arc::new(Mutex::new(HashMap::default()));
+    let primary_server_id = primary_server.server.server_id();
+    let secondary_server_id = secondary_server.server.server_id();
+    let _handlers = [primary_server, secondary_server].map(|server| {
+        let contexts = contexts.clone();
+        let server_id = server.server.server_id();
+        server.set_request_handler::<lsp::request::Completion, _, _>(move |params, _| {
+            contexts.lock().insert(server_id, params.context);
+            async move { Ok(Some(lsp::CompletionResponse::Array(Vec::new()))) }
+        })
+    });
+    let context = lsp::CompletionContext {
+        trigger_kind: lsp::CompletionTriggerKind::TRIGGER_CHARACTER,
+        trigger_character: Some(".".to_string()),
+    };
+
+    for replay_stale_state in [false, true] {
+        if replay_stale_state {
+            buffer.update(cx, |buffer, cx| {
+                buffer.apply_ops(stale_operations.clone(), cx);
+            });
+        }
+        assert_eq!(
+            buffer.read_with(cx, |buffer, _| buffer.completion_triggers().clone()),
+            BTreeSet::from([":".to_string(), ".".to_string()]),
+        );
+
+        contexts.lock().clear();
+        project
+            .update(cx, |project, cx| {
+                project.completions(&buffer, 2, context.clone(), cx)
+            })
+            .await
+            .expect("request completions from both servers");
+        let contexts = contexts.lock();
+        assert_eq!(contexts.len(), 2);
+        assert_eq!(
+            contexts.get(&secondary_server_id),
+            Some(&Some(context.clone()))
+        );
+        assert_eq!(
+            contexts.get(&primary_server_id),
+            Some(&Some(context.clone())),
+            "the primary server registered '.', even after stale trigger replay: {replay_stale_state}",
+        );
+    }
+}
+
+#[gpui::test]
 async fn test_completions_with_text_edit(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -7572,11 +8230,11 @@ async fn test_dynamic_completion_registration_honors_document_selector(
 
     assert!(buffer.read_with(cx, |buffer, _| buffer.completion_triggers().is_empty()));
 
-    let completion_request_count = Arc::new(atomic::AtomicUsize::new(0));
+    let completion_contexts = Arc::new(Mutex::new(Vec::new()));
     let _completion_requests = fake_server.set_request_handler::<lsp::request::Completion, _, _>({
-        let completion_request_count = completion_request_count.clone();
-        move |_, _| {
-            completion_request_count.fetch_add(1, atomic::Ordering::SeqCst);
+        let completion_contexts = completion_contexts.clone();
+        move |params, _| {
+            completion_contexts.lock().push(params.context.unwrap());
             async move {
                 Ok(Some(lsp::CompletionResponse::Array(vec![
                     lsp::CompletionItem {
@@ -7595,7 +8253,7 @@ async fn test_dynamic_completion_registration_honors_document_selector(
         .await
         .unwrap();
     assert!(completions.is_empty());
-    assert_eq!(completion_request_count.load(atomic::Ordering::SeqCst), 0);
+    assert!(completion_contexts.lock().is_empty());
 
     fake_server
         .request::<lsp::request::RegisterCapability>(
@@ -7631,19 +8289,37 @@ async fn test_dynamic_completion_registration_honors_document_selector(
         BTreeSet::from([":".to_string()])
     );
 
-    let completions = project
-        .update(cx, |project, cx| {
-            project.completions(&buffer, 15, DEFAULT_COMPLETION_CONTEXT, cx)
-        })
-        .await
-        .unwrap()
-        .into_iter()
-        .flat_map(|response| response.completions)
-        .collect::<Vec<_>>();
+    let colon_context = lsp::CompletionContext {
+        trigger_kind: lsp::CompletionTriggerKind::TRIGGER_CHARACTER,
+        trigger_character: Some(":".to_string()),
+    };
+    for (trigger_character, expected_context) in [
+        (":", colon_context.clone()),
+        (".", DEFAULT_COMPLETION_CONTEXT),
+    ] {
+        let completions = project
+            .update(cx, |project, cx| {
+                project.completions(
+                    &buffer,
+                    15,
+                    lsp::CompletionContext {
+                        trigger_kind: lsp::CompletionTriggerKind::TRIGGER_CHARACTER,
+                        trigger_character: Some(trigger_character.to_string()),
+                    },
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .flat_map(|response| response.completions)
+            .collect::<Vec<_>>();
 
-    assert_eq!(completions.len(), 1);
-    assert_eq!(completions[0].new_text, "matched");
-    assert_eq!(completion_request_count.load(atomic::Ordering::SeqCst), 1);
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].new_text, "matched");
+        assert_eq!(completion_contexts.lock().last(), Some(&expected_context));
+    }
+    assert_eq!(completion_contexts.lock().len(), 2);
 
     fake_server
         .request::<lsp::request::RegisterCapability>(
@@ -7700,12 +8376,22 @@ async fn test_dynamic_completion_registration_honors_document_selector(
     );
     let completions = project
         .update(cx, |project, cx| {
-            project.completions(&buffer, 15, DEFAULT_COMPLETION_CONTEXT, cx)
+            project.completions(&buffer, 15, colon_context, cx)
         })
         .await
         .unwrap();
     assert_eq!(completions.len(), 1);
-    assert_eq!(completion_request_count.load(atomic::Ordering::SeqCst), 2);
+    assert_eq!(
+        completion_contexts.lock().as_slice(),
+        &[
+            lsp::CompletionContext {
+                trigger_kind: lsp::CompletionTriggerKind::TRIGGER_CHARACTER,
+                trigger_character: Some(":".to_string()),
+            },
+            DEFAULT_COMPLETION_CONTEXT,
+            DEFAULT_COMPLETION_CONTEXT,
+        ]
+    );
 
     fake_server
         .request::<lsp::request::UnregisterCapability>(
@@ -7730,7 +8416,7 @@ async fn test_dynamic_completion_registration_honors_document_selector(
         .await
         .unwrap();
     assert!(completions.is_empty());
-    assert_eq!(completion_request_count.load(atomic::Ordering::SeqCst), 2);
+    assert_eq!(completion_contexts.lock().len(), 3);
 }
 
 #[gpui::test]
@@ -8261,6 +8947,296 @@ async fn test_completions_without_edit_ranges(cx: &mut gpui::TestAppContext) {
         completions[0].replace_range.to_offset(&snapshot),
         text.len() - 4..text.len() - 1
     );
+}
+
+#[gpui::test]
+async fn test_completions_without_edit_ranges_after_concurrent_edits(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "a.ts": "" })).await;
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(typescript_lang());
+    let mut fake_language_servers = language_registry.register_fake_lsp(
+        "TypeScript",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                completion_provider: Some(lsp::CompletionOptions::default()),
+                ..lsp::ServerCapabilities::default()
+            },
+            ..FakeLspAdapter::default()
+        },
+    );
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/dir/a.ts"), cx)
+        })
+        .await
+        .expect("open buffer with the language server");
+    let fake_server = fake_language_servers
+        .next()
+        .await
+        .expect("start the language server");
+    cx.executor().run_until_parked();
+    fake_server.set_request_handler::<lsp::request::Completion, _, _>(|_, _| async move {
+        Ok(Some(lsp::CompletionResponse::Array(vec![
+            lsp::CompletionItem {
+                label: String::from("foobar"),
+                ..lsp::CompletionItem::default()
+            },
+        ])))
+    });
+
+    let long_word = "a".repeat(128);
+    let long_word_continued = format!("{long_word}a");
+    for (text, position, edit, expected_ranges) in [
+        ("keep foo", 8, (4..8, ""), None),
+        ("keep foo bar", 8, (0..0, "x\n"), Some(("foo", "foo"))),
+        ("keep foo bar", 8, (8..8, " baz"), None),
+        ("keep foo bar", 7, (5..5, " "), Some(("foo", "fo"))),
+        ("keep 𝒳oo bar", 11, (5..5, "\t"), Some(("𝒳oo", "𝒳oo"))),
+        ("foobar", 4, (3..4, ""), Some(("fooar", "foo"))),
+        ("foo", 3, (0..1, ""), Some(("oo", "oo"))),
+        ("bar", 3, (0..0, "foo"), Some(("foobar", "foobar"))),
+        ("keep foo bar", 8, (4..5, ""), None),
+        ("keep foo bar", 8, (8..9, ""), Some(("foobar", "foo"))),
+        ("keep   bar", 6, (5..6, ""), None),
+        (
+            long_word.as_str(),
+            128,
+            (128..128, "a"),
+            Some((long_word_continued.as_str(), long_word_continued.as_str())),
+        ),
+        ("foo.", 4, (4..4, "b"), Some(("b", "b"))),
+        ("foo.", 4, (3..4, ""), None),
+    ] {
+        buffer.update(cx, |buffer, cx| buffer.set_text(text, cx));
+        let completions = project.update(cx, |project, cx| {
+            let completions =
+                project.completions(&buffer, position, DEFAULT_COMPLETION_CONTEXT, cx);
+            buffer.update(cx, |buffer, cx| buffer.edit([edit.clone()], None, cx));
+            completions
+        });
+        let completions = completions.await.expect("request completions");
+        assert_eq!(
+            completion_edit_texts(completions, &buffer, cx),
+            expected_ranges
+                .into_iter()
+                .map(|(replaced, inserted)| (replaced.to_string(), Some(inserted.to_string())))
+                .collect::<Vec<_>>(),
+            "completions in {text:?} after edit {edit:?}",
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_completions_without_edit_ranges_after_reparse(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "a.ts": "" })).await;
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(Arc::new(
+        Language::new(
+            LanguageConfig {
+                name: LanguageName::new("TypeScript"),
+                matcher: Arc::new(LanguageMatcher {
+                    path_suffixes: vec![SharedString::from("ts")],
+                    ..LanguageMatcher::default()
+                }),
+                overrides: HashMap::from_iter([(
+                    String::from("string"),
+                    LanguageConfigOverride {
+                        completion_query_characters: Override::Set(HashSet::from_iter(['-'])),
+                        ..LanguageConfigOverride::default()
+                    },
+                )]),
+                ..LanguageConfig::default()
+            },
+            Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        )
+        .with_override_query("(string) @string")
+        .expect("parse the override query"),
+    ));
+    let mut fake_language_servers = language_registry.register_fake_lsp(
+        "TypeScript",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                completion_provider: Some(lsp::CompletionOptions::default()),
+                ..lsp::ServerCapabilities::default()
+            },
+            ..FakeLspAdapter::default()
+        },
+    );
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/dir/a.ts"), cx)
+        })
+        .await
+        .expect("open buffer with the language server");
+    let fake_server = fake_language_servers
+        .next()
+        .await
+        .expect("start the language server");
+    cx.executor().run_until_parked();
+    buffer.update(cx, |buffer, _| buffer.set_sync_parse_timeout(None));
+
+    for (text, edits_before_request, position, edits_after_request, expected) in [
+        (
+            "let a = alpha-bet;",
+            vec![(8..8, "\""), (17..17, "\"")],
+            18,
+            vec![(18..18, "a")],
+            "alpha-beta",
+        ),
+        (
+            "let a = \"alpha-bet \";",
+            vec![(8..9, "")],
+            17,
+            Vec::new(),
+            "bet",
+        ),
+    ] {
+        buffer.update(cx, |buffer, cx| buffer.set_text(text, cx));
+        cx.executor().run_until_parked();
+        let (respond_tx, respond_rx) = oneshot::channel();
+        let mut respond_rx = Some(respond_rx);
+        fake_server.set_request_handler::<lsp::request::Completion, _, _>(move |_, _| {
+            let respond_rx = respond_rx.take();
+            async move {
+                if let Some(respond_rx) = respond_rx {
+                    respond_rx.await?;
+                }
+                Ok(Some(lsp::CompletionResponse::Array(vec![
+                    lsp::CompletionItem {
+                        label: String::from("alpha-beta"),
+                        ..lsp::CompletionItem::default()
+                    },
+                ])))
+            }
+        });
+
+        let completions = project.update(cx, |project, cx| {
+            buffer.update(cx, |buffer, cx| {
+                buffer.edit(edits_before_request.clone(), None, cx);
+            });
+            let completions =
+                project.completions(&buffer, position, DEFAULT_COMPLETION_CONTEXT, cx);
+            buffer.update(cx, |buffer, cx| {
+                buffer.edit(edits_after_request.clone(), None, cx);
+            });
+            completions
+        });
+        cx.executor().run_until_parked();
+        respond_tx
+            .send(())
+            .expect("the language server should wait for the response signal");
+        let completions = completions.await.expect("request completions");
+        assert_eq!(
+            completion_edit_texts(completions, &buffer, cx),
+            vec![(String::from(expected), Some(String::from(expected)))],
+            "completions in {text:?}",
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_completions_without_edit_ranges_after_edits_between_servers(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "a.ts": "" })).await;
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(typescript_lang());
+    let [mut fast_servers, mut slow_servers] = ["fast", "slow"].map(|name| {
+        language_registry.register_fake_lsp(
+            "TypeScript",
+            FakeLspAdapter {
+                name,
+                capabilities: lsp::ServerCapabilities {
+                    completion_provider: Some(lsp::CompletionOptions::default()),
+                    ..lsp::ServerCapabilities::default()
+                },
+                ..FakeLspAdapter::default()
+            },
+        )
+    });
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/dir/a.ts"), cx)
+        })
+        .await
+        .expect("open buffer with both language servers");
+    let fast_server = fast_servers.next().await.expect("start the fast server");
+    let slow_server = slow_servers.next().await.expect("start the slow server");
+    cx.executor().run_until_parked();
+    fast_server.set_request_handler::<lsp::request::Completion, _, _>(|_, _| async move {
+        Ok(Some(lsp::CompletionResponse::Array(vec![
+            lsp::CompletionItem {
+                label: String::from("kept"),
+                text_edit: Some(lsp::CompletionTextEdit::Edit(lsp::TextEdit {
+                    range: lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 4)),
+                    new_text: String::from("kept"),
+                })),
+                ..lsp::CompletionItem::default()
+            },
+            lsp::CompletionItem {
+                label: String::from("foobar"),
+                ..lsp::CompletionItem::default()
+            },
+        ])))
+    });
+
+    for (edit, expected_edits, expected_incomplete) in [
+        ((5..8, ""), vec![("keep", None)], true),
+        (
+            (5..5, "\t"),
+            vec![("keep", None), ("foo", Some("foo"))],
+            false,
+        ),
+    ] {
+        buffer.update(cx, |buffer, cx| buffer.set_text("keep foo bar", cx));
+        let (respond_tx, respond_rx) = oneshot::channel();
+        let mut respond_rx = Some(respond_rx);
+        slow_server.set_request_handler::<lsp::request::Completion, _, _>(move |_, _| {
+            let respond_rx = respond_rx.take();
+            async move {
+                if let Some(respond_rx) = respond_rx {
+                    respond_rx.await?;
+                }
+                Ok(Some(lsp::CompletionResponse::Array(Vec::new())))
+            }
+        });
+        let completions = project.update(cx, |project, cx| {
+            project.completions(&buffer, 8, DEFAULT_COMPLETION_CONTEXT, cx)
+        });
+        cx.executor().run_until_parked();
+        buffer.update(cx, |buffer, cx| buffer.edit([edit.clone()], None, cx));
+        respond_tx
+            .send(())
+            .expect("the slow server should wait for the response signal");
+        let completions = completions.await.expect("request completions");
+        assert_eq!(
+            completions.iter().any(|response| response.is_incomplete),
+            expected_incomplete,
+            "incompleteness after edit {edit:?}",
+        );
+        assert_eq!(
+            completion_edit_texts(completions, &buffer, cx),
+            expected_edits
+                .into_iter()
+                .map(|(replaced, inserted)| (replaced.to_string(), inserted.map(String::from)))
+                .collect::<Vec<_>>(),
+            "completions after edit {edit:?}",
+        );
+    }
 }
 
 #[gpui::test]
@@ -13428,6 +14404,62 @@ async fn test_create_entry(cx: &mut gpui::TestAppContext) {
             PathBuf::from(path!("/one/two/three/b..")),
             PathBuf::from(path!("/one/two/three/four")),
         ]
+    );
+}
+
+#[gpui::test]
+async fn test_restore_entry_rejects_entries_trashed_outside_worktree(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+
+    // Create two separate directories, which we'll use for different projects,
+    // ensuring that trashing a file on one should fail when attempting to
+    // restore that same file from the other.
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "project_a": { "a.txt": "" },
+            "project_b": { "b.txt": "" },
+        }),
+    )
+    .await;
+
+    let project_a = Project::test(fs.clone(), [path!("/root/project_a").as_ref()], cx).await;
+    let project_b = Project::test(fs.clone(), [path!("/root/project_b").as_ref()], cx).await;
+    let entry_id = project_b.read_with(cx, |project, cx| {
+        let worktree_id = project.worktrees(cx).next().unwrap().read(cx).id();
+
+        project
+            .entry_for_path(&(worktree_id, rel_path("b.txt")).into(), cx)
+            .unwrap()
+            .id
+    });
+
+    let trash_id = project_b
+        .update(cx, |project, cx| project.trash_entry(entry_id, cx))
+        .unwrap()
+        .await
+        .unwrap();
+
+    let worktree_a_id = project_a.read_with(cx, |project, cx| {
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    });
+
+    assert_eq!(
+        project_a
+            .update(cx, |project, cx| {
+                project.restore_entry(worktree_a_id, trash_id, cx)
+            })
+            .await
+            .unwrap_err()
+            .to_string(),
+        "trashed entry is outside of the worktree"
+    );
+    assert_eq!(
+        fs.trashed_paths(),
+        vec![PathBuf::from(path!("/root/project_b/b.txt"))]
     );
 }
 
@@ -22925,4 +23957,37 @@ async fn test_worktree_waits_for_persisted_trust_casing_resolution(cx: &mut gpui
             .has_restricted_worktrees(&worktree_store, cx)),
         "the worktree must never be restricted"
     );
+}
+
+fn completion_edit_texts(
+    responses: Vec<CompletionResponse>,
+    buffer: &Entity<Buffer>,
+    cx: &TestAppContext,
+) -> Vec<(String, Option<String>)> {
+    let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+    let text_for_range = |range: Range<Anchor>| snapshot.text_for_range(range).collect::<String>();
+    responses
+        .into_iter()
+        .flat_map(|response| response.completions)
+        .map(|completion| {
+            let insert_range = match completion.source {
+                CompletionSource::Lsp { insert_range, .. } => insert_range,
+                _ => None,
+            };
+            (
+                text_for_range(completion.replace_range),
+                insert_range.map(text_for_range),
+            )
+        })
+        .collect()
+}
+
+fn lsp_edit(start: (u32, u32), end: (u32, u32), new_text: &str) -> lsp::TextEdit {
+    lsp::TextEdit {
+        range: lsp::Range::new(
+            lsp::Position::new(start.0, start.1),
+            lsp::Position::new(end.0, end.1),
+        ),
+        new_text: String::from(new_text),
+    }
 }

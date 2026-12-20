@@ -56,7 +56,7 @@ use collections::{BTreeSet, HashMap, HashSet, IndexSet};
 use debounced_delay::DebouncedDelay;
 pub use environment::ProjectEnvironment;
 
-use futures::{StreamExt, future::try_join_all};
+use futures::{FutureExt as _, StreamExt, future::try_join_all};
 pub use image_store::{ImageItem, ImageStore};
 use image_store::{ImageItemEvent, ImageStoreEvent};
 
@@ -464,10 +464,6 @@ pub enum CompletionIntent {
 }
 
 impl CompletionIntent {
-    pub fn is_complete(&self) -> bool {
-        self == &Self::Complete
-    }
-
     pub fn is_compose(&self) -> bool {
         self == &Self::Compose
     }
@@ -1444,12 +1440,20 @@ impl Project {
                 )
             });
 
-            cx.background_spawn(async move {
-                if let Some(shutdown) = shutdown {
+            if let Some(shutdown) = shutdown {
+                // Closing the last window releases the project and then quits the app. The
+                // project's own quit handler is gone by then, so make the app wait for this.
+                let shutdown = cx.background_spawn(shutdown).shared();
+                let quit_subscription = cx.on_app_quit({
+                    let shutdown = shutdown.clone();
+                    move |_| shutdown.clone()
+                });
+                cx.spawn(async move |_| {
                     shutdown.await;
-                }
-            })
-            .detach()
+                    drop(quit_subscription);
+                })
+                .detach();
+            }
         }
     }
 
@@ -3479,14 +3483,14 @@ impl Project {
         })
     }
 
-    pub fn completions<T: ToOffset + ToPointUtf16>(
+    pub fn completions<T: ToOffset>(
         &self,
         buffer: &Entity<Buffer>,
         position: T,
         context: CompletionContext,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<CompletionResponse>>> {
-        let position = position.to_point_utf16(buffer.read(cx));
+        let position = buffer.read(cx).anchor_after(position);
         self.lsp_store.update(cx, |lsp_store, cx| {
             lsp_store.completions(buffer, position, context, cx)
         })
