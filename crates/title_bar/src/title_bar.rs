@@ -5,9 +5,11 @@ use crate::application_menu::ApplicationMenu;
 
 use arrayvec::ArrayVec;
 use path::PathStyle;
+#[cfg(target_os = "macos")]
+pub use platform_title_bar::DraggedWindowTab;
 pub use platform_title_bar::{
-    self, DraggedWindowTab, MergeAllWindows, MoveTabToNewWindow, PlatformTitleBar,
-    ShowNextWindowTab, ShowPreviousWindowTab,
+    self, MergeAllWindows, MoveTabToNewWindow, PlatformTitleBar, ShowNextWindowTab,
+    ShowPreviousWindowTab,
 };
 use project::repo_identity_path;
 
@@ -260,6 +262,9 @@ impl Render for TitleBar {
                 .id("title-bar-items")
                 .min_w_0()
                 .mr_2()
+                // Windows tests the entire hit stack for title bar drags. Stop it here
+                // so wheel events over the buttons still reach the scroll container.
+                .when(cfg!(windows), |items| items.occlude())
                 .overflow_x_scroll()
                 .track_scroll(&self.items_scroll)
                 .h_full()
@@ -799,12 +804,14 @@ impl TitleBar {
 mod tests {
     use super::*;
     use gpui::{
-        Menu, MenuItem, ScrollDelta, ScrollEvent, TestAppContext, UpdateGlobal, point, size,
+        Menu, MenuItem, Modifiers, MouseDownEvent, PlatformInput, ScrollDelta, ScrollEvent,
+        TestAppContext, UpdateGlobal, VisualTestContext, point, size,
     };
     use settings::SettingsStore;
 
-    #[gpui::test]
-    async fn large_menu_labels_scroll_without_pushing_tools_out_of_view(cx: &mut TestAppContext) {
+    async fn setup_menu_bar(
+        cx: &mut TestAppContext,
+    ) -> (Entity<MultiWorkspace>, &mut VisualTestContext) {
         let app = cx.update(workspace::AppState::test);
         cx.update(|cx| {
             init(cx);
@@ -833,8 +840,62 @@ mod tests {
             );
         });
         let project = Project::test(app.fs.clone(), [], cx).await;
-        let (multi, cx) =
-            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx))
+    }
+
+    #[gpui::test]
+    async fn menu_clicks_do_not_start_a_window_drag(cx: &mut TestAppContext) {
+        let (_, cx) = setup_menu_bar(cx).await;
+        cx.run_until_parked();
+        let menus = cx.all_debug_bounds("title-bar-menu-item");
+        let file = menus.get(1).expect("File menu").center();
+        let edit = menus.get(2).expect("Edit menu").center();
+        let pressed = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let active = cx.theme().colors().ghost_element_active;
+                let quads = window.painted_quads();
+                [file, edit].map(|position| {
+                    let position = position.scale(window.scale_factor());
+                    quads.iter().any(|quad| {
+                        quad.bounds.contains(&position)
+                            && quad.background.as_solid() == Some(active)
+                    })
+                })
+            })
+        };
+
+        cx.simulate_mouse_move(file, None, Modifiers::none());
+        let result = cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: file,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            )
+        });
+        if cfg!(windows) {
+            assert!(!result.propagate, "menu press reached the native title bar");
+        }
+        cx.run_until_parked();
+        assert_eq!(pressed(cx), [true, false]);
+        cx.simulate_mouse_up(file, MouseButton::Left, Modifiers::none());
+        assert!(cx.debug_bounds("MENU_ITEM-File").is_some());
+        assert_eq!(pressed(cx), [false, false]);
+
+        cx.simulate_mouse_move(edit, None, Modifiers::none());
+        assert!(cx.debug_bounds("MENU_ITEM-File").is_none());
+        assert!(cx.debug_bounds("MENU_ITEM-Edit").is_some());
+        cx.simulate_click(edit, Modifiers::none());
+        assert!(cx.debug_bounds("MENU_ITEM-Edit").is_none());
+        assert_eq!(pressed(cx), [false, false]);
+    }
+
+    #[gpui::test]
+    async fn large_menu_labels_scroll_without_pushing_tools_out_of_view(cx: &mut TestAppContext) {
+        let (multi, cx) = setup_menu_bar(cx).await;
         let scroll = multi.read_with(cx, |multi, cx| {
             let bar = multi
                 .workspace()
@@ -874,7 +935,7 @@ mod tests {
         cx.simulate_keystrokes("f6");
         assert_eq!(scroll.offset().x, px(0.));
         let menu_count = cx.all_debug_bounds("title-bar-menu-item").len();
-        let assert_visible = |index: usize, cx: &mut gpui::VisualTestContext| {
+        let assert_visible = |index: usize, cx: &mut VisualTestContext| {
             let menus = cx.all_debug_bounds("title-bar-menu-item");
             let bounds = menus.get(index).expect("menu item");
             assert!(

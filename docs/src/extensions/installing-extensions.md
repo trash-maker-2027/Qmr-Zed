@@ -15,8 +15,9 @@ extensions. You don't need a Zed account.
    **Not Installed (Online)** to exclude local extensions from the results.
 2. Search by name or filter by category. Searches and filter changes in these
    views send queries to the registry.
-3. Review the extension's details, then choose **Install**. The download can
-   redirect to a separate file host.
+3. Choose **Install**, review the permissions, then choose **Trust and Install**.
+   Canceling stops installation before the package is downloaded. The download
+   can redirect to a separate file host.
 4. Choose **Installed** to return to local search. Use **Uninstall** on an
    extension you no longer want.
 
@@ -35,17 +36,19 @@ file name or language. The suggestion is local. **Download and Install**
 contacts Zed Marketplace. Choose **Don't Suggest Again** to dismiss that
 recommendation or turn off `suggest_extensions` to disable suggestions.
 
-QMR Zed doesn't periodically check for updates or install recommended
-extensions when a project opens. Old `auto_install_extensions` and
+QMR Zed doesn't periodically check for extension updates or install recommended
+extensions when a project opens. [Editor updates](../update.md) are separate.
+Old `auto_install_extensions` and
 `auto_update_extensions` settings and extension lists in development
 container configurations don't trigger installation.
 
 ## Running extensions
 
-An installed extension can request access to a download, an HTTP endpoint, a
-managed npm operation, or an external program. Review each request. Approving
-one operation doesn't grant ongoing access. Once launched, an external
-program can make its own network requests. See
+Approval covers HTTP requests, downloads, managed npm operations and external
+programs (including language servers) for that version across local projects.
+It survives restarts. Updating or switching versions asks again. Uninstalling
+removes the approval. To grant this approval to an older installation, reinstall
+it from the marketplace. See
 [Capabilities](./capabilities.md) and [Privacy and network access](../privacy.md).
 
 ## Remote projects

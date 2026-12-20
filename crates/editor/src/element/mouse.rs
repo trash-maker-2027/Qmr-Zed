@@ -488,7 +488,6 @@ impl EditorElement {
             let position_map = layout.position_map.clone();
             let editor = self.editor.clone();
             let hitbox = layout.hitbox.clone();
-            let mut delta = ScrollDelta::default();
 
             // Set a minimum scroll_sensitivity of 0.01 to make sure the user doesn't
             // accidentally turn off their scrolling.
@@ -502,8 +501,6 @@ impl EditorElement {
 
             move |event: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
-                    delta = delta.coalesce(event.delta);
-
                     if event.modifiers.secondary(cx)
                         && editor.read(cx).enable_mouse_wheel_zoom
                         && EditorSettings::get_global(cx).mouse_wheel_zoom
@@ -532,7 +529,7 @@ impl EditorElement {
                         editor.update(cx, |editor, cx| {
                             let line_height = position_map.line_height;
                             let glyph_width = position_map.em_layout_width;
-                            let delta = match delta {
+                            let delta = match event.delta {
                                 gpui::ScrollDelta::Pixels(mut pixels) => {
                                     //Trackpad
                                     editor
@@ -547,7 +544,9 @@ impl EditorElement {
                                 }
                             };
 
-                            let current_scroll_position = position_map.snapshot.scroll_position();
+                            let current_scroll_position = editor
+                                .scroll_manager
+                                .scroll_position(&position_map.snapshot.display_snapshot, cx);
                             let x = (current_scroll_position.x
                                 * ScrollPixelOffset::from(glyph_width)
                                 - ScrollPixelOffset::from(delta.x * scroll_sensitivity))
@@ -1081,7 +1080,8 @@ impl EditorElement {
             let font_size = style.text.font_size.to_pixels(window.rem_size());
             let em_width = window
                 .text_system()
-                .em_width(font_id, font_size)
+                .typographic_bounds(font_id, font_size, 'm')
+                .map(|bounds| bounds.size.width)
                 .unwrap_or(font_size);
 
             let scroll_margin_x = EditorSettings::get_global(cx).horizontal_scroll_margin;

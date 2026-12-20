@@ -351,7 +351,7 @@ pub mod auto_update {
     actions!(
         auto_update,
         [
-            /// Opens the QMR Zed releases page in a browser.
+            /// Checks for QMR Zed updates on the selected channel.
             Check,
         ]
     );

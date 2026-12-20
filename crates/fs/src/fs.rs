@@ -134,7 +134,10 @@ pub trait Fs: Send + Sync {
     async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()>;
 
     async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>>;
+
+    /// Opening and using this reader can both block. Call this from a background task.
     async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>>;
+
     async fn load(&self, path: &Path) -> Result<String> {
         Ok(String::from_utf8(self.load_bytes(path).await?)?)
     }
@@ -569,8 +572,6 @@ impl FileHandle for std::fs::File {
     }
 }
 
-pub struct RealWatcher {}
-
 impl RealFs {
     pub fn new(git_binary_path: Option<PathBuf>, executor: BackgroundExecutor) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
@@ -957,14 +958,23 @@ impl Fs for RealFs {
     }
 
     async fn open_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>> {
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS.0);
-        }
-        Ok(Arc::new(options.open(path)?))
+        let path = path.to_path_buf();
+        let file = self
+            .executor
+            .spawn(async move {
+                let mut options = std::fs::OpenOptions::new();
+                options.read(true);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    options.custom_flags(
+                        windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS.0,
+                    );
+                }
+                options.open(path)
+            })
+            .await?;
+        Ok(Arc::new(file))
     }
 
     async fn load(&self, path: &Path) -> Result<String> {
@@ -1460,17 +1470,6 @@ impl Fs for RealFs {
         rx.await.expect("Restore all never panics")?;
         self.trash.lock().remove(trash_id);
         Ok(restored_item_path)
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-impl Watcher for RealWatcher {
-    fn add(&self, _: &Path) -> Result<()> {
-        Ok(())
-    }
-
-    fn remove(&self, _: &Path) -> Result<()> {
-        Ok(())
     }
 }
 
@@ -2374,9 +2373,7 @@ impl FakeFs {
             .ref_name
             .as_ref()
             .expect("linked worktree must have a ref_name");
-        let branch_name = ref_name
-            .strip_prefix("refs/heads/")
-            .unwrap_or(ref_name.as_ref());
+        let branch_name = ref_name.trim_prefix("refs/heads/");
 
         // Create ref in git state.
         self.with_git_state(dot_git, false, |state| {
@@ -2433,7 +2430,7 @@ impl FakeFs {
         emit_git_event: bool,
         ref_name: &str,
     ) {
-        let branch_name = ref_name.strip_prefix("refs/heads/").unwrap_or(ref_name);
+        let branch_name = ref_name.trim_prefix("refs/heads/");
         let worktrees_entry_dir = dot_git.join("worktrees").join(branch_name);
 
         // Read gitdir to find the worktree checkout path.

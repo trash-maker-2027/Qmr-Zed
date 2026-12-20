@@ -26,6 +26,12 @@ When you open a project that contains the `.devcontainer/devcontainer.json` dire
 2. Launch the container.
 3. Reopen the project connected to the container environment.
 
+### Worktree trust
+
+A dev container can run commands on your machine (`initializeCommand`) and mount host folders.
+QMR Zed asks you to [trust the worktree](./worktree-trust.md) before starting a container.
+Choose "Stay in Restricted Mode" to keep the container and its initialization commands from running.
+
 ### Manual open
 
 If you dismiss the prompt or want to reopen the project inside a container later, you can use QMR Zed's command palette to run the "Project: Open Remote" command and select the option to open the project in a dev container.

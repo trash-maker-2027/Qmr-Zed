@@ -22,6 +22,16 @@ logs locally. If you enable local minidumps, treat them as private: they can
 contain data from process memory. This change doesn't erase files or credentials
 left by earlier installations.
 
+## Application updates {#application-updates}
+
+On x86_64 Windows and Linux, stable and preview builds check the fork's
+public GitHub releases at startup and every hour. When a newer version is
+available, QMR Zed fetches the checksums and editor package from GitHub.
+These requests use the editor's HTTP client without a GitHub token.
+Turn off **Settings → General → Application Updates → Automatic Updates**
+to stop these background requests. You can still
+[check manually](./update.md#check-for-updates).
+
 ## Extensions
 
 Opening [Extensions](./extensions/installing-extensions.md) searches the local
@@ -31,13 +41,13 @@ changes send filters to the registry. Choose **Installed** to return to local
 search. Installing, checking versions, or upgrading an extension contacts the
 registry and may download files from another host.
 
-Installed extensions need your approval to use the editor's HTTP and download
-APIs, perform managed npm operations, or launch external programs. These
-approvals apply to one operation, which may include HTTP redirects. An approved
-external program, such as a language server, runs independently and can make
-its own network requests. Even `node --version` can trigger a download if you
-use a version manager, so extensions need permission to run that check. Only
-run tools you trust.
+When you choose **Trust and Install**, you allow that version of the extension
+to use HTTP, follow redirects, download files, perform managed npm operations
+and launch external programs without further prompts across local projects.
+External programs can make their own network requests. The approval survives
+restarts. Updates require confirmation and uninstalling removes the approval.
+Development extensions, remote hosts and previously installed extensions without
+a saved approval still ask per operation.
 
 In a remote workspace, **Sync to Remote** sends a workspace-specific cache
 key, the list of language extensions and their dependencies, and any missing

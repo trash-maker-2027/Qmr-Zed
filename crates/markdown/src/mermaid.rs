@@ -218,8 +218,11 @@ impl CachedMermaidDiagram {
             async move |this, cx| {
                 let value = cx
                     .background_spawn(async move {
-                        let svg_string =
-                            mermaid_render::render_to_svg(&contents.contents, &mermaid_theme)?;
+                        let svg_string = mermaid_render::render_to_svg(
+                            &contents.contents,
+                            &mermaid_theme,
+                            &svg_renderer,
+                        )?;
                         let tree = svg_renderer
                             .parse_svg(svg_string.as_bytes())
                             .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -338,70 +341,29 @@ impl CachedMermaidDiagram {
     }
 }
 
-/// Merman has somewhat limited text measurement capabilities.
-///
-/// When it doesn't have metrics for any of the specified fonts, it chooses a
-/// fairly narrow width, which causes visible overflow. Adding `sans-serif`
-/// allows it to fall back to a more conservative (i.e. wider) measurement.
-///
-/// This isn't perfect - very wide fonts will likely still cause overflow. A
-/// proper fix would involve somehow piping `resvg`'s actual measurements into
-/// `merman`, but that is a lot of work for a fairly uncommon edge case.
-fn mermaid_font_family(font_family: &str) -> String {
-    let font_family = gpui::font_name_with_fallbacks(font_family, "system-ui");
-    if font_family
-        .split(',')
-        .any(|family| family.trim().eq_ignore_ascii_case("sans-serif"))
-    {
-        font_family.to_string()
-    } else {
-        format!("{font_family}, sans-serif")
-    }
-}
-
 fn build_mermaid_theme(cx: &Context<Markdown>) -> mermaid_render::MermaidTheme {
     let colors = cx.theme().colors();
     let theme_settings = ThemeSettings::get_global(cx);
     let is_dark = !cx.theme().appearance.is_light();
 
     let players = cx.theme().players();
-    let git_branch_colors = std::array::from_fn(|i| players.0[i % players.0.len()].cursor);
-    let git_branch_label_colors = git_branch_colors.map(mermaid_render::text_color_for_background);
+    let mut accents = players.0.iter().map(|player| player.cursor).cycle();
 
     mermaid_render::MermaidTheme {
         dark_mode: is_dark,
-        font_family: mermaid_font_family(theme_settings.mermaid_font_family().as_ref()),
+        font_family: gpui::font_name_with_fallbacks(
+            theme_settings.mermaid_font_family().as_ref(),
+            "system-ui",
+        )
+        .to_string(),
         background: colors.editor_background,
-        primary_color: colors.surface_background,
-        primary_text_color: colors.text,
-        primary_border_color: colors.border,
-        secondary_color: colors.element_background,
-        tertiary_color: colors.ghost_element_hover,
-        line_color: colors.border,
-        text_color: colors.text,
-        edge_label_background: colors.editor_background,
-        cluster_background: colors.panel_background,
-        cluster_border: colors.border_variant,
-        note_background: colors.surface_background,
-        note_border: colors.border_variant,
-        actor_background: colors.element_background,
-        actor_border: colors.border,
-        activation_background: colors.ghost_element_hover,
-        activation_border: colors.border,
-        git_branch_colors,
-        git_branch_label_colors,
-        er_attr_bg_odd: colors.surface_background,
-        er_attr_bg_even: colors.element_background,
-        error_color: cx.theme().status().error,
-        warning_color: cx.theme().status().warning,
-        accent_colors: players
-            .0
-            .iter()
-            .map(|player| mermaid_render::AccentColor {
-                foreground: player.cursor,
-                background: player.background,
-            })
-            .collect(),
+        surface: colors.surface_background,
+        container: colors.panel_background,
+        border: colors.border,
+        text: colors.text,
+        error: cx.theme().status().error,
+        warning: cx.theme().status().warning,
+        accents: std::array::from_fn(|_| accents.next().unwrap_or(colors.text_accent)),
     }
 }
 
@@ -418,38 +380,6 @@ fn parse_mermaid_info(info: &str) -> Option<u32> {
             .unwrap_or(100)
             .clamp(10, 500),
     )
-}
-
-/// We deliberately block rendering of some diagram types, even though `merman`
-/// supports them, because we have not yet written custom CSS to ensure text is
-/// readable.
-fn is_supported_diagram_type(source: &str) -> bool {
-    /// If updating this list, also update the system prompt!
-    const SUPPORTED_PREFIXES: &[&str] = &[
-        "flowchart",
-        "graph",
-        "sequenceDiagram",
-        "classDiagram",
-        "stateDiagram",
-        "stateDiagram-v2",
-        "erDiagram",
-        "gantt",
-        "pie",
-        "gitGraph",
-        "mindmap",
-        "timeline",
-        "quadrantChart",
-        "xychart-beta",
-        "journey",
-    ];
-    let first_token = source
-        .trim_start()
-        .split(|c: char| c.is_whitespace() || c == '\n')
-        .next()
-        .unwrap_or("");
-    SUPPORTED_PREFIXES
-        .iter()
-        .any(|prefix| first_token.eq_ignore_ascii_case(prefix))
 }
 
 pub(crate) fn extract_mermaid_diagrams(
@@ -481,12 +411,8 @@ pub(crate) fn extract_mermaid_diagrams(
         };
 
         let contents = source[metadata.content_range.clone()]
-            .strip_suffix('\n')
-            .unwrap_or(&source[metadata.content_range.clone()])
+            .trim_suffix('\n')
             .to_string();
-        if !is_supported_diagram_type(&contents) {
-            continue;
-        }
         mermaid_diagrams.insert(
             source_range.start,
             ParsedMarkdownMermaidDiagram {
@@ -1103,31 +1029,6 @@ mod tests {
     }
 
     #[test]
-    fn test_mermaid_font_family_resolves_zed_virtual_fonts() {
-        assert_eq!(
-            super::mermaid_font_family(".ZedSans"),
-            "IBM Plex Sans, sans-serif"
-        );
-        assert_eq!(
-            super::mermaid_font_family("Zed Plex Sans"),
-            "IBM Plex Sans, sans-serif"
-        );
-        assert_eq!(super::mermaid_font_family(".ZedMono"), "Lilex, sans-serif");
-        assert_eq!(
-            super::mermaid_font_family(".SystemUIFont"),
-            "system-ui, sans-serif"
-        );
-        assert_eq!(
-            super::mermaid_font_family("Custom Font"),
-            "Custom Font, sans-serif"
-        );
-        assert_eq!(
-            super::mermaid_font_family("Custom Font, sans-serif"),
-            "Custom Font, sans-serif"
-        );
-    }
-
-    #[test]
     fn test_parse_mermaid_info() {
         assert_eq!(parse_mermaid_info("mermaid"), Some(100));
         assert_eq!(parse_mermaid_info("mermaid 150"), Some(150));
@@ -1167,24 +1068,25 @@ mod tests {
     }
 
     #[test]
-    fn test_unsupported_diagram_types_are_skipped() {
+    fn test_mermaid_family_detection_is_left_to_the_renderer() {
         let markdown = concat!(
-            "```mermaid\nsankey-beta\n```\n\n",
+            "```mermaid\n%% comment before the header\nsankey-beta\nA,B,1\n```\n\n",
             "```mermaid\nblock-beta\n```\n\n",
-            "```mermaid\nflowchart TD\n    A --> B\n```",
+            "```text\nflowchart TD\n    A --> B\n```",
         );
         let events =
             crate::parser::parse_markdown_with_options(markdown, false, false, false).events;
         let diagrams = extract_mermaid_diagrams(markdown, &events);
+        let sources: Vec<&str> = diagrams
+            .values()
+            .map(|diagram| diagram.contents.contents.as_ref())
+            .collect();
         assert_eq!(
-            diagrams.len(),
-            1,
-            "Only the flowchart should be extracted; sankey and block should be skipped"
-        );
-        let diagram = diagrams.values().next().unwrap();
-        assert!(
-            diagram.contents.contents.contains("flowchart"),
-            "The extracted diagram should be the flowchart"
+            sources,
+            [
+                "%% comment before the header\nsankey-beta\nA,B,1",
+                "block-beta"
+            ]
         );
     }
 

@@ -15,6 +15,25 @@ use unindent::Unindent as _;
 use util::test::marked_text_ranges;
 
 #[test]
+fn test_incremental_json_reparse_after_removing_a_leading_quote() -> anyhow::Result<()> {
+    let language = crate::json_lang();
+    let mut buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1)?, r"n\n\n\ns");
+    let mut syntax_map = SyntaxMap::new(&buffer);
+    syntax_map.reparse(language.clone(), &buffer);
+    let expected = syntax_map.layers(&buffer)[0].node().to_sexp();
+
+    // Reusing the escape sequences after removing the quote used to abort in error recovery.
+    for (range, replacement) in [(0..0, "\""), (0..1, "")] {
+        buffer.edit([(range, replacement)]);
+        syntax_map.interpolate(&buffer);
+        syntax_map.reparse(language.clone(), &buffer);
+    }
+
+    assert_eq!(syntax_map.layers(&buffer)[0].node().to_sexp(), expected);
+    Ok(())
+}
+
+#[test]
 fn test_parse_text_inside_multibyte_character() -> anyhow::Result<()> {
     let language = rust_lang();
     let grammar = language.grammar().expect("Rust grammar");
@@ -80,7 +99,7 @@ fn test_query_text_inside_multibyte_character() -> anyhow::Result<()> {
             let mut cursor = QueryCursor::new();
             let mut matches = cursor.matches(&query, tree.root_node(), TextProvider(&text));
             let query_match = matches.next().expect("predicate matches the error node");
-            let node = query_match.captures.first().expect("error capture").node;
+            let node = query_match.captures().first().expect("error capture").node;
             assert_eq!(node.start_byte(), range.start_byte);
             assert!(!source.is_char_boundary(node.start_byte()));
             assert_eq!(

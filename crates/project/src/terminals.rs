@@ -4,7 +4,7 @@ use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity};
 
 use futures::{FutureExt, future::Shared};
 use language::LanguageName;
-use remote::{Interactive, RemoteClient};
+use remote::{Interactive, RemoteClient, StagedCommandReservation, StagedLaunch};
 use rpc::proto;
 use settings::{Settings, SettingsLocation};
 use std::{
@@ -212,16 +212,25 @@ impl Project {
             .await
             .unwrap_or_default();
 
+            let shell = shell_override.unwrap_or(settings.shell);
+            let launch = if let Some(remote_client) = remote_client {
+                cx.update(|cx| create_remote_shell(shell, env, path, &remote_client, cx))
+                    .await?
+            } else {
+                LaunchShell {
+                    shell,
+                    env,
+                    reservation: None,
+                }
+            };
+            let LaunchShell {
+                shell,
+                env,
+                reservation,
+            } = launch;
             let builder = project
                 .update(cx, move |_, cx| {
-                    let shell = shell_override.unwrap_or(settings.shell);
-                    let (shell, env) = match remote_client {
-                        Some(remote_client) => {
-                            create_remote_shell(shell, env, path, remote_client, cx)?
-                        }
-                        None => (shell, env),
-                    };
-                    anyhow::Ok(TerminalBuilder::new(
+                    TerminalBuilder::new(
                         local_path.map(|path| path.to_path_buf()),
                         TerminalMode::interactive(),
                         shell,
@@ -236,31 +245,11 @@ impl Project {
                         cx,
                         activation_script,
                         path_style,
-                    ))
-                })??
+                    )
+                })?
                 .await?;
-            project.update(cx, move |this, cx| {
-                let terminal_handle = cx.new(|cx| builder.subscribe(cx));
-
-                this.terminals
-                    .local_handles
-                    .push(terminal_handle.downgrade());
-
-                let id = terminal_handle.entity_id();
-                cx.observe_release(&terminal_handle, move |project, _terminal, cx| {
-                    let handles = &mut project.terminals.local_handles;
-
-                    if let Some(index) = handles
-                        .iter()
-                        .position(|terminal| terminal.entity_id() == id)
-                    {
-                        handles.remove(index);
-                        cx.notify();
-                    }
-                })
-                .detach();
-
-                terminal_handle
+            project.update(cx, move |project, cx| {
+                project.add_terminal(builder, reservation, cx)
             })
         })
     }
@@ -286,7 +275,7 @@ impl Project {
         &self,
         command: String,
         cx: &mut Context<Self>,
-    ) -> Task<Result<smol::process::Command>> {
+    ) -> Task<Result<(smol::process::Command, Option<StagedCommandReservation>)>> {
         let path = self.first_project_directory(cx);
         let remote_client = self.remote_client.clone();
         let settings = self.terminal_settings(&path, cx).clone();
@@ -302,41 +291,39 @@ impl Project {
             cx,
         );
 
-        cx.spawn(async move |project, cx| {
+        cx.spawn(async move |_, cx| {
             let mut env = env_task.await.unwrap_or_default();
             env.extend(settings.env);
 
-            project.update(cx, move |_, cx| {
-                match remote_client {
-                    Some(remote_client) => {
-                        let command_template = remote_client.read(cx).build_command(
+            let (mut process, reservation) = if let Some(remote_client) = remote_client {
+                let StagedLaunch {
+                    command,
+                    reservation,
+                } = remote_client
+                    .update(cx, |client, cx| {
+                        client.build_staged_command(
                             Some(command),
-                            &args,
-                            &env,
-                            None,
+                            args,
+                            env,
                             None,
                             Interactive::No,
-                        )?;
-                        let mut command = new_std_command(command_template.program);
-                        command.args(command_template.args);
-                        command.envs(command_template.env);
-                        Ok(command)
-                    }
-                    None => {
-                        let mut command = new_std_command(command);
-                        command.args(args);
-                        command.envs(env);
-                        if let Some(path) = path {
-                            command.current_dir(path);
-                        }
-                        Ok(command)
-                    }
+                            cx,
+                        )
+                    })
+                    .await?;
+                let mut process = new_std_command(command.program);
+                process.args(command.args).envs(command.env);
+                (process, reservation)
+            } else {
+                let mut process = new_std_command(command);
+                process.args(args).envs(env);
+                if let Some(path) = path {
+                    process.current_dir(path);
                 }
-                .map(|mut process| {
-                    util::set_pre_exec_to_start_new_session(&mut process);
-                    smol::process::Command::from(process)
-                })
-            })?
+                (process, None)
+            };
+            util::set_pre_exec_to_start_new_session(&mut process);
+            Ok((smol::process::Command::from(process), reservation))
         })
     }
 
@@ -382,15 +369,55 @@ impl Project {
             Task::ready(None).shared()
         }
     }
+
+    fn add_terminal(
+        &mut self,
+        builder: TerminalBuilder,
+        reservation: Option<StagedCommandReservation>,
+        cx: &mut Context<Self>,
+    ) -> Entity<Terminal> {
+        let terminal_handle = cx.new(|cx| builder.subscribe(cx));
+
+        self.terminals
+            .local_handles
+            .push(terminal_handle.downgrade());
+
+        if let Some(reservation) = reservation {
+            terminal_handle.update(cx, |terminal, _| {
+                terminal.hold_until_exit(Box::new(reservation))
+            });
+        }
+        let id = terminal_handle.entity_id();
+        cx.observe_release(&terminal_handle, move |project, _terminal, cx| {
+            let handles = &mut project.terminals.local_handles;
+
+            if let Some(index) = handles
+                .iter()
+                .position(|terminal| terminal.entity_id() == id)
+            {
+                handles.remove(index);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        terminal_handle
+    }
+}
+
+struct LaunchShell {
+    shell: Shell,
+    env: HashMap<String, String>,
+    reservation: Option<StagedCommandReservation>,
 }
 
 fn create_remote_shell(
     shell: Shell,
     mut env: HashMap<String, String>,
     working_directory: Option<Arc<Path>>,
-    remote_client: Entity<RemoteClient>,
-    cx: &App,
-) -> Result<(Shell, HashMap<String, String>)> {
+    remote_client: &Entity<RemoteClient>,
+    cx: &mut App,
+) -> Task<Result<LaunchShell>> {
     insert_zed_terminal_env(&mut env, &release_channel::AppVersion::global(cx));
 
     let (program, args) = match shell {
@@ -399,26 +426,34 @@ fn create_remote_shell(
         Shell::WithArguments { program, args, .. } => (Some(program), args),
     };
 
-    let command = remote_client.read(cx).build_command(
-        program,
-        args.as_slice(),
-        &env,
-        working_directory.map(|path| path.display().to_string()),
-        None,
-        Interactive::Yes,
-    )?;
-
-    log::debug!("Connecting to a remote server: {:?}", command.program);
     let host = remote_client.read(cx).connection_options().display_name();
+    let command = remote_client.update(cx, |remote_client, cx| {
+        remote_client.build_staged_command(
+            program,
+            args,
+            env,
+            working_directory.map(|path| path.display().to_string()),
+            Interactive::Yes,
+            cx,
+        )
+    });
 
-    Ok((
-        Shell::WithArguments {
-            program: command.program,
-            args: command.args,
-            title_override: Some(format!("{} — Terminal", host)),
-        },
-        command.env,
-    ))
+    cx.background_spawn(async move {
+        let StagedLaunch {
+            command,
+            reservation,
+        } = command.await?;
+        log::debug!("Connecting to a remote server: {:?}", command.program);
+        Ok(LaunchShell {
+            shell: Shell::WithArguments {
+                program: command.program,
+                args: command.args,
+                title_override: Some(format!("{host} — Terminal")),
+            },
+            env: command.env,
+            reservation,
+        })
+    })
 }
 
 pub fn shell_from_proto(proto: proto::Shell) -> anyhow::Result<Shell> {
@@ -453,36 +488,88 @@ pub fn shell_to_proto(shell: Shell) -> proto::Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::channel::oneshot;
     use gpui::{TestAppContext, UpdateGlobal as _};
+    use parking_lot::Mutex;
     use pretty_assertions::assert_eq;
+    use remote::{ConnectionState, RemoteConnectionOptions};
+    use rpc::TypedEnvelope;
     use settings::SettingsStore;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[gpui::test]
     async fn command_terminal_uses_the_remote_host_shell(
         cx: &mut TestAppContext,
-        server: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
     ) {
-        let project = Project::test_remote(cx, server).await;
-        project.read_with(cx, |project, cx| {
-            let command = "printf '%s' 'two words' | cat";
-            let (program, args) = project.host_shell_command(command.into(), cx).unwrap();
-            let (shell, env) = create_remote_shell(
-                Shell::WithArguments {
-                    program,
-                    args,
-                    title_override: None,
-                },
-                HashMap::from_iter([("PROJECT_ENV".into(), "value".into())]),
-                Some(Arc::from(Path::new("/remote/project"))),
-                project.remote_client.clone().unwrap(),
-                cx,
-            )
-            .unwrap();
-            let (program, args) = shell.program_and_args();
-            assert_eq!(program, "mock");
-            assert_eq!(args, ["-t", "sh", "-c", command]);
-            assert_eq!(env.get("PROJECT_ENV").map(String::as_str), Some("value"));
+        let (client, staged) = init_remote_client(cx, server_cx, |_, _| {}).await;
+        let project = remote_project(client.clone(), cx);
+        let command = "printf '%s' 'two words' | cat";
+        let (program, args) = project.read_with(cx, |project, cx| {
+            project.host_shell_command(command.into(), cx).unwrap()
         });
+        let launch = cx
+            .update(|cx| {
+                create_remote_shell(
+                    Shell::WithArguments {
+                        program,
+                        args,
+                        title_override: None,
+                    },
+                    HashMap::from_iter([("PROJECT_ENV".into(), "value".into())]),
+                    Some(Arc::from(Path::new("/remote/project"))),
+                    &client,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        let requests = take_staged_requests(&staged, server_cx);
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.program, "sh");
+        assert_eq!(request.args, ["-c", command]);
+        assert_eq!(request.env["PROJECT_ENV"], "value");
+        assert_eq!(request.env["TERM_PROGRAM"], "qmrzed");
+        let title = client.read_with(cx, |client, _| {
+            format!("{} — Terminal", client.connection_options().display_name())
+        });
+        assert_eq!(
+            launch.shell,
+            expected_mock_staged_shell("/remote/project", &request.token, title)
+        );
+        assert!(launch.env.is_empty());
+    }
+
+    #[gpui::test]
+    async fn old_unix_server_rejects_a_launch_without_sending_the_environment(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let (client, staged) = init_remote_client(cx, server_cx, |options, cx| {
+            remote::MockConnection::intercept_messages(
+                options,
+                cx,
+                |_| {},
+                |envelope| {
+                    if let Some(proto::envelope::Payload::RemoteStarted(started)) =
+                        &mut envelope.payload
+                    {
+                        started.supports_staged_commands = false;
+                    }
+                },
+            );
+        })
+        .await;
+        let result = client.update(cx, stage_login_shell).await;
+        assert!(
+            result
+                .err()
+                .expect("old server")
+                .to_string()
+                .contains("needs to be updated")
+        );
+        assert!(take_staged_requests(&staged, server_cx).is_empty());
     }
 
     #[gpui::test]
@@ -534,35 +621,434 @@ mod tests {
         }));
     }
 
-    async fn init_remote_client(
-        cx: &mut TestAppContext,
-        server_cx: &mut TestAppContext,
-    ) -> Entity<RemoteClient> {
-        cx.update(|cx| {
-            release_channel::init(semver::Version::new(0, 0, 0), cx);
-        });
-        server_cx.update(|cx| {
-            release_channel::init(semver::Version::new(0, 0, 0), cx);
-        });
-
-        let (opts, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
-        let ping_handler = server_cx.new(|_| ());
-        server_session.add_request_handler::<proto::Ping, _, _, _>(
-            ping_handler.downgrade(),
-            |_entity, _envelope, _cx| async { Ok(proto::Ack {}) },
-        );
-        drop(connect_guard);
-
-        RemoteClient::connect_mock(opts, cx).await
-    }
-
     #[gpui::test]
-    async fn remote_exec_in_shell_uses_non_interactive_command(
+    async fn remote_terminal_launch_validates_and_execs_in_shell(
         cx: &mut TestAppContext,
         server_cx: &mut TestAppContext,
     ) {
-        let remote_client = init_remote_client(cx, server_cx).await;
-        let project = cx.update(|cx| {
+        let (remote_client, staged_requests) = init_remote_client(cx, server_cx, |_, _| {}).await;
+        let project = remote_project(remote_client.clone(), cx);
+
+        let (exec_command, reservation) = project
+            .update(cx, |project, cx| {
+                project.exec_in_shell(String::from("echo hello"), cx)
+            })
+            .await
+            .unwrap();
+        let requests = take_staged_requests(&staged_requests, server_cx);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].program, "sh");
+        assert_eq!(requests[0].args, ["-c", "echo hello"]);
+        let args = exec_command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(args.iter().any(|arg| arg == "-T"));
+        assert_eq!(args.last(), Some(&requests[0].token));
+        assert!(!args.iter().any(|arg| arg.contains("echo hello")));
+        drop(reservation);
+
+        for (key, value, expected) in [
+            (
+                "SECRET",
+                String::from("a\0b"),
+                "Environment variable SECRET contains a NUL byte",
+            ),
+            (
+                "ZED_SELECTED_TEXT",
+                "x".repeat(16 * 1024 * 1024 + 1),
+                "Remote command exceeds 16 MiB",
+            ),
+        ] {
+            let result = remote_client
+                .update(cx, |client, cx| {
+                    client.build_staged_command(
+                        None,
+                        Vec::new(),
+                        HashMap::from_iter([(String::from(key), value)]),
+                        None,
+                        Interactive::Yes,
+                        cx,
+                    )
+                })
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string());
+            assert_eq!(result, Err(String::from(expected)));
+        }
+        assert_eq!(
+            staged_requests.read_with(server_cx, |requests, _| requests.len()),
+            0
+        );
+    }
+
+    #[gpui::test]
+    async fn remote_terminals_use_independent_tokens_and_release_them(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let sent_messages = Arc::new(Mutex::new(Vec::new()));
+        let (client, staged) = init_remote_client(cx, server_cx, {
+            let sent_messages = sent_messages.clone();
+            move |options, cx| record_client_messages(options, sent_messages, cx)
+        })
+        .await;
+        let project = remote_project(client.clone(), cx);
+        let stage = |cx: &mut App| {
+            create_remote_shell(
+                Shell::System,
+                HashMap::from_iter([(
+                    "ZED_ENV_TEST".to_string(),
+                    "zed-terminal-canary".to_string(),
+                )]),
+                Some(Arc::from(Path::new("/repo/subdir"))),
+                &client,
+                cx,
+            )
+        };
+        let initial = cx.update(stage).await.unwrap();
+        let terminal = project.update(cx, |project, cx| {
+            project.add_terminal(display_only_builder(cx), initial.reservation, cx)
+        });
+        let second = cx.update(stage).await.unwrap();
+        let requests = take_staged_requests(&staged, server_cx);
+        assert_eq!(requests.len(), 2);
+        let title = client.read_with(cx, |client, _| {
+            format!("{} — Terminal", client.connection_options().display_name())
+        });
+        assert_eq!(
+            initial.shell,
+            expected_mock_staged_shell("/repo/subdir", &requests[0].token, title)
+        );
+        assert_eq!(requests[0].args, ["-l"]);
+        assert_eq!(requests[0].env["ZED_ENV_TEST"], "zed-terminal-canary");
+        assert_ne!(requests[0].token, requests[1].token);
+        cx.run_until_parked();
+        assert!(released_tokens(&sent_messages).is_empty());
+        drop(second);
+        cx.run_until_parked();
+        assert_eq!(
+            released_tokens(&sent_messages),
+            std::slice::from_ref(&requests[1].token)
+        );
+        cx.update(|_| drop(terminal));
+        cx.run_until_parked();
+        assert_eq!(
+            released_tokens(&sent_messages),
+            [requests[1].token.clone(), requests[0].token.clone()]
+        );
+    }
+
+    #[gpui::test]
+    async fn remote_terminal_launch_fails_on_shutdown(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let (_release_reply, staging_gate) = oneshot::channel();
+        let (remote_client, staged_requests) = init_gated_remote_client(
+            cx,
+            server_cx,
+            Arc::new(Mutex::new(Some(staging_gate.shared()))),
+            |_, _| {},
+        )
+        .await;
+        let launch = remote_client.update(cx, stage_login_shell);
+        cx.run_until_parked();
+        assert_eq!(
+            staged_requests.read_with(server_cx, |requests, _| requests.len()),
+            1
+        );
+
+        let shutdown = remote_client.update(cx, |client, cx| {
+            client.shutdown_processes(
+                None::<proto::ShutdownRemoteServer>,
+                cx.background_executor().clone(),
+            )
+        });
+        if let Some(shutdown) = shutdown {
+            shutdown.await;
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            launch.now_or_never().map(|launch| launch
+                .map(|launch| launch.command.args)
+                .map_err(|error| error.to_string())),
+            Some(Err(String::from(
+                "Failed to stage the remote command: connection lost: oneshot canceled"
+            )))
+        );
+    }
+
+    #[gpui::test]
+    async fn remote_client_shutdown_during_pending_heartbeat_does_not_panic(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        let (opts, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
+        let ping_count = Arc::new(AtomicUsize::new(0));
+        let (_release_ping, ping_gate) = oneshot::channel::<()>();
+        let ping_gate = ping_gate.shared();
+        let handler_entity = server_cx.new(|_| ());
+        server_session.add_request_handler::<proto::Ping, _, _, _>(handler_entity.downgrade(), {
+            let ping_count = ping_count.clone();
+            move |_, _, _| {
+                let count = ping_count.fetch_add(1, Ordering::SeqCst);
+                let ping_gate = ping_gate.clone();
+                async move {
+                    if count >= 1 {
+                        ping_gate.await.ok();
+                    }
+                    Ok(proto::Ack {})
+                }
+            }
+        });
+        drop(connect_guard);
+        let remote_client = RemoteClient::connect_mock(opts, cx).await;
+        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+        assert!(ping_count.load(Ordering::SeqCst) >= 2);
+
+        let shutdown = remote_client.update(cx, |client, cx| {
+            client.shutdown_processes(
+                Some(proto::ShutdownRemoteServer {}),
+                cx.background_executor().clone(),
+            )
+        });
+        let shutdown_task = cx.background_spawn(async move {
+            if let Some(shutdown) = shutdown {
+                shutdown.await;
+            }
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(60));
+        shutdown_task.await;
+        cx.run_until_parked();
+        drop(remote_client);
+    }
+
+    #[gpui::test]
+    async fn remote_terminal_staging_survives_reconnect(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.update(|cx| cx.set_global(terminal::HeadlessTerminal(true)));
+        let (release_reply, gate_rx) = oneshot::channel();
+        let staging_gate = Arc::new(Mutex::new(Some(gate_rx.shared())));
+        let flush_id = Arc::new(AtomicUsize::new(0));
+        let flush_ack_seen = Arc::new(AtomicBool::new(false));
+        let replayed_before_flush_ack = Arc::new(AtomicBool::new(false));
+        let (remote_client, staged_requests) =
+            init_gated_remote_client(cx, server_cx, staging_gate.clone(), {
+                let flush_id = flush_id.clone();
+                let flush_ack_seen = flush_ack_seen.clone();
+                let replayed_before_flush_ack = replayed_before_flush_ack.clone();
+                move |options, cx| {
+                    remote::MockConnection::intercept_messages(
+                        options,
+                        cx,
+                        {
+                            let flush_id = flush_id.clone();
+                            move |envelope| {
+                                if matches!(
+                                    envelope.payload,
+                                    Some(proto::envelope::Payload::FlushBufferedMessages(_))
+                                ) {
+                                    flush_id.store(envelope.id as usize, Ordering::SeqCst);
+                                }
+                            }
+                        },
+                        move |envelope| {
+                            let expected_flush_id = flush_id.load(Ordering::SeqCst);
+                            if expected_flush_id != 0
+                                && envelope.responding_to == Some(expected_flush_id as u32)
+                            {
+                                flush_ack_seen.store(true, Ordering::SeqCst);
+                            }
+                            if matches!(
+                                envelope.payload,
+                                Some(proto::envelope::Payload::StageRemoteCommandResponse(_))
+                            ) && expected_flush_id != 0
+                                && !flush_ack_seen.load(Ordering::SeqCst)
+                            {
+                                replayed_before_flush_ack.store(true, Ordering::SeqCst);
+                            }
+                        },
+                    );
+                }
+            })
+            .await;
+
+        let launch = remote_client.update(cx, stage_login_shell);
+        cx.run_until_parked();
+        assert_eq!(
+            staged_requests.read_with(server_cx, |requests, _| requests.len()),
+            1
+        );
+        remote_client
+            .update(cx, |client, cx| client.simulate_disconnect(cx))
+            .await;
+        *staging_gate.lock() = None;
+        release_reply.send(()).ok();
+        server_cx.run_until_parked();
+        cx.run_until_parked();
+        assert!(replayed_before_flush_ack.load(Ordering::SeqCst));
+        let staged = launch.await.unwrap();
+        let initial_token = take_staged_requests(&staged_requests, server_cx)[0]
+            .token
+            .clone();
+        assert_eq!(
+            staged.command.args.last().map(String::as_str),
+            Some(initial_token.as_str())
+        );
+
+        let (reconnect_slot, _observe_reconnect) =
+            on_next_reconnect(&remote_client, cx, |client, cx| {
+                let shells = (
+                    client.read(cx).shell(),
+                    client.read(cx).default_system_shell(),
+                );
+                let task = client.update(cx, stage_login_shell);
+                (shells, task)
+            });
+        remote_client
+            .update(cx, |client, cx| client.simulate_disconnect(cx))
+            .await;
+        server_cx.run_until_parked();
+        cx.run_until_parked();
+        drop(_observe_reconnect);
+        let ((shell, default_shell), next_launch) = reconnect_slot
+            .lock()
+            .take()
+            .expect("a new shell should start while reconnecting");
+        assert_eq!(
+            (shell, default_shell),
+            (Some(String::from("sh")), Some(String::from("sh")))
+        );
+        let next = next_launch.await.unwrap();
+        let next_requests = take_staged_requests(&staged_requests, server_cx);
+        assert_eq!(next_requests.len(), 1);
+        assert_ne!(next_requests[0].token, initial_token);
+
+        let (shutdown_slot, _observe_shutdown) =
+            on_next_reconnect(&remote_client, cx, |client, cx| {
+                let launch = client.update(cx, stage_login_shell);
+                let shutdown = client.update(cx, |client, cx| {
+                    client.shutdown_processes(
+                        None::<proto::ShutdownRemoteServer>,
+                        cx.background_executor().clone(),
+                    )
+                });
+                (launch, shutdown)
+            });
+        remote_client
+            .update(cx, |client, cx| client.simulate_disconnect(cx))
+            .await;
+        cx.run_until_parked();
+        let (shutdown_launch, shutdown_task) = shutdown_slot
+            .lock()
+            .take()
+            .expect("stage_login_shell should start while reconnecting");
+        if let Some(shutdown) = shutdown_task {
+            shutdown.await;
+        }
+        server_cx.run_until_parked();
+        cx.run_until_parked();
+        drop(_observe_shutdown);
+        assert_eq!(
+            shutdown_launch
+                .now_or_never()
+                .map(|result| result.map(|_| ()).map_err(|error| error.to_string())),
+            Some(Err(String::from("no remote connection")))
+        );
+
+        drop(next);
+        drop(staged);
+        cx.run_until_parked();
+    }
+
+    async fn init_remote_client(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+        configure_connection: impl FnOnce(&RemoteConnectionOptions, &mut App),
+    ) -> (Entity<RemoteClient>, Entity<Vec<proto::StageRemoteCommand>>) {
+        init_gated_remote_client(
+            cx,
+            server_cx,
+            Arc::new(Mutex::new(None)),
+            configure_connection,
+        )
+        .await
+    }
+
+    async fn init_gated_remote_client(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+        staging_gate: Arc<Mutex<Option<Shared<oneshot::Receiver<()>>>>>,
+        configure_connection: impl FnOnce(&RemoteConnectionOptions, &mut App),
+    ) -> (Entity<RemoteClient>, Entity<Vec<proto::StageRemoteCommand>>) {
+        cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        let (opts, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
+        let staged_requests = server_cx.new(|_| Vec::new());
+        server_session.add_request_handler::<proto::Ping, _, _, _>(
+            staged_requests.downgrade(),
+            |_, _, _| async { Ok(proto::Ack {}) },
+        );
+        server_session.add_request_handler(
+            staged_requests.downgrade(),
+            move |staged_requests, envelope: TypedEnvelope<proto::StageRemoteCommand>, mut cx| {
+                staged_requests.update(&mut cx, |requests, _| requests.push(envelope.payload));
+                let gate = staging_gate.lock().clone();
+                async move {
+                    if let Some(gate) = gate {
+                        gate.await.ok();
+                    }
+                    Ok(proto::StageRemoteCommandResponse {
+                        socket_path: String::from("/state/exec.sock"),
+                    })
+                }
+            },
+        );
+        cx.update(|cx| configure_connection(&opts, cx));
+        drop(connect_guard);
+        (RemoteClient::connect_mock(opts, cx).await, staged_requests)
+    }
+
+    fn take_staged_requests(
+        staged_requests: &Entity<Vec<proto::StageRemoteCommand>>,
+        server_cx: &mut TestAppContext,
+    ) -> Vec<proto::StageRemoteCommand> {
+        staged_requests.update(server_cx, |requests, _| std::mem::take(requests))
+    }
+
+    fn on_next_reconnect<T: 'static>(
+        remote_client: &Entity<RemoteClient>,
+        cx: &mut TestAppContext,
+        mut callback: impl FnMut(&Entity<RemoteClient>, &mut App) -> T + 'static,
+    ) -> (Arc<Mutex<Option<T>>>, gpui::Subscription) {
+        let slot = Arc::new(Mutex::new(None));
+        let subscription = cx.update(|cx| {
+            let slot = slot.clone();
+            cx.observe(remote_client, move |client, cx| {
+                if client.read(cx).connection_state() == ConnectionState::Reconnecting {
+                    let mut slot = slot.lock();
+                    if slot.is_none() {
+                        *slot = Some(callback(&client, cx));
+                    }
+                }
+            })
+        });
+        (slot, subscription)
+    }
+
+    fn remote_project(
+        remote_client: Entity<RemoteClient>,
+        cx: &mut TestAppContext,
+    ) -> Entity<Project> {
+        cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);
             Project::remote(
@@ -575,53 +1061,89 @@ mod tests {
                 false,
                 cx,
             )
-        });
-
-        let exec_command = project
-            .update(cx, |project, cx| {
-                project.exec_in_shell("echo hello".to_string(), cx)
-            })
-            .await
-            .unwrap();
-        assert_eq!(exec_command.get_program(), "mock");
-        assert_eq!(
-            exec_command
-                .get_args()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect::<Vec<_>>(),
-            vec!["-T", "sh", "-c", "echo hello"],
-        );
+        })
     }
 
-    #[gpui::test]
-    async fn remote_terminal_launch_uses_interactive_command(
-        cx: &mut TestAppContext,
-        server_cx: &mut TestAppContext,
-    ) {
-        let remote_client = init_remote_client(cx, server_cx).await;
+    fn stage_login_shell(
+        remote_client: &mut RemoteClient,
+        cx: &mut Context<RemoteClient>,
+    ) -> Task<Result<StagedLaunch>> {
+        remote_client.build_staged_command(
+            None,
+            Vec::new(),
+            HashMap::default(),
+            None,
+            Interactive::Yes,
+            cx,
+        )
+    }
 
-        let (expected_title, (terminal_shell, _)) = cx.update(|cx| {
-            let title = format!(
-                "{} — Terminal",
-                remote_client.read(cx).connection_options().display_name()
-            );
-            let shell = create_remote_shell(
-                Shell::System,
-                HashMap::default(),
-                Some(Arc::from(Path::new("/work"))),
-                remote_client,
-                cx,
-            )
-            .unwrap();
-            (title, shell)
-        });
-        assert_eq!(
-            terminal_shell,
-            Shell::WithArguments {
-                program: "mock".to_string(),
-                args: vec!["-t".to_string(), "sh".to_string()],
-                title_override: Some(expected_title),
+    fn record_client_messages(
+        options: &RemoteConnectionOptions,
+        sent_messages: Arc<Mutex<Vec<proto::envelope::Payload>>>,
+        cx: &mut App,
+    ) {
+        remote::MockConnection::intercept_messages(
+            options,
+            cx,
+            move |envelope| {
+                if let Some(payload) = &envelope.payload {
+                    sent_messages.lock().push(payload.clone());
+                }
             },
-        );
+            |_| {},
+        )
+    }
+
+    fn released_tokens(sent_messages: &Mutex<Vec<proto::envelope::Payload>>) -> Vec<String> {
+        sent_messages
+            .lock()
+            .iter()
+            .filter_map(|payload| match payload {
+                proto::envelope::Payload::ReleaseStagedCommand(release) => {
+                    Some(release.token.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn expected_mock_staged_shell(working_dir: &str, token: &str, title: String) -> Shell {
+        #[cfg(unix)]
+        let (program, prefix) = ("/bin/sh", &["-c", "exit 0", "mock"][..]);
+        #[cfg(not(unix))]
+        let (program, prefix) = ("cmd.exe", &["/C", "exit", "0", "mock"][..]);
+        let args = prefix
+            .iter()
+            .copied()
+            .chain([
+                "-t",
+                "-w",
+                working_dir,
+                "remote-server",
+                "exec",
+                "--socket",
+                "/state/exec.sock",
+                "--token",
+                token,
+            ])
+            .map(String::from)
+            .collect::<Vec<_>>();
+        Shell::WithArguments {
+            program: String::from(program),
+            args,
+            title_override: Some(title),
+        }
+    }
+
+    fn display_only_builder(cx: &App) -> TerminalBuilder {
+        TerminalBuilder::new_display_only(
+            terminal::terminal_settings::CursorShape::default(),
+            terminal::terminal_settings::AlternateScroll::On,
+            None,
+            0,
+            cx.background_executor(),
+            util::paths::PathStyle::Unix,
+        )
     }
 }

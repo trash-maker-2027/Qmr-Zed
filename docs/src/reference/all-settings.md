@@ -20,11 +20,23 @@ QMR Zed retains the upstream `Zed` base keymap identifier and the `.zed` project
 
 Use `"en"` for English. Restart QMR Zed after changing the display language.
 
+## Application Updates {#application-updates}
+
+In **Settings → General → Application Updates**, choose a channel or turn off
+background checks. Both settings apply only at the user level.
+
+| Setting          | Values                                                                                    | Default                                                                          |
+| ---------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `auto_update`    | `true` checks for and downloads updates. `false` allows only manual checks and downloads. | `true` for stable and preview builds, `false` for development and nightly builds |
+| `update_channel` | `"stable"` for stable releases or `"preview"` for prereleases                             | `"preview"` for preview builds, `"stable"` otherwise                             |
+
+See [Update QMR Zed](../update.md) for installation and supported platforms.
+
 ## Extension Capabilities
 
 - Setting: `granted_extension_capabilities`
 
-See [extension capabilities](../extensions/capabilities.md) for the allowed command, download and package patterns. These patterns don't bypass one-time approvals. Install and update extensions [manually](../extensions/installing-extensions.md).
+See [extension capabilities](../extensions/capabilities.md) for the allowed command, download and package patterns. These restrictions still apply after approving a marketplace version. Install and update extensions [manually](../extensions/installing-extensions.md).
 
 ## Active Pane Modifiers
 
@@ -473,7 +485,7 @@ When enabled, this setting will automatically close tabs for files that have bee
 
 ## Close Panel on Toggle
 
-- Description: Whether invoking a panel's `ToggleFocus` action while the panel is already focused closes the panel, instead of just moving focus back to the editor. This only applies to a panel's focus-toggle action, not to its regular visibility-toggle action.
+- Description: Whether invoking a panel's `ToggleFocus` action while the panel is already focused closes the panel, instead of just moving focus back to the editor. This applies only to focus toggles. It does not affect visibility toggles, title bar buttons or clicks on the current terminal in the sidebar.
 - Setting: `close_panel_on_toggle`
 - Default: `false`
 
@@ -1733,7 +1745,7 @@ Positive `integer` value between 1 and 32. Values outside of this range will be 
 
 ## Status Bar
 
-- Description: Control various elements in the status bar. Note that some items in the status bar have their own settings set elsewhere.
+- Description: Control editor toolbar buttons and the pending keystroke indicator. The setting keeps its original name for compatibility. QMR Zed no longer has a bottom status bar.
 - Setting: `status_bar`
 - Default:
 
@@ -1752,20 +1764,13 @@ Positive `integer` value between 1 and 32. Values outside of this range will be 
 
 **Options**
 
-- `show_active_file`: Whether to show the name of the active file in the status bar
+- `show_active_file`: Legacy option. The active file name appears in the editor toolbar.
 - `active_language_button`: Whether to show the active language button (clicking it opens the language selector)
 - `cursor_position_button`: Whether to show the cursor position button (clicking it opens the go-to-line/column input)
-- `line_endings_button`: Whether to show the active line endings button (clicking it opens the line-ending selector)
-- `active_encoding_button`: When to show the active encoding button: `"enabled"`, `"disabled"`, or `"non_utf8"` (only for encodings other than UTF-8 without BOM)
+- `line_endings_button` and `active_encoding_button`: Legacy options. Use the editor settings menu to change line endings and encoding.
 - `pending_keystrokes_indicator`: Whether to show an indicator while multi-stroke input is pending. If the input has a timeout, a countdown is shown and hovering the indicator pauses it. Its binding preview popover is disabled when the which-key popup is enabled (see [key bindings](../key-bindings.md#precedence))
 
-There is an experimental setting that completely hides the status bar. This causes major usability problems (you will be unable to use many of QMR Zed's features), but is provided for those who value screen real-estate above all else.
-
-```json
-"status_bar": {
-  "experimental.show": false
-}
-```
+Legacy `status_bar` values for `experimental.show` do not restore the bottom bar.
 
 ## LSP
 
@@ -1839,7 +1844,7 @@ While other options may be changed at a runtime and should be placed under `sett
 
 **Options**
 
-- `button`: Whether to show the LSP status button in the status bar
+- `button`: Whether to show language servers in the project status menu
 - `request_timeout`: The maximum amount of time to wait for responses from language servers, in seconds. A value of `0` will result in no timeout being applied (causing all LSP responses to wait indefinitely until completed). Default: `120`
 - `max_buffer_line_length`: The maximum line length a buffer may contain before QMR Zed disables all language server features for that entire buffer. If any line exceeds this value, QMR Zed does not open the buffer with language servers or send them buffer-specific requests. Default: `20000`
 - `notifications`: Notification-related settings.
@@ -2228,7 +2233,7 @@ project's `.zed/settings.json`.
 
 **Options**
 
-- `button`: Whether to show the project diagnostics button in the status bar
+- `button`: Whether to show Diagnostics in the title bar's **More** menu
 - `include_warnings`: Whether to show warnings or not by default
 
 ### Inline Diagnostics
@@ -2338,6 +2343,8 @@ project's `.zed/settings.json`.
 }
 ```
 
+Use **Version Control → Git Integration** to configure status tracking and diff markers. Setting `git.disable_git` to `true` disables both. When it is `false`, use `git.enable_status` and `git.enable_diff` to control them separately. The Git panel and sidebar branch names remain available.
+
 ### Git Gutter
 
 - Description: Whether or not to show the git gutter.
@@ -2396,8 +2403,7 @@ Example:
 {
   "git": {
     "inline_blame": {
-      "enabled": true,
-      "location": "inline"
+      "enabled": true
     }
   }
 }
@@ -2429,19 +2435,9 @@ Example:
 }
 ```
 
-3. Show git blame in the status bar at the bottom of the window:
+Older settings files may contain `git.inline_blame.location`. Both `inline` and `status_bar` display blame on the current line.
 
-```json [settings]
-{
-  "git": {
-    "inline_blame": {
-      "location": "status_bar"
-    }
-  }
-}
-```
-
-4. Show a commit summary next to the commit date and author:
+3. Show a commit summary next to the commit date and author:
 
 ```json [settings]
 {
@@ -2453,7 +2449,7 @@ Example:
 }
 ```
 
-5. Use this as the minimum column at which to display inline blame information:
+4. Use this as the minimum column at which to display inline blame information:
 
 ```json [settings]
 {
@@ -2465,7 +2461,7 @@ Example:
 }
 ```
 
-6. Set the padding between the end of the line and the inline blame hint, in ems:
+5. Set the padding between the end of the line and the inline blame hint, in ems:
 
 ```json [settings]
 {
@@ -2691,7 +2687,7 @@ Inherited patterns are inserted at `"..."`, and duplicates keep their first occu
 
 ## Indent Guides
 
-- Description: Configuration related to indent guides. Indent guides can be configured separately for each language.
+- Description: Configuration related to indent guides. Indent guides can be configured separately for each language. Both `line_width` and `active_line_width` accept 1 to 10 pixels.
 - Setting: `indent_guides`
 - Default:
 
@@ -3139,7 +3135,7 @@ Example:
 
 ## Line Indicator Format
 
-- Description: Format for line indicator in the status bar
+- Description: Format for the cursor position indicator in the editor toolbar
 - Setting: `line_indicator_format`
 - Default: `"long"`
 
@@ -3262,9 +3258,9 @@ Positive `integer` values or `null` for unlimited tabs
 
 ## Network Proxy
 
-- Description: Configure a network proxy for QMR Zed.
+- Description: Set the proxy for network requests under **Network** in the Settings Editor. Restart QMR Zed to apply changes. A blank setting uses the proxy environment variables if present.
 - Setting: `proxy`
-- Default: `null`
+- Default: `""`
 
 **Options**
 
@@ -3798,7 +3794,7 @@ List of strings containing any combination of:
 
 **Options**
 
-Positive `float` values
+A multiplier of at least `0.01`.
 
 ### Mouse Wheel Zoom
 
@@ -3818,7 +3814,7 @@ Positive `float` values
 
 **Options**
 
-Positive `float` values
+A multiplier of at least `0.01`.
 
 ### Horizontal Scroll Margin
 
@@ -3862,7 +3858,7 @@ Non-negative `integer` values
 
 ### Button
 
-- Description: Whether to show the project search button in the status bar.
+- Description: Whether to show Project Search in the title bar's **More** menu.
 - Setting: `button`
 - Default: `true`
 
@@ -4165,9 +4161,10 @@ Positive integer values
 **Options**
 
 1. `none` to avoid wrapping generally, unless the line is too long
-2. `prefer_line` (deprecated, same as `none`)
-3. `editor_width` to wrap lines that overflow the editor width
-4. `bounded` to wrap lines at the minimum of `editor_width` and `preferred_line_length`
+2. `editor_width` to wrap lines that overflow the editor width
+3. `bounded` to wrap lines at the minimum of `editor_width` and `preferred_line_length`
+
+QMR Zed reads the deprecated value `prefer_line` as `none`.
 
 ## Soft Wrap Indent
 
@@ -4250,7 +4247,7 @@ List of `integer` column numbers
 
 **Options**
 
-`integer` values
+Integers from 1 to 128.
 
 ## Terminal
 
@@ -4278,9 +4275,8 @@ List of `integer` column numbers
     "option_as_meta": false,
     "shell": "system",
     "scroll_multiplier": 1.0,
-    "toolbar": {
-      "breadcrumbs": false
-    },
+    "bell": "off",
+    "max_scroll_history_lines": 10000,
     "working_directory": "current_project_directory",
     "scrollbar": {
       "show": null
@@ -4288,6 +4284,8 @@ List of `integer` column numbers
   }
 }
 ```
+
+To configure the system bell and workspace notifications independently, see [Bell notifications](../workspace-terminals.md#bell-notifications). Set `terminal.max_scroll_history_lines` between 0 and 100,000. Recreate the terminal for a new scrollback limit to take effect.
 
 ### Terminal: Alternate Scroll
 
@@ -4726,7 +4724,7 @@ Disable with:
 
 **Options**
 
-Positive floating point values. Values less than or equal to 0 will be clamped to a minimum of 0.01.
+A multiplier of at least `0.01`.
 
 **Example**
 
@@ -4740,33 +4738,11 @@ Positive floating point values. Values less than or equal to 0 will be clamped t
 
 ## Terminal: Toolbar
 
-- Description: Whether or not to show various elements in the terminal toolbar.
-- Setting: `toolbar`
-- Default:
-
-```json [settings]
-{
-  "terminal": {
-    "toolbar": {
-      "breadcrumbs": false
-    }
-  }
-}
-```
-
-**Options**
-
-At the moment, only the `breadcrumbs` option is available, it controls displaying of the terminal title that can be changed via `PROMPT_COMMAND`.
-
-If the terminal title is empty, the breadcrumbs won't be shown.
-
-The shell running in the terminal needs to be configured to emit the title.
-
-Example command to set the title: `echo -e "\e]2;New Title\007";`
+The legacy `terminal.toolbar.breadcrumbs` option does not add a title row to a workspace terminal or change the name in the sidebar. Use [Rename](../workspace-terminals.md) to set a session name. For local shells, `terminal.shell.with_arguments.title_override` supplies a fallback if the shell does not report a title.
 
 ### Terminal: Working Directory
 
-- Description: What working directory to use when launching the terminal.
+- Description: The initial folder for new terminals. The active project can override the user setting. An explicit folder or a saved session folder takes precedence.
 - Setting: `working_directory`
 - Default: `"current_project_directory"`
 
@@ -4812,7 +4788,7 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 }
 ```
 
-5. Always use a specific directory. This value will be shell expanded. If this path is not a valid directory the terminal will default to this platform's home directory.
+5. Use a specific local folder. QMR Zed expands the path and falls back to the home folder if it is invalid. Remote shells use their own default folder.
 
 ```json [settings]
 {
@@ -4893,19 +4869,18 @@ Processing stops at the first regex that matches the terminal line, even if the 
 
 ## REPL
 
-- Description: Repl settings.
+- Description: Open **Languages & Tools → Interactive Output** in the Settings Editor to configure Jupyter results. Set `max_lines` to 1–256 and `max_columns` to 1–512. The column count also limits image width. Set `max_columns` to `0` to remove the image width limit and keep the default width of 128 columns for text. Short single-line results appear inline when `inline_output` is enabled. Set `output_max_height_lines` to `0` to remove the height limit.
 - Setting: `repl`
 - Default:
 
 ```json [settings]
 {
   "repl": {
-    // Maximum number of columns to keep in REPL's scrollback buffer.
-    // Clamped with [20, 512] range.
     "max_columns": 128,
-    // Maximum number of lines to keep in REPL's scrollback buffer.
-    // Clamped with [4, 256] range.
-    "max_lines": 32
+    "max_lines": 32,
+    "inline_output": true,
+    "inline_output_max_length": 50,
+    "output_max_height_lines": 0
   }
 }
 ```
@@ -5588,7 +5563,7 @@ Available variables:
 
 **Options**
 
-- `dock`: Where to dock the git panel. Can be `left` or `right`
+- `dock`: Where to dock the Git panel. Choose `left`, `bottom` or `right`. You can also right-click the Git button in the title bar to change the position.
 - `default_width`: Default width of the git panel
 - `status_style`: How to display git status. Can be `label_color` or `icon`
 - `file_icons`: Whether to show file icons in the git panel
@@ -5636,7 +5611,7 @@ You can define these in user or project settings; project settings are merged on
 
 ## Outline Panel
 
-- Description: Customize outline panel
+- Description: Customize the Outline panel. The `button` option controls its entry in the title bar’s **More** menu. The scrollbar inherits the editor setting unless you set `outline_panel.scrollbar.show`.
 - Setting: `outline_panel`
 - Default:
 

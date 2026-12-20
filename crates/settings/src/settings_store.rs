@@ -124,7 +124,6 @@ fn update_single_rule_in_array(
 
 pub const LSP_SETTINGS_SCHEMA_URL_PREFIX: &str = "zed://schemas/settings/lsp/";
 
-// GPUI resolves these aliases, but they are not part of the platform font inventory.
 const VIRTUAL_FONT_NAMES: [&str; 5] = [
     ".SystemUIFont",
     ".ZedMono",
@@ -132,15 +131,6 @@ const VIRTUAL_FONT_NAMES: [&str; 5] = [
     "Zed Plex Mono",
     "Zed Plex Sans",
 ];
-
-pub trait SettingsKey: 'static + Send + Sync {
-    /// The name of a key within the JSON file from which this setting should
-    /// be deserialized. If this is `None`, then the setting will be deserialized
-    /// from the root object.
-    const KEY: Option<&'static str>;
-
-    const FALLBACK_KEY: Option<&'static str> = None;
-}
 
 /// A value that can be defined as a user setting.
 ///
@@ -339,6 +329,24 @@ impl LocalSettingsPath {
 }
 
 impl Global for SettingsStore {}
+
+fn active_user_layers<'a>(
+    user: &'a UserSettingsContent,
+    cx: &App,
+) -> impl DoubleEndedIterator<Item = &'a SettingsContent> {
+    let profile = user.for_profile(cx);
+    let base = profile
+        .is_none_or(|profile| profile.base == ProfileBase::User)
+        .then_some(user);
+    [
+        base.map(|user| user.content.as_ref()),
+        base.and_then(UserSettingsContentExt::for_release_channel),
+        base.and_then(UserSettingsContentExt::for_os),
+        profile.map(|profile| profile.settings.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+}
 
 #[derive(Default)]
 pub struct DefaultSemanticTokenRules(pub SemanticTokenRules);
@@ -866,11 +874,13 @@ impl SettingsStore {
         // ignoring profiles
         // ignoring os profiles
         // ignoring release channel profiles
-        // ignoring global
         // ignoring extension
 
         if self.user_settings.is_some() {
             files.push(SettingsFile::User);
+        }
+        if self.global_settings.is_some() {
+            files.push(SettingsFile::Global);
         }
         files.push(SettingsFile::Default);
         files
@@ -930,9 +940,10 @@ impl SettingsStore {
     pub fn get_value_from_file<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
-        pick: fn(&'a SettingsContent) -> Option<T>,
+        cx: &App,
+        pick: impl Fn(&'a SettingsContent) -> Option<T>,
     ) -> (SettingsFile, Option<T>) {
-        self.get_value_from_file_inner(target_file, pick, true)
+        self.get_value_from_file_inner(target_file, cx, pick, true)
     }
 
     /// Same as `Self::get_value_from_file` except that it does not include the current file.
@@ -940,47 +951,59 @@ impl SettingsStore {
     pub fn get_value_up_to_file<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
-        pick: fn(&'a SettingsContent) -> Option<T>,
+        cx: &App,
+        pick: impl Fn(&'a SettingsContent) -> Option<T>,
     ) -> (SettingsFile, Option<T>) {
-        self.get_value_from_file_inner(target_file, pick, false)
+        self.get_value_from_file_inner(target_file, cx, pick, false)
     }
 
     fn get_value_from_file_inner<'a, T: 'a>(
         &'a self,
         target_file: SettingsFile,
-        pick: fn(&'a SettingsContent) -> Option<T>,
+        cx: &App,
+        pick: impl Fn(&'a SettingsContent) -> Option<T>,
         include_target_file: bool,
     ) -> (SettingsFile, Option<T>) {
-        // todo(settings_ui): Add a metadata field for overriding the "overrides" tag, for contextually different settings
-        // e.g. a list that extends defaults rather than replacing them.
-
-        // todo(settings_ui) cache all files
-        let all_files = self.get_all_files();
-        let mut found_file = false;
-
-        for file in all_files.into_iter() {
-            if !found_file && file != SettingsFile::Default {
-                if file != target_file {
+        // A project file may not exist until its first edit. Start at the
+        // requested path, not at the first file that happens to exist.
+        if let SettingsFile::Project((id, path)) = &target_file {
+            let range = (*id, RelPath::empty_arc())..=(*id, path.clone());
+            for ((_, ancestor), content) in self.local_settings.range(range).rev() {
+                if (!include_target_file && path == ancestor) || !path.starts_with(ancestor) {
                     continue;
                 }
-                found_file = true;
-                if !include_target_file {
-                    continue;
+                if let Some(value) = pick(content) {
+                    return (SettingsFile::Project((*id, ancestor.clone())), Some(value));
                 }
             }
+        }
 
-            if let SettingsFile::Project((worktree_id, ref path)) = file
-                && let SettingsFile::Project((target_worktree_id, ref target_path)) = target_file
-                && (worktree_id != target_worktree_id || !target_path.starts_with(&path))
+        for file in [
+            SettingsFile::Server,
+            SettingsFile::User,
+            SettingsFile::Global,
+            SettingsFile::Default,
+        ] {
+            if file < target_file || (!include_target_file && file == target_file) {
+                continue;
+            }
+            // Editing the user file shows its base values. A project inherits
+            // the active user settings, including any profile and OS overrides.
+            if file == SettingsFile::User
+                && target_file != file
+                && let Some(user) = &self.user_settings
             {
-                // if requesting value from a local file, don't return values from local files in different worktrees
+                if let Some(value) = active_user_layers(user, cx).rev().find_map(&pick) {
+                    return (file, Some(value));
+                }
                 continue;
             }
-
-            let Some(content) = self.get_content_for_file(file.clone()) else {
-                continue;
-            };
-            if let Some(value) = pick(content) {
+            if file == SettingsFile::Default
+                && let Some(value) = self.extension_settings.as_deref().and_then(&pick)
+            {
+                return (file, Some(value));
+            }
+            if let Some(value) = self.get_content_for_file(file.clone()).and_then(&pick) {
                 return (file, Some(value));
             }
         }
@@ -1577,18 +1600,8 @@ impl SettingsStore {
             merged.merge_from_option(self.extension_settings.as_deref());
             merged.merge_from_option(self.global_settings.as_deref());
             if let Some(user_settings) = self.user_settings.as_ref() {
-                let active_profile = user_settings.for_profile(cx);
-                let should_merge_user_settings =
-                    active_profile.is_none_or(|profile| profile.base == ProfileBase::User);
-
-                if should_merge_user_settings {
-                    merged.merge_from(&user_settings.content);
-                    merged.merge_from_option(user_settings.for_release_channel());
-                    merged.merge_from_option(user_settings.for_os());
-                }
-
-                if let Some(profile) = active_profile {
-                    merged.merge_from(&profile.settings);
+                for layer in active_user_layers(user_settings, cx) {
+                    merged.merge_from(layer);
                 }
             }
             if let Some(permissions) = &self.client_resource_permissions {
@@ -1899,7 +1912,7 @@ mod tests {
     use std::{cell::RefCell, num::NonZeroU32};
 
     use crate::{
-        ClosePosition, ItemSettingsContent, VsCodeSettingsSource, default_settings,
+        ClosePosition, IntoGpui, ItemSettingsContent, VsCodeSettingsSource, default_settings,
         settings_content::LanguageSettingsContent, test_settings,
     };
 
@@ -2053,6 +2066,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn defaults_keep_legacy_fields_required_by_dev_builds() -> Result<()> {
+        // Previously built debug executables read the current checkout's
+        // default.json at startup and unwrap both of these values.
+        let defaults = SettingsStore::parse_default_settings(&default_settings())?;
+        assert_eq!(
+            defaults
+                .terminal
+                .and_then(|terminal| terminal.toolbar)
+                .and_then(|toolbar| toolbar.breadcrumbs),
+            Some(false)
+        );
+        assert_eq!(
+            defaults
+                .git
+                .and_then(|git| git.inline_blame)
+                .and_then(|blame| blame.location),
+            Some(crate::InlineBlameLocation::Inline)
+        );
+        Ok(())
+    }
+
     #[gpui::test]
     fn test_default_settings_release_channel_overrides(cx: &mut App) {
         // The test deals with overrides and should ignore the other set-ups (Preview and Stable runs)
@@ -2077,6 +2112,75 @@ mod tests {
             &VimModeSetting { vim_mode: false },
             "dev override from default settings should apply",
         );
+    }
+
+    #[gpui::test]
+    fn missing_project_file_inherits_only_from_its_ancestors(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &default_settings());
+        store.set_user_settings(r#"{"tab_size": 6}"#, cx).unwrap();
+        let worktree = WorktreeId::from_usize(1);
+        let other = WorktreeId::from_usize(2);
+        for (id, path, value) in [
+            (worktree, "dir", 7),
+            (worktree, "sibling", 8),
+            (other, "dir", 9),
+        ] {
+            store
+                .set_local_settings(
+                    id,
+                    LocalSettingsPath::InWorktree(rel_path(path).into()),
+                    LocalSettingsKind::Settings,
+                    Some(&format!(r#"{{"tab_size": {value}}}"#)),
+                    cx,
+                )
+                .unwrap();
+        }
+        let project = |path| SettingsFile::Project((worktree, rel_path(path).into()));
+        let pick = |content: &SettingsContent| {
+            content
+                .project
+                .all_languages
+                .defaults
+                .tab_size
+                .map(|size| size.get())
+        };
+        assert_eq!(
+            store.get_value_from_file(
+                SettingsFile::Project((worktree, RelPath::empty_arc())),
+                cx,
+                pick
+            ),
+            (SettingsFile::User, Some(6))
+        );
+        assert_eq!(
+            store.get_value_from_file(project("dir/sub"), cx, pick),
+            (project("dir"), Some(7))
+        );
+        assert_eq!(
+            store.get_value_from_file(project("other"), cx, pick),
+            (SettingsFile::User, Some(6))
+        );
+        assert_eq!(
+            store.get_value_up_to_file(project("dir"), cx, pick),
+            (SettingsFile::User, Some(6))
+        );
+    }
+
+    #[gpui::test]
+    fn first_settings_edit_keeps_default_appearance(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &default_settings());
+        let before = store.merged_settings().theme.clone();
+        let text = store
+            .new_text_for_update(
+                crate::initial_user_settings_content().into_owned(),
+                |settings| {
+                    settings.vim_mode = Some(true);
+                },
+            )
+            .unwrap();
+        store.set_user_settings(&text, cx).unwrap();
+        assert_eq!(store.merged_settings().theme, before);
+        assert_eq!(store.merged_settings().vim_mode, Some(true));
     }
 
     #[gpui::test]
@@ -3387,16 +3491,16 @@ mod tests {
         let default_value = *get(&store.default_settings).unwrap();
 
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
+            store.get_value_from_file(SettingsFile::Project(local.clone()), cx, get),
             (SettingsFile::User, Some(&0))
         );
         assert_eq!(
-            store.get_value_from_file(SettingsFile::User, get),
+            store.get_value_from_file(SettingsFile::User, cx, get),
             (SettingsFile::User, Some(&0))
         );
         store.set_user_settings(r#"{}"#, cx).unwrap();
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
+            store.get_value_from_file(SettingsFile::Project(local.clone()), cx, get),
             (SettingsFile::Default, Some(&default_value))
         );
         store
@@ -3409,11 +3513,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
+            store.get_value_from_file(SettingsFile::Project(local.clone()), cx, get),
             (SettingsFile::Project(local), Some(&80))
         );
         assert_eq!(
-            store.get_value_from_file(SettingsFile::User, get),
+            store.get_value_from_file(SettingsFile::User, cx, get),
             (SettingsFile::Default, Some(&default_value))
         );
     }
@@ -3489,11 +3593,11 @@ mod tests {
 
         // each local child should only inherit from it's parent
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_2_child), get),
+            store.get_value_from_file(SettingsFile::Project(local_2_child), cx, get),
             (SettingsFile::Project(local_2), Some(&2))
         );
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_child.clone()), get),
+            store.get_value_from_file(SettingsFile::Project(local_1_child.clone()), cx, get),
             (SettingsFile::Project(local_1.clone()), Some(&1))
         );
 
@@ -3519,7 +3623,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_adjacent_child.clone()), get),
+            store.get_value_from_file(
+                SettingsFile::Project(local_1_adjacent_child.clone()),
+                cx,
+                get
+            ),
             (SettingsFile::Project(local_1.clone()), Some(&1))
         );
         store
@@ -3541,7 +3649,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_child), get),
+            store.get_value_from_file(SettingsFile::Project(local_1_child), cx, get),
             (SettingsFile::Project(local_1), Some(&1))
         );
     }
@@ -3731,19 +3839,21 @@ mod tests {
 
     #[test]
     fn test_virtual_font_names_are_resolved() {
-        let system = "System Font";
-        let system_shared = SharedString::new_static(system);
-        for name in VIRTUAL_FONT_NAMES {
-            assert_ne!(
-                gpui::font_name_with_fallbacks(name, system),
-                name,
-                "{name} is listed in VIRTUAL_FONT_NAMES but not resolved by font_name_with_fallbacks"
-            );
-            let name_shared = SharedString::new_static(name);
-            assert_ne!(
-                gpui::font_name_with_fallbacks_shared(&name_shared, &system_shared),
-                &name_shared,
-                "{name} is listed in VIRTUAL_FONT_NAMES but not resolved by font_name_with_fallbacks_shared"
+        let system = SharedString::new_static("System Font");
+        let resolutions = [
+            (".SystemUIFont", "System Font"),
+            (".ZedMono", "Maple Mono NF CN"),
+            (".ZedSans", "Maple Mono NF CN"),
+            ("Zed Plex Mono", "Maple Mono NF CN"),
+            ("Zed Plex Sans", "Maple Mono NF CN"),
+        ];
+        assert_eq!(resolutions.map(|(name, _)| name), VIRTUAL_FONT_NAMES);
+        for (name, expected) in resolutions {
+            let family = FontFamilyName::from(name.to_string()).into_gpui();
+            assert_eq!(
+                gpui::font_name_with_fallbacks_shared(&family, &system).as_str(),
+                expected,
+                "{name}"
             );
         }
     }
@@ -3986,10 +4096,12 @@ mod tests {
         let user_schema_str = serde_json::to_string(&user_schema).unwrap();
         let project_schema_str = serde_json::to_string(&project_schema).unwrap();
 
-        assert!(user_schema_str.contains("\"vim_mode\""));
-        assert!(!project_schema_str.contains("\"vim_mode\""));
+        for user_only in ["vim_mode", "auto_update", "update_channel"] {
+            let key = format!("\"{user_only}\"");
+            assert!(user_schema_str.contains(&key), "{user_only}");
+            assert!(!project_schema_str.contains(&key), "{user_only}");
+        }
         for obsolete in [
-            "auto_update",
             "calls",
             "collaboration_panel",
             "credentials_url",

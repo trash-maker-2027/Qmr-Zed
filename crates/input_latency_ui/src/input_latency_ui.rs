@@ -207,7 +207,9 @@ fn write_latency_percentiles(
 
 fn write_latency_distribution(report: &mut String, heading: &str, histogram: &Histogram<u64>) {
     const BUCKETS: &[(u64, u64, &str, &str)] = &[
-        (0, 4_000_000, "0\u{2013}4ms", "(excellent)"),
+        (0, 1_000_000, "0\u{2013}1ms", "(excellent)"),
+        (1_000_000, 2_000_000, "1\u{2013}2ms", "(excellent)"),
+        (2_000_000, 4_000_000, "2\u{2013}4ms", "(excellent)"),
         (4_000_000, 8_000_000, "4\u{2013}8ms", "(120fps)"),
         (8_000_000, 16_000_000, "8\u{2013}16ms", "(60fps)"),
         (16_000_000, 33_000_000, "16\u{2013}33ms", "(30fps)"),
@@ -237,5 +239,27 @@ fn write_latency_distribution(report: &mut String, heading: &str, histogram: &Hi
             "  {range:>8}  {note:<11}: {count:>6} ({:>5.1}%) {bar}\n",
             fraction * 100.0,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_input_samples_are_counted_once() {
+        let mut histogram = Histogram::new(3).unwrap();
+        for sample in [500_000, 1_500_000, 2_500_000, 3_500_000, 4_500_000] {
+            histogram.record(sample).unwrap();
+        }
+        let mut report = String::new();
+        write_latency_distribution(&mut report, "Latency", &histogram);
+        for (label, expected) in [("0–1ms", 1), ("1–2ms", 1), ("2–4ms", 2), ("4–8ms", 1)] {
+            let line = report.lines().find(|line| line.contains(label)).unwrap();
+            assert_eq!(
+                line.split_once(':').unwrap().1.split_whitespace().next(),
+                Some(expected.to_string().as_str())
+            );
+        }
     }
 }

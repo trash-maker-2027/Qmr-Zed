@@ -1208,24 +1208,38 @@ pub struct WorkspaceSidebarSettingsContent {
     /// Which side of the window contains the workspace sidebar.
     pub position: Option<crate::SidebarDockPosition>,
     /// Default sidebar width, clamped to 200–800 pixels.
+    #[schemars(range(min = 200, max = 800))]
     pub default_width: Option<crate::PixelSetting>,
 }
 
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct WorkspaceTerminalSettingsContent {
-    /// Dock the workspace terminal panel on the left or right.
+    /// Dock the workspace terminal panel on the left or right. Legacy bottom values use the left side.
+    #[schemars(with = "Option<DockSide>")]
     pub dock: Option<DockPosition>,
     /// Use proportional panel sizing.
     pub flexible: Option<bool>,
-    /// Default fixed panel width in pixels.
+    /// Initial width in pixels when flexible sizing is disabled. Minimum 300.
+    #[schemars(range(min = 300))]
     pub default_width: Option<crate::PixelSetting>,
     /// Command to run after a workspace terminal shell starts. Empty disables it.
     pub init_command: Option<String>,
-    /// When to display notifications for a terminal bell.
+    /// Where to show a popup for a new unread bell when the terminal and its sidebar status are hidden.
+    /// Disabling popups does not disable the unread indicator or sounds.
     pub notify_on_bell: Option<crate::TerminalNotificationDisplay>,
-    /// When to play the terminal notification sound.
+    /// Sound for new unread notifications, independent of terminal.bell.
+    /// When hidden also requires that the sidebar terminal list is not visible.
     pub play_sound_on_bell: Option<crate::TerminalNotificationSound>,
+}
+
+impl WorkspaceTerminalSettingsContent {
+    pub fn dock_side(&self) -> Option<&'static DockSide> {
+        Some(match self.dock? {
+            DockPosition::Left | DockPosition::Bottom => &DockSide::Left,
+            DockPosition::Right => &DockSide::Right,
+        })
+    }
 }
 
 /// Where to position the workspace sidebar.

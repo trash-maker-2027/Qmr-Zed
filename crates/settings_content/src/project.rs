@@ -310,7 +310,7 @@ pub struct GlobalLspSettingsContent {
 }
 
 #[with_fallible_options]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct LspNotificationSettingsContent {
     /// Timeout in milliseconds for automatically dismissing language server notifications.
     /// Set to 0 to disable auto-dismiss.
@@ -505,6 +505,7 @@ pub struct GitSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 #[serde(rename_all = "snake_case")]
 pub struct GitEnabledSettings {
+    /// Disable Git status tracking and diff decorations. The Git panel and branch names remain available.
     pub disable_git: Option<bool>,
     pub enable_status: Option<bool>,
     pub enable_diff: Option<bool>,
@@ -578,9 +579,7 @@ pub struct InlineBlameSettings {
     ///
     /// Default: 0
     pub delay_ms: Option<DelayMs>,
-    /// Where to render the blame information when enabled.
-    ///
-    /// Default: inline
+    /// Legacy setting. Both inline and status_bar display blame on the current line.
     pub location: Option<InlineBlameLocation>,
     /// The amount of padding between the end of the source line and the start
     /// of the inline blame in units of columns.
@@ -701,7 +700,7 @@ pub enum GitPathStyle {
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct DiagnosticsSettingsContent {
-    /// Whether to show the project diagnostics button in the tools navigation.
+    /// Show Diagnostics in the title bar's More menu.
     pub button: Option<bool>,
 
     /// Whether or not to include warning diagnostics.
@@ -772,7 +771,19 @@ pub struct NodeBinarySettings {
     pub ignore_system_version: Option<bool>,
 }
 
-#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[derive(
+    Clone,
+    PartialEq,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    Copy,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DirenvSettings {
     /// Load direnv configuration through a shell hook

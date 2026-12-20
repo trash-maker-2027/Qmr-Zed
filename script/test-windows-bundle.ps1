@@ -100,18 +100,25 @@ function Test-InstallerMessages {
 }
 
 function Test-UpgradeTaskCleanup([string]$Installer, $Definitions, [string]$Directory) {
-    $cleanup = Join-Path $Directory 'remove-associations.iss'
-    Assert-File $cleanup
-    $generated = @(Get-Content -LiteralPath $cleanup)
-    $entries = [regex]::Matches($Installer, 'Subkey: "Software\\Classes\\(\.[^\\"]+)\\OpenWithProgids"; ValueType: string; ValueName: "\{#RegValueName\}\1"')
-    Assert-Equal ($entries.Count -gt 0) $true 'Expected file type registrations'
-    Assert-Equal $generated.Count $entries.Count 'Cover every file type with upgrade cleanup'
-    foreach ($entry in $entries) {
-        $extension = $entry.Groups[1].Value
-        $pattern = "RemoveOwnedAssociation\('" + [regex]::Escape($extension) + "', ExpandConstant\('\{cm:SourceFile,[^']+\}'\)\);"
-        Assert-Equal @($generated -match $pattern).Count 1 "Remove only a known association: $extension"
-    }
-    Assert-Equal $Installer.Contains('#include "remove-associations.iss"') $true 'Compile matching file type cleanup'
+    $associations = Join-Path $Directory 'file-associations.iss'
+    Assert-File $associations
+    $entries = [regex]::Matches((Get-Content -LiteralPath $associations -Raw),
+        '(?m)^#emit (Text)?FileAssociation\("([A-Za-z0-9_+-]+)", "([^"'']+)"(?:, (1))?\)\r?$')
+    Assert-Equal $entries.Count 142 'Preserve every registered file type'
+    $extensions = @($entries | ForEach-Object { $_.Groups[2].Value })
+    Assert-Equal @($extensions | Sort-Object -Unique).Count $entries.Count 'No duplicate file types'
+    Assert-Equal @($entries | Where-Object { $_.Groups[1].Success }).Count 121 'Identify known text formats only'
+    Assert-Equal @($entries | Where-Object { $_.Groups[4].Success }).Count 4 'Keep visible dotfile extensions'
+    Assert-Equal ([regex]::Matches($Installer, '#include "file-associations\.iss"')).Count 2 'Use one list for registration and cleanup'
+    Assert-Equal $Installer.Contains("RemoveOwnedAssociation('.") $true 'Expand cleanup for each listed file type'
+    Assert-Equal $Installer.Contains("DeleteMatchingValue(Key + '\DefaultIcon', '', ExpandConstant('{#TextFileIcon}'))") $true 'Keep user-configured icons'
+    Assert-Equal $Installer.Contains("DeleteMatchingValue(Key, 'AlwaysShowExt', '')") $true 'Only clean up the installed flag'
+    Assert-Equal $Installer.Contains("RegValueExists(HKLM, 'Software\Classes\' + Extension, 'PerceivedType')") $true 'Respect machine-wide file type information'
+    Assert-Equal $Installer.Contains('Flags: createvalueifdoesntexist; Tasks: associatewithfiles') $true 'Respect per-user file type information'
+    Assert-Equal $Installer.Contains('Add-AppxPackage') $false 'Do not interpolate installer paths into PowerShell'
+    Assert-Equal $Installer.Contains('Remove-AppxPackage') $false 'Use the native helper on uninstall'
+    Assert-Equal ($Installer -match '(?s)Source: "[^"]+\\explorer_command_helper.exe".*?Source: "[^"]+\.appx".*?BeforeInstall: RemoveAppxPackage.*?Source: "[^"]+\.dll"') $true 'Install the helper before removing the previous package'
+    Assert-Equal $Installer.Contains("WizardIsTaskSelected('addcontextmenufiles') and WizardIsTaskSelected('addcontextmenufolders')") $true 'Keep partial context menu selections'
     Assert-Equal ($Installer -match 'ssInstall then begin\s+ReadPreviousTasks\(\);') $true 'Read the prior selection before replacing installer metadata'
     Assert-Equal $Installer.Contains("Uninstall\{#AppId}_is1") $true 'Read only this channel'
     Assert-Equal $Installer.Contains("'Inno Setup: App Path'") $true 'Check the previous installation directory'
@@ -203,7 +210,7 @@ try {
             $env:QMR_APPX_PUBLISHER = if ($channel -eq 'dev') { 'CN=Test Publisher' } else { $null }
             $caseRoot = Join-Path $testRoot "$Architecture-$channel"
             $env:ZED_WORKSPACE = $caseRoot
-            $env:RELEASE_VERSION = if ($channel -eq 'preview') { '2026.12.13-pre.2' } else { '2026.12.13' }
+            $env:RELEASE_VERSION = if ($channel -eq 'preview') { '2026.12.19-pre.12' } else { '2026.12.19' }
             $env:GITHUB_ENV = $null
             $CargoOutDir = "target/$Architecture-pc-windows-msvc/release"
             $target = "$Architecture-pc-windows-msvc"
@@ -217,10 +224,10 @@ try {
             Copy-Item -Path "$repository/crates/explorer_command_injector/AppxManifest*.xml" -Destination "$caseRoot/crates/explorer_command_injector"
             $iconName = if ($channel -eq 'stable') { 'app-icon.png' } else { "app-icon-$channel.png" }
             Copy-Item -LiteralPath "$repository/crates/zed/resources/$iconName" -Destination "$caseRoot/crates/zed/resources"
-            foreach ($file in @('zed.sh', 'zed.iss')) {
+            foreach ($file in @('zed.sh', 'zed.iss', 'file-associations.iss')) {
                 Copy-Item -LiteralPath "$repository/crates/zed/resources/windows/$file" -Destination $innoDir
             }
-            foreach ($file in @('qmrzed.exe', 'zed.exe', 'cli.exe', 'explorer_command_injector.dll')) {
+            foreach ($file in @('qmrzed.exe', 'zed.exe', 'cli.exe', 'explorer_command_helper.exe', 'explorer_command_injector.dll')) {
                 Set-Content -LiteralPath (Join-Path "$caseRoot/$CargoOutDir" $file) -Value $file -NoNewline
             }
             foreach ($file in @('conpty/build/native/runtimes/x64/OpenConsole.exe',
@@ -240,7 +247,7 @@ try {
                 MakeAppx | Out-Null
                 CollectFiles | Out-Null
                 BuildInstaller 6>$null | Out-Null
-                if ($env:QMR_ISCC -and $Architecture -eq 'x86_64' -and $channel -eq 'preview') {
+                if ($env:QMR_ISCC) {
                     Test-InstallerMessages
                 }
             } finally {
@@ -248,7 +255,7 @@ try {
             }
 
             foreach ($file in @('QMRZed.exe', 'bin/qmrzed.exe', 'bin/qmrzed',
-                    'appx/zed_explorer_command_injector.appx', 'appx/zed_explorer_command_injector.dll')) {
+                    'appx/zed_explorer_command_injector.appx', 'appx/zed_explorer_command_injector.dll', 'appx/explorer_command_helper.exe')) {
                 Assert-File (Join-Path $innoDir $file)
             }
             Assert-Equal (Get-Content "$innoDir/QMRZed.exe" -Raw) 'qmrzed.exe' 'Prefer the fork executable'
@@ -284,10 +291,12 @@ try {
             if ($channel -ne 'stable') { $identity += '.' + (Get-Culture).TextInfo.ToTitleCase($channel) }
             Assert-Equal $manifest.Package.Identity.Name $identity 'Channel package identity'
             Assert-Equal $compilerDefinitions['AppxName'] $identity 'Installer package identity'
+            Assert-Equal ($compilerDefinitions['ShellNameShort'].Split('&').Count - 1) 1 'Exactly one context-menu mnemonic'
             Assert-Equal $compilerDefinitions['AppExeName'] ([IO.Path]::GetFileNameWithoutExtension($application.Executable)) 'Installer executable matches manifest'
             Assert-Equal $compilerDefinitions['AppSetupName'] "QMRZed-$Architecture" 'Branded installer filename'
-            $numericVersion = if ($channel -eq 'preview') { '2026.12.13.2' } else { '2026.12.13' }
-            Assert-Equal $compilerDefinitions['Version'] $env:RELEASE_VERSION 'Displayed package version'
+            $numericVersion = if ($channel -eq 'preview') { '2026.12.19.12' } else { '2026.12.19' }
+            $displayVersion = if ($channel -eq 'preview') { '2026.12.19pre12' } else { '2026.12.19' }
+            Assert-Equal $compilerDefinitions['Version'] $displayVersion 'Displayed package version'
             Assert-Equal $compilerDefinitions['NumericVersion'] $numericVersion 'Windows numeric file version'
             Assert-Equal $setupPath (Join-Path $caseRoot "target/QMRZed-$Architecture.exe") 'Local installer path without GITHUB_ENV'
             Assert-Equal $buildSuccess $true 'Installer success'

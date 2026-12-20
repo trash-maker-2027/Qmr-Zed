@@ -10,8 +10,8 @@ corresponding extension](./extensions/installing-extensions.md) from **Zed Marke
 or load a development extension. The guides reference the original language
 projects and upstream extension authors.
 
-Built-in language tools can download dependencies. Extensions need a separate
-approval to download or launch tools. See [Privacy and network access](./privacy.md).
+Built-in language tools and extensions can download dependencies directly.
+Marketplace approval also covers launching tools. See [Privacy and network access](./privacy.md).
 
 ## Languages with Documentation
 

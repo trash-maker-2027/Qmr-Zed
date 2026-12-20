@@ -1511,10 +1511,17 @@ impl Panel for WorkspaceTerminalPanel {
         self.visible_terminal_view()
             .map_or_else(|| self.focus_handle.clone(), |view| view.focus_handle(cx))
     }
+    fn focused_item(&self, window: &Window, cx: &App) -> Option<Box<dyn ItemHandle>> {
+        let view = self.visible_terminal_view()?;
+        if !view.focus_handle(cx).contains_focused(window, cx) {
+            return None;
+        }
+        Some(Box::new(view.clone()))
+    }
     fn position(&self, _: &Window, cx: &App) -> DockPosition {
         match WorkspaceTerminalSettings::get_global(cx).dock {
-            settings::DockPosition::Right => DockPosition::Right,
-            _ => DockPosition::Left,
+            settings::DockSide::Right => DockPosition::Right,
+            settings::DockSide::Left => DockPosition::Left,
         }
     }
     fn position_is_valid(&self, position: DockPosition) -> bool {
@@ -2911,6 +2918,53 @@ mod tests {
                 assert!(view.focus_handle(cx).is_focused(window))
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn focused_terminal_exposes_its_selection_to_the_file_finder(cx: &mut TestAppContext) {
+        init_test(cx);
+        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let (view, editor) = workspace.update_in(cx, |workspace, window, cx| {
+            let editor = cx.new(|cx| Editor::single_line(window, cx));
+            workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            add_terminal(&panel, window, cx);
+            workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
+            (
+                panel
+                    .read(cx)
+                    .visible_terminal_view()
+                    .expect("active shell")
+                    .clone(),
+                editor,
+            )
+        });
+        cx.run_until_parked();
+        let terminal = view.read_with(cx, |view, _| view.terminal().clone());
+        terminal.update(cx, |terminal, cx| {
+            terminal
+                .replace_display_output(b"src/main.rs", cx)
+                .expect("display test path");
+            terminal.select_all();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            let item = workspace
+                .focused_panel_item(window, cx)
+                .expect("focused terminal");
+            assert_eq!(item.item_id(), view.entity_id());
+            let query = item
+                .to_searchable_item_handle(cx)
+                .expect("searchable terminal")
+                .query_suggestion(Some(settings::SeedQuerySetting::Selection), window, cx);
+            assert_eq!(query.trim(), "src/main.rs");
+            editor.focus_handle(cx).focus(window, cx);
+            assert!(workspace.focused_panel_item(window, cx).is_none());
+        });
     }
 
     #[gpui::test]

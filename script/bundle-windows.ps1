@@ -127,7 +127,7 @@ function BuildZedAndItsFriends {
     $editorBinary = ".\$CargoOutDir\qmrzed.exe"
     Copy-Item -LiteralPath $editorBinary -Destination "$innoDir\QMRZed.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
-    # Build explorer_command_injector.dll
+    # Build the Explorer COM DLL and its registration helper for the same channel.
     switch ($channel) {
         "stable" {
             cargo --config .cargo/bundle-config.toml build --locked --release --features stable --no-default-features --package explorer_command_injector --target $target
@@ -143,6 +143,7 @@ function BuildZedAndItsFriends {
         }
     }
     Copy-Item -Path ".\$CargoOutDir\explorer_command_injector.dll" -Destination "$innoDir\zed_explorer_command_injector.dll" -Force
+    Copy-Item -LiteralPath ".\$CargoOutDir\explorer_command_helper.exe" -Destination "$innoDir\explorer_command_helper.exe" -Force
 }
 
 function BuildRemoteServer {
@@ -170,6 +171,7 @@ function ZipZedAndItsFriendsDebug {
         $editorSymbols,
         ".\$CargoOutDir\cli.pdb",
         ".\$CargoOutDir\explorer_command_injector.pdb",
+        ".\$CargoOutDir\explorer_command_helper.pdb",
         ".\$CargoOutDir\remote_server.pdb"
     ) | Where-Object { Test-Path -LiteralPath $_ }
     if ($items.Count -eq 0) {
@@ -218,7 +220,7 @@ function SignZedAndItsFriends {
         return
     }
 
-    $files = "$innoDir\QMRZed.exe,$innoDir\cli.exe,$innoDir\zed_explorer_command_injector.dll,$innoDir\zed_explorer_command_injector.appx"
+    $files = "$innoDir\QMRZed.exe,$innoDir\cli.exe,$innoDir\explorer_command_helper.exe,$innoDir\zed_explorer_command_injector.dll,$innoDir\zed_explorer_command_injector.appx"
     & "$innoDir\sign.ps1" $files
 }
 
@@ -230,6 +232,7 @@ function DownloadConpty {
 }
 
 function CollectFiles {
+    Move-Item -LiteralPath "$innoDir\explorer_command_helper.exe" -Destination "$innoDir\appx\explorer_command_helper.exe" -Force
     Move-Item -Path "$innoDir\zed_explorer_command_injector.appx" -Destination "$innoDir\appx\zed_explorer_command_injector.appx" -Force
     Move-Item -Path "$innoDir\zed_explorer_command_injector.dll" -Destination "$innoDir\appx\zed_explorer_command_injector.dll" -Force
     Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\qmrzed.exe" -Force
@@ -250,13 +253,6 @@ function CollectFiles {
 
 function BuildInstaller {
     $issFilePath = "$innoDir\zed.iss"
-    # Cleanup must use exactly the same file types and localized names as
-    # registration. Do not enumerate or wildcard-delete user file classes.
-    $fileTypes = [regex]::Matches((Get-Content -LiteralPath $issFilePath -Raw),
-        'Subkey: "Software\\Classes\\\{#RegValueName\}(\.[A-Za-z0-9_+-]+)"; ValueType: string; ValueName: ""; ValueData: "(\{cm:SourceFile,[A-Za-z0-9 .+#_()-]+\})"; Flags: uninsdeletekey; Tasks: associatewithfiles')
-    $fileTypes | ForEach-Object {
-        "    RemoveOwnedAssociation('$($_.Groups[1].Value)', ExpandConstant('$($_.Groups[2].Value)'));"
-    } | Set-Content -LiteralPath "$innoDir\remove-associations.iss" -Encoding utf8
 
     switch ($channel) {
         "stable" {
@@ -333,7 +329,7 @@ function BuildInstaller {
         "ResourcesDir"   = "$innoDir"
         "ShellNameShort" = $appShellNameShort
         "AppUserId"      = $appUserId
-        "Version"        = "$env:RELEASE_VERSION"
+        "Version"        = $env:RELEASE_VERSION.Replace('-pre.', 'pre')
         "NumericVersion" = $env:RELEASE_VERSION.Replace('-pre.', '.')
         "SourceDir"      = "$env:ZED_WORKSPACE"
         "AppxName"       = $appAppxName

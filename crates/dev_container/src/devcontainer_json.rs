@@ -1,7 +1,12 @@
-use std::{collections::HashMap, fmt::Display, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Display,
+    path::Path,
+};
 
 use crate::{command_json::CommandRunner, devcontainer_api::DevContainerError};
 use anyhow::Context as _;
+use futures::future::join_all;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json_lenient::Value;
 use util::command::Command;
@@ -398,9 +403,17 @@ impl LifecycleScript {
 
     pub fn script_commands(&self) -> HashMap<String, Command> {
         self.commands_for_shell("/bin/sh", ShellKind::Posix)
+            .into_iter()
+            .collect()
     }
 
-    fn commands_for_shell(&self, shell: &str, kind: ShellKind) -> HashMap<String, Command> {
+    fn host_script_commands(&self) -> BTreeMap<String, Command> {
+        let shell = util::get_default_system_shell();
+        let shell_kind = ShellKind::new(&shell, cfg!(windows));
+        self.commands_for_shell(&shell, shell_kind)
+    }
+
+    fn commands_for_shell(&self, shell: &str, kind: ShellKind) -> BTreeMap<String, Command> {
         self.scripts
             .iter()
             .filter_map(|(name, script)| {
@@ -436,33 +449,33 @@ impl LifecycleScript {
 
     pub async fn run(
         &self,
-        command_runner: &Arc<dyn CommandRunner>,
+        command_runner: &dyn CommandRunner,
         working_directory: &Path,
     ) -> Result<(), DevContainerError> {
-        let shell = util::get_default_system_shell();
-        let shell_kind = ShellKind::new(&shell, cfg!(windows));
-        for (command_name, mut command) in self.commands_for_shell(&shell, shell_kind) {
-            log::debug!("Running script {command_name}");
-
+        let commands = self.host_script_commands();
+        let command_futures = commands.into_iter().map(|(name, mut command)| async move {
+            log::debug!("Running script {name}");
             command.current_dir(working_directory);
 
             let output = command_runner
                 .run_command(&mut command)
                 .await
-                .map_err(|error| {
-                    DevContainerError::CommandFailed(format!("{command_name}: {error}"))
-                })?;
+                .map_err(|error| DevContainerError::CommandFailed(format!("{name}: {error}")))?;
             if !output.status.success() {
                 let std_err = String::from_utf8_lossy(&output.stderr);
                 return Err(DevContainerError::CommandFailed(format!(
-                    "{command_name} exited with {}: {std_err}",
+                    "{name} exited with {}: {std_err}",
                     output.status
                 )));
             }
-            let std_out = String::from_utf8_lossy(&output.stdout);
-            log::debug!("Command {command_name} output:\n {std_out}");
-        }
-        Ok(())
+            log::debug!(
+                "Command {name} output:\n {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            Ok(())
+        });
+
+        join_all(command_futures).await.into_iter().collect()
     }
 }
 
@@ -1907,7 +1920,7 @@ mod test {
             config
                 .initialize_command
                 .unwrap()
-                .run(&runner, directory.path()),
+                .run(runner.as_ref(), directory.path()),
         )
         .unwrap();
         assert!(directory.path().join("directory with spaces").is_dir());
@@ -1918,8 +1931,8 @@ mod test {
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["-c", "echo $HOME"]);
 
         let failure = LifecycleScript::from_str("exit 23");
-        let error =
-            futures::executor::block_on(failure.run(&runner, directory.path())).unwrap_err();
+        let error = futures::executor::block_on(failure.run(runner.as_ref(), directory.path()))
+            .unwrap_err();
         assert!(
             matches!(error, DevContainerError::CommandFailed(message) if message.contains("23"))
         );
@@ -2013,6 +2026,61 @@ mod test {
             );
         } else {
             panic!("Expected post_create_command to be Some");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn array_initialize_command_runs_directly_on_the_host() {
+        let json = r#"
+        {
+            "image": "nginx",
+            "initializeCommand": ["echo", "hello world"]
+        }
+        "#;
+
+        let dc = deserialize_devcontainer_json(json).expect("Deserialization should succeed");
+        let commands = dc
+            .initialize_command
+            .expect("Expected initialize_command to be Some")
+            .host_script_commands();
+        let command = commands
+            .get("default")
+            .expect("Array command should have a 'default' key");
+
+        assert_eq!(command.get_program(), std::ffi::OsStr::new("echo"));
+        assert_eq!(
+            command
+                .get_args()
+                .map(|a| a.to_os_string())
+                .collect::<Vec<_>>(),
+            vec![std::ffi::OsString::from("hello world")],
+            "Array-form host command must exec directly without a shell wrapper"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn string_initialize_command_preserves_quoting_on_windows() {
+        for script in [
+            r#"echo "hello world""#,
+            r#""%ComSpec%" /C echo "hello world""#,
+        ] {
+            let mut commands = LifecycleScript::from_str(script)
+                .commands_for_shell("cmd.exe", util::shell::ShellKind::Cmd);
+            let command = commands
+                .get_mut("default")
+                .expect("String command should have a 'default' key");
+
+            let output =
+                gpui::block_on(command.output()).expect("cmd should run initializeCommand");
+
+            assert!(output.status.success(), "{script} should succeed");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                "\"hello world\"",
+                "cmd must receive {script} as written"
+            );
         }
     }
 }

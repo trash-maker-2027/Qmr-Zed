@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod reliability;
+#[cfg(all(target_os = "macos", feature = "visual-tests"))]
+mod screenshot;
 mod watcher_debug;
 mod zed;
 
@@ -42,7 +44,6 @@ use remote::RemoteConnectionOptions;
 use reqwest_client::ReqwestClient;
 
 use assets::Assets;
-use parking_lot::Mutex;
 use project::trusted_worktrees;
 use recent_projects::{RemoteSettings, open_remote_project};
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
@@ -323,7 +324,7 @@ fn main() {
 
     log::info!(
         "========== starting QMR Zed version {}, sha {} ==========",
-        app_version,
+        release_channel::display_version(&app_version.to_string()),
         app_commit_sha
             .as_ref()
             .map(|sha| sha.short())
@@ -341,7 +342,7 @@ fn main() {
             monospace: "Maple Mono NF CN".into(),
             asset_directory: "fonts/maple-mono-nf-cn/".into(),
         })
-        .with_restart_arguments(restart_arguments);
+        .with_restart_arguments(restart_arguments.clone());
 
     let app_db = db::AppDatabase::new();
     let background_executor = app.background_executor();
@@ -574,8 +575,8 @@ fn main() {
         AppState::set_global(app_state.clone(), cx);
 
         watcher_debug::init(app_state.clone(), cx);
-        auto_update::init(cx);
-        auto_update_ui::init(cx);
+        let updater = auto_update::init(restart_arguments, cx);
+        auto_update_ui::init(&updater, cx);
         reliability::init(app_state.workspace_store.clone(), cx);
         extension_host::init(
             extension_host_proxy.clone(),
@@ -600,7 +601,9 @@ fn main() {
         recent_projects::init(cx);
         dev_container::init(cx);
 
-        load_embedded_fonts(cx);
+        load_embedded_fonts(cx)
+            .context("loading bundled fonts")
+            .log_err();
         #[cfg(target_os = "linux")]
         prewarm_fonts(cx);
 
@@ -877,8 +880,9 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 .detach_and_log_err(cx);
             }
 
-            OpenRequestKind::DockMenuAction { index } => {
-                cx.perform_dock_menu_action(index);
+            OpenRequestKind::DockMenuAction { index: _index } => {
+                #[cfg(target_os = "windows")]
+                cx.perform_dock_menu_action(_index);
             }
             OpenRequestKind::BuiltinJsonSchema { schema_path } => {
                 workspace::with_active_or_new_workspace(cx, |_workspace, window, cx| {
@@ -1500,28 +1504,26 @@ fn parse_url_arg(arg: &str) -> String {
     }
 }
 
-fn load_embedded_fonts(cx: &App) {
+fn load_embedded_fonts(cx: &App) -> Result<()> {
     let asset_source = cx.asset_source();
-    let font_paths = asset_source.list("fonts/maple-mono-nf-cn/").unwrap();
-    let embedded_fonts = Mutex::new(Vec::new());
+    let font_paths = asset_source.list("fonts/maple-mono-nf-cn/")?;
     let executor = cx.background_executor();
 
-    cx.foreground_executor().block_on(executor.scoped(|scope| {
-        for font_path in &font_paths {
-            if !font_path.ends_with(".ttf") {
-                continue;
-            }
-
-            scope.spawn(async {
-                let font_bytes = asset_source.load(font_path).unwrap().unwrap();
-                embedded_fonts.lock().push(font_bytes);
-            });
-        }
-    }));
-
-    cx.text_system()
-        .add_fonts(embedded_fonts.into_inner())
-        .unwrap();
+    let tasks = font_paths
+        .into_iter()
+        .filter(|font_path| font_path.ends_with(".ttf"))
+        .map(|font_path| {
+            let asset_source = asset_source.clone();
+            executor.spawn(async move {
+                asset_source
+                    .load(&font_path)?
+                    .with_context(|| format!("missing font {font_path}"))
+            })
+        });
+    let embedded_fonts = cx
+        .foreground_executor()
+        .block_on(futures::future::try_join_all(tasks))?;
+    cx.text_system().add_fonts(embedded_fonts)
 }
 
 #[cfg(target_os = "linux")]
@@ -1659,8 +1661,11 @@ fn watch_languages(fs: Arc<dyn fs::Fs>, languages: Arc<LanguageRegistry>, cx: &m
     use std::time::Duration;
 
     cx.background_spawn(async move {
-        let languages_src = Path::new("crates/grammars/src");
-        let Some(languages_src) = fs.canonicalize(languages_src).await.log_err() else {
+        let Some(root) = util::dev_repo_root() else {
+            return;
+        };
+        let languages_src = root.join("crates/grammars/src");
+        let Some(languages_src) = fs.canonicalize(&languages_src).await.log_err() else {
             return;
         };
 

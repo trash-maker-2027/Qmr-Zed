@@ -1,17 +1,21 @@
+mod editor_release;
+mod updater;
+
 use anyhow::{Context as _, Result};
 use futures_lite::StreamExt;
-use gpui::{App, AsyncApp, actions};
+use gpui::{App, AppContext as _, AsyncApp, Entity, actions};
 use http_client::HttpClient;
-use release_channel::{AppVersion, REPOSITORY_URL, ReleaseChannel};
+use release_channel::{AppVersion, REPOSITORY_URL, ReleaseChannel, display_version};
 use semver::Version;
 use smol::fs::File;
 use smol::{fs, io::AsyncWriteExt};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
+pub use updater::{AutoUpdater, UpdateStage, UpdateStatus};
 use workspace::Workspace;
 pub use zed_actions::auto_update::Check;
 
@@ -30,21 +34,28 @@ struct ReleaseAsset {
     pub url: String,
 }
 
-pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
-        workspace.register_action(|_, _: &Check, _, cx| {
-            cx.open_url(&format!("{REPOSITORY_URL}/releases"));
+pub fn init(restart_arguments: Vec<OsString>, cx: &mut App) -> Entity<AutoUpdater> {
+    let updater =
+        cx.new(|cx| AutoUpdater::new(paths::data_dir().join("updates"), restart_arguments, cx));
+    let shared = updater.clone();
+    cx.observe_new(move |workspace: &mut Workspace, _window, _cx| {
+        let updater = shared.clone();
+        workspace.register_action(move |_, _: &Check, _, cx| {
+            updater.update(cx, AutoUpdater::check);
         });
         workspace.register_action(|_, _: &ViewReleaseNotes, _, cx| {
             cx.open_url(&release_notes_url(cx));
         });
     })
     .detach();
+    updater
 }
+
 fn notes_url(channel: ReleaseChannel, mut version: Version) -> String {
     version.build = semver::BuildMetadata::EMPTY;
     match channel {
         ReleaseChannel::Stable | ReleaseChannel::Preview => {
+            let version = display_version(&version.to_string());
             format!("{REPOSITORY_URL}/releases/tag/v{version}")
         }
         ReleaseChannel::Nightly | ReleaseChannel::Dev => format!("{REPOSITORY_URL}/commits/dev/"),
@@ -114,11 +125,13 @@ fn remote_server_release_asset(mut version: Version, os: &str, arch: &str) -> Re
     );
     version.build = semver::BuildMetadata::EMPTY;
     let extension = remote_server_archive_extension(os);
+    let version = version.to_string();
+    let public_version = display_version(&version);
     Ok(ReleaseAsset {
         url: format!(
-            "{REPOSITORY_URL}/releases/download/v{version}/zed-remote-server-{os}-{arch}.{extension}"
+            "{REPOSITORY_URL}/releases/download/v{public_version}/zed-remote-server-{os}-{arch}.{extension}"
         ),
-        version: version.to_string(),
+        version,
     })
 }
 
@@ -265,6 +278,32 @@ mod tests {
                 "https://github.com/trash-maker-2027/Qmr-Zed/commits/dev/"
             );
         }
+    }
+
+    #[test]
+    fn preview_notes_and_downloads_use_the_same_tag_and_keep_semver_cache_keys() -> Result<()> {
+        for (package, tag) in [
+            ("2026.12.19-pre.1", "v2026.12.19pre1"),
+            ("2027.1.2-pre.12", "v2027.1.2pre12"),
+            ("2026.12.13-pre.3", "v2026.12.13-pre.3"),
+        ] {
+            let version: Version = format!("{package}+preview.42.abc").parse()?;
+            assert_eq!(
+                notes_url(ReleaseChannel::Preview, version.clone()),
+                format!("{REPOSITORY_URL}/releases/tag/{tag}")
+            );
+            for (os, extension) in [("linux", "gz"), ("windows", "zip")] {
+                let release = remote_server_release_asset(version.clone(), os, "x86_64")?;
+                assert_eq!(release.version, package);
+                assert_eq!(
+                    release.url,
+                    format!(
+                        "{REPOSITORY_URL}/releases/download/{tag}/zed-remote-server-{os}-x86_64.{extension}"
+                    )
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -303,7 +303,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
     let use_system_window_tabs = WorkspaceSettings::get_global(cx).use_system_window_tabs;
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    static APP_ICON: std::sync::LazyLock<Option<std::sync::Arc<image::RgbaImage>>> =
+    static APP_ICON: std::sync::LazyLock<Option<std::sync::Arc<gpui::BgraImage>>> =
         std::sync::LazyLock::new(|| {
             // this shouldn't fail since decode is checked in build.rs
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_icon.png"));
@@ -312,7 +312,7 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
                     .with_guessed_format()?
                     .decode()?
                     .into();
-                anyhow::Ok(Arc::new(image))
+                anyhow::Ok(Arc::new(gpui::BgraImage::from_rgba(image)?))
             })
             .log_err()
         });
@@ -793,17 +793,16 @@ fn register_actions(
         .register_action(|_, _: &Zoom, window, _| {
             window.zoom_window();
         })
-        .register_action(|_, _: &ToggleFullScreen, window, cx| {
-            let use_simple_fullscreen = PlatformStyle::platform() == PlatformStyle::Mac
-                && (window.is_simple_fullscreen()
-                    || (!window.is_fullscreen()
-                        && WorkspaceSettings::get_global(cx).fullscreen_mode
-                            == settings::FullscreenMode::Simple));
-            if use_simple_fullscreen {
+        .register_action(|_, _: &ToggleFullScreen, window, _cx| {
+            #[cfg(target_os = "macos")]
+            if window.is_simple_fullscreen()
+                || (!window.is_fullscreen()
+                    && WorkspaceSettings::get_global(_cx).fullscreen_mode == settings::FullscreenMode::Simple)
+            {
                 window.toggle_simple_fullscreen();
-            } else {
-                window.toggle_fullscreen();
+                return;
             }
+            window.toggle_fullscreen();
         })
         .register_action(|_, _: &zed_actions::dev::ToggleFpsOverlay, window, _| {
             window.cycle_debug_frame_overlay_mode();
@@ -1279,7 +1278,7 @@ fn open_about_window(cx: &mut App) {
             ReleaseChannel::Stable => include_bytes!("../resources/app-icon.png").as_slice(),
         };
 
-        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+        Arc::new(Image::from_bytes(ImageFormat::PNG, bytes.to_vec()))
     }
 
     struct AboutWindow {
@@ -1296,8 +1295,8 @@ fn open_about_window(cx: &mut App) {
         fn new(cx: &mut Context<Self>) -> Self {
             let release_channel = ReleaseChannel::global(cx);
             let release_channel_name = release_channel.display_name();
-            let full_version: SharedString = AppVersion::global(cx).to_string().into();
-            let version = env!("CARGO_PKG_VERSION");
+            let full_version: SharedString = AppVersion::display(cx).into();
+            let version = release_channel::display_version(release_channel::EDITOR_VERSION);
 
             let debug = if cfg!(debug_assertions) {
                 "(debug)"
@@ -2449,53 +2448,46 @@ pub(crate) fn eager_load_active_theme_and_icon_theme(fs: Arc<dyn Fs>, cx: &mut A
     }
 
     let executor = cx.background_executor();
-    let reload_tasks = parking_lot::Mutex::new(Vec::with_capacity(themes_to_load.len()));
-
     let mut themes_to_load = themes_to_load.into_iter().flatten().peekable();
 
     if themes_to_load.peek().is_none() {
         return;
     }
 
-    cx.foreground_executor().block_on(executor.scoped(|scope| {
-        for load_target in themes_to_load {
-            let theme_registry = &theme_registry;
-            let reload_tasks = &reload_tasks;
-            let fs = fs.clone();
+    let reload_tasks = themes_to_load.map(|load_target| {
+        let theme_registry = theme_registry.clone();
+        let fs = fs.clone();
 
-            scope.spawn(async move {
-                match load_target {
-                    LoadTarget::Theme(theme_path) => {
-                        if let Some(bytes) = fs
-                            .load_bytes(&theme_path)
-                            .await
-                            .with_context(|| format!("loading theme bytes from {theme_path:?}"))
-                            .log_err()
-                            && load_user_theme(theme_registry, &bytes).log_err().is_some()
-                        {
-                            reload_tasks.lock().push(ReloadTarget::Theme);
-                        }
-                    }
-                    LoadTarget::IconTheme((icon_theme_path, icons_root_path)) => {
-                        if let Some(bytes) = fs
-                            .load_bytes(&icon_theme_path)
-                            .await
-                            .with_context(|| format!("loading icon bytes from {icon_theme_path:?}"))
-                            .log_err()
-                            && theme_registry
-                                .load_icon_theme(&icon_theme_path, &icons_root_path, bytes)
-                                .log_err()
-                                .is_some()
-                        {
-                            reload_tasks.lock().push(ReloadTarget::IconTheme);
-                        }
-                    }
+        executor.spawn(async move {
+            match load_target {
+                LoadTarget::Theme(theme_path) => {
+                    let bytes = fs
+                        .load_bytes(&theme_path)
+                        .await
+                        .with_context(|| format!("loading theme bytes from {theme_path:?}"))
+                        .log_err()?;
+                    load_user_theme(&theme_registry, &bytes).log_err()?;
+                    Some(ReloadTarget::Theme)
                 }
-            });
-        }
-    }));
+                LoadTarget::IconTheme((icon_theme_path, icons_root_path)) => {
+                    let bytes = fs
+                        .load_bytes(&icon_theme_path)
+                        .await
+                        .with_context(|| format!("loading icon bytes from {icon_theme_path:?}"))
+                        .log_err()?;
+                    theme_registry
+                        .load_icon_theme(&icon_theme_path, &icons_root_path, bytes)
+                        .log_err()?;
+                    Some(ReloadTarget::IconTheme)
+                }
+            }
+        })
+    });
+    let reload_targets = cx
+        .foreground_executor()
+        .block_on(futures::future::join_all(reload_tasks));
 
-    for reload_target in reload_tasks.into_inner() {
+    for reload_target in reload_targets.into_iter().flatten() {
         match reload_target {
             ReloadTarget::Theme => theme_settings::reload_theme(cx),
             ReloadTarget::IconTheme => theme_settings::reload_icon_theme(cx),
@@ -2514,7 +2506,7 @@ mod tests {
     use extension::ExtensionHostProxy;
     use fs::FakeFs;
     use gpui::{
-        Action, AnyWindowHandle, App, AssetSource, BorrowAppContext, Modifiers, OwnedMenuItem,
+        Action, AnyWindowHandle, App, AssetSource, BorrowAppContext, MenuItem, Modifiers,
         TestAppContext, UpdateGlobal, VisualTestContext, WindowHandle, actions, point, px,
     };
     use http_client::BlockedHttpClient;
@@ -3512,6 +3504,69 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    ))]
+    #[gpui::test]
+    async fn check_for_updates_uses_the_selected_channel_and_clears_stale_notifications(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let updater = cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.auto_update = Some(false);
+                    settings.update_channel = Some(settings::UpdateChannel::Preview);
+                });
+            });
+            cx.set_http_client(http_client::FakeHttpClient::create(|request| async move {
+                assert_eq!(request.uri().host(), Some("api.github.com"));
+                Ok(http_client::Response::new(
+                    json!([{
+                        "tag_name": "v2027.1.2pre2",
+                        "prerelease": true,
+                        "draft": false,
+                        "assets": [
+                            {"name":"QMRZed-x86_64.exe","size":42},
+                            {"name":"zed-linux-x86_64.tar.gz","size":42}
+                        ]
+                    }])
+                    .to_string()
+                    .into(),
+                ))
+            }));
+            let updater = auto_update::init(Vec::new(), cx);
+            auto_update_ui::init(&updater, cx);
+            updater
+        });
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.run_until_parked();
+        let workspace = window
+            .read_with(cx, |window, _| window.workspace().clone())
+            .expect("workspace");
+        let id = NotificationId::unique::<auto_update::AutoUpdater>();
+        cx.dispatch_action(*window, auto_update::Check);
+        cx.run_until_parked();
+        updater.read_with(cx, |updater, _| {
+            assert!(
+                matches!(updater.status(), auto_update::UpdateStatus::Available(release)
+                if release.display_version() == "2027.1.2pre2")
+            );
+        });
+        assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.update_channel = Some(settings::UpdateChannel::Stable);
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert!(!workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
     }
 
     #[gpui::test]
@@ -5732,6 +5787,7 @@ mod tests {
                 "git_panel",
                 "git_picker",
                 "go_to_line",
+                "gpui", // Canonical names for NoAction and Unbind.
                 "highlights_tree_view",
                 "icon_theme_selector",
                 "image_viewer",
@@ -7967,6 +8023,6 @@ mod tests {
             .expect("expected a View menu")
             .items
             .iter()
-            .any(|item| matches!(item, OwnedMenuItem::Action { name, .. } if name == item_name))
+            .any(|item| matches!(item, MenuItem::Action { name, .. } if name == item_name))
     }
 }

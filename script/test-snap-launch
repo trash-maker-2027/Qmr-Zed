@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Exercise the local Snap launcher without installing a Snap or requiring a GPU.
+set -euo pipefail
+
+resources=$(cd "$(dirname "$0")/../crates/zed/resources/snap" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export SNAP="$scratch/test snap" SNAP_USER_COMMON="$scratch/common" SNAP_ARCH=amd64
+libdir="$SNAP/usr/lib/x86_64-linux-gnu"
+launcher="$SNAP/usr/libexec/qmrzed-editor"
+mkdir -p "$SNAP/usr/libexec" "$libdir/gbm" "$SNAP/usr/share/vulkan/icd.d" \
+    "$SNAP/usr/share/glvnd/egl_vendor.d"
+install -m755 "$resources/zed-launch" "$launcher"
+
+cat > "$scratch/probe.c" <<'C'
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2 || strcmp(argv[1], "argument with spaces") != 0) return 1;
+    const char *names[] = { "VK_DRIVER_FILES", "__EGL_VENDOR_LIBRARY_FILENAMES", "GBM_BACKENDS_PATH" };
+    for (unsigned i = 0; i < 3; ++i) {
+        const char *value = getenv(names[i]);
+        const char *secure = secure_getenv(names[i]);
+        if (!value || !secure || strcmp(value, secure) != 0) return 2;
+        puts(value);
+    }
+    fflush(stdout);
+    execl("/bin/sh", "sh", "-c",
+          "printf '%s\\n' \"$VK_DRIVER_FILES\" \"$__EGL_VENDOR_LIBRARY_FILENAMES\" \"$GBM_BACKENDS_PATH\"",
+          (char *)NULL);
+    return 3;
+}
+C
+
+"${CC:-cc}" -shared -fPIC -O2 -Wall -Wextra -o "$libdir/libzed_snap_env.so" "$resources/zed_snap_env.c" -ldl
+"${CC:-cc}" -o "$launcher.real" "$scratch/probe.c" -Wl,-rpath,"$libdir"
+patchelf --add-needed libzed_snap_env.so "$launcher.real"
+
+unset VK_DRIVER_FILES VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES __EGL_VENDOR_LIBRARY_DIRS
+export GBM_BACKENDS_PATH="/custom/gbm"
+export QMR_ZED_SNAP_VK_DRIVER_FILES="stale"
+vk="$SNAP/usr/share/vulkan/icd.d/test.json"
+egl="$SNAP/usr/share/glvnd/egl_vendor.d/test.json"
+touch "$vk" "$egl"
+"$launcher" "argument with spaces" > "$scratch/output"
+mapfile -t result < "$scratch/output"
+[[ ${result[0]} == "$vk"* && ${result[1]} == "$egl"* ]]
+[[ ${result[2]} == "$libdir/gbm:/custom/gbm"* ]]
+[[ -z ${result[3]} && -z ${result[4]} && ${result[5]} == /custom/gbm ]]
+
+# Explicit host selections must remain visible to both the editor and children.
+export VK_DRIVER_FILES="$scratch/override-vk.json"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$scratch/override-egl.json"
+touch "$VK_DRIVER_FILES" "$__EGL_VENDOR_LIBRARY_FILENAMES"
+"$launcher" "argument with spaces" > "$scratch/output"
+mapfile -t result < "$scratch/output"
+[[ ${result[0]} == "$VK_DRIVER_FILES" && ${result[1]} == "$__EGL_VENDOR_LIBRARY_FILENAMES" ]]
+[[ ${result[3]} == "$VK_DRIVER_FILES" && ${result[4]} == "$__EGL_VENDOR_LIBRARY_FILENAMES" ]]
+
+# Running the packaged editor outside its own Snap must not inject driver settings.
+SNAP="$scratch/elsewhere" "$launcher" "argument with spaces" > "$scratch/output"
+mapfile -t result < "$scratch/output"
+[[ ${result[2]} == /custom/gbm && ${result[5]} == /custom/gbm ]]
+echo "PASS: editor-only graphics paths, explicit overrides, argument forwarding and child environment"

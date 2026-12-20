@@ -617,10 +617,7 @@ fn font_fallbacks_from_settings(
 }
 
 fn application_font_family(family: &settings::FontFamilyName) -> SharedString {
-    match family.0.as_ref() {
-        ".ZedMono" | ".ZedSans" | "Zed Plex Mono" | "Zed Plex Sans" => "Maple Mono NF CN".into(),
-        _ => family.0.clone().into(),
-    }
+    family.clone().into_gpui()
 }
 
 impl settings::Settings for ThemeSettings {
@@ -666,7 +663,7 @@ impl settings::Settings for ThemeSettings {
             mermaid_font_family: content
                 .mermaid_font_family
                 .as_ref()
-                .map(|font| font.0.clone().into()),
+                .map(application_font_family),
             markdown_preview_heading_font_weight: markdown_preview
                 .and_then(|preview| preview.heading_font_weight)
                 .map(|weight| weight.into_gpui())

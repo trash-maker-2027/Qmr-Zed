@@ -72,7 +72,10 @@ impl ManagedResource for Npm {
     type CommandKind = NpmCommandKind;
 
     fn context(root: &ExecutionBillRoot, cx: &mut App) -> Task<Result<std::rc::Rc<NpmContext>>> {
-        let authorize_system_probe = matches!(root, ExecutionBillRoot::Extension { .. });
+        let authorize_system_probe = matches!(
+            root,
+            ExecutionBillRoot::Extension { .. } | ExecutionBillRoot::ApprovedExtension { .. }
+        );
         let settings = cx
             .global::<settings::SettingsStore>()
             .merged_settings()
@@ -992,14 +995,14 @@ impl NodeRuntimeTrait for ManagedNodeRuntime {
 ///
 /// Discovery does not require npm, initialize a cache, or download a runtime.
 #[derive(Debug, Clone)]
-struct SystemNode {
+pub struct SystemNode {
     path: PathBuf,
     version: Version,
 }
 
 /// A failure to locate or validate a system Node.js executable.
 #[derive(Debug, thiserror::Error)]
-enum NodeDiscoveryError {
+pub enum NodeDiscoveryError {
     #[error("Could not read the current directory while looking for Node.js: {0}")]
     CurrentDirectory(#[source] io::Error),
     #[error(

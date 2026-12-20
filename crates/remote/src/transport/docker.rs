@@ -3,7 +3,6 @@ use anyhow::Result;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use collections::HashMap;
-use parking_lot::Mutex;
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
 use semver::Version as SemanticVersion;
 use std::collections::BTreeMap;
@@ -32,7 +31,7 @@ use rpc::proto::Envelope;
 use crate::{
     RemoteArch, RemoteClientDelegate, RemoteConnection, RemoteConnectionOptions, RemoteOs,
     RemotePlatform,
-    command::RemoteCommand,
+    command::{RemoteCommand, staged_launcher_args},
     remote_client::{CommandTemplate, Interactive},
     transport::parse_platform,
 };
@@ -59,7 +58,6 @@ pub struct DockerConnectionOptions {
 }
 
 pub(crate) struct DockerExecConnection {
-    proxy_process: Mutex<Option<u32>>,
     remote_dir_for_server: String,
     remote_binary_relpath: Option<Arc<RelPath>>,
     connection_options: DockerConnectionOptions,
@@ -75,7 +73,6 @@ impl DockerExecConnection {
         cx: &mut AsyncApp,
     ) -> Result<Self> {
         let mut this = Self {
-            proxy_process: Mutex::new(None),
             remote_dir_for_server: "/".to_string(),
             remote_binary_relpath: None,
             connection_options,
@@ -118,6 +115,18 @@ impl DockerExecConnection {
         );
 
         Ok(this)
+    }
+
+    fn remote_binary_path(&self) -> Result<String> {
+        let relative = self
+            .remote_binary_relpath
+            .as_ref()
+            .context("Remote binary path not set")?;
+        Ok(format!(
+            "{}/{}",
+            self.remote_dir_for_server.trim_end_matches('/'),
+            relative.display(PathStyle::Unix),
+        ))
     }
 
     fn docker_cli(&self) -> &str {
@@ -709,21 +718,6 @@ impl DockerExecConnection {
         }
         Ok(())
     }
-
-    fn kill_inner(&self) -> Result<()> {
-        if let Some(pid) = self.proxy_process.lock().take() {
-            if let Ok(_) = util::command::new_command("kill")
-                .arg(pid.to_string())
-                .spawn()
-            {
-                Ok(())
-            } else {
-                Err(anyhow::anyhow!("Failed to kill process"))
-            }
-        } else {
-            Ok(())
-        }
-    }
 }
 
 #[async_trait(?Send)]
@@ -741,13 +735,6 @@ impl RemoteConnection for DockerExecConnection {
         delegate: Arc<dyn RemoteClientDelegate>,
         cx: &mut AsyncApp,
     ) -> Task<Result<i32>> {
-        // We'll try connecting anew every time we open a devcontainer, so proactively try to kill any old connections.
-        if !self.has_been_killed() {
-            if let Err(e) = self.kill_inner() {
-                return Task::ready(Err(e));
-            };
-        }
-
         delegate.set_status(Some("Starting proxy"), cx);
 
         let Some(remote_binary_relpath) = self.remote_binary_relpath.clone() else {
@@ -797,9 +784,6 @@ impl RemoteConnection for DockerExecConnection {
             )));
         };
 
-        let mut proxy_process = self.proxy_process.lock();
-        *proxy_process = Some(child.id());
-
         cx.spawn(async move |cx| {
             super::handle_rpc_messages_over_child_process_stdio(
                 child,
@@ -836,11 +820,12 @@ impl RemoteConnection for DockerExecConnection {
     }
 
     async fn kill(&self) -> Result<()> {
-        self.kill_inner()
+        // Each client owns its own kill-on-drop docker exec process.
+        Ok(())
     }
 
     fn has_been_killed(&self) -> bool {
-        self.proxy_process.lock().is_none()
+        false
     }
 
     fn build_command(
@@ -911,39 +896,9 @@ impl RemoteConnection for DockerExecConnection {
         })
     }
 
-    fn build_stdio_command(
-        &self,
-        mut command: RemoteCommand,
-    ) -> Result<(CommandTemplate, Vec<u8>)> {
-        let remote_binary_relpath = self
-            .remote_binary_relpath
-            .as_ref()
-            .context("Remote binary path not set")?;
-        let mut env = self
-            .connection_options
-            .remote_env
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect::<HashMap<_, _>>();
-        env.extend(command.env);
-        command.env = env;
+    fn build_stdio_command(&self, command: RemoteCommand) -> Result<(CommandTemplate, Vec<u8>)> {
+        let mut command = self.prepare_remote_command(command);
         command.retain_valid_env();
-        if let Some(working_dir) = command.working_dir.take() {
-            let working_dir = RemotePathBuf::new(working_dir, self.path_style()).to_string();
-            command.working_dir = Some(match working_dir.strip_prefix("~/") {
-                Some(remainder) => format!(
-                    "{}/{}",
-                    self.remote_dir_for_server.trim_end_matches('/'),
-                    remainder.trim_start_matches('/')
-                ),
-                None => working_dir,
-            });
-        }
-        let remote_binary_path = format!(
-            "{}/{}",
-            self.remote_dir_for_server.trim_end_matches('/'),
-            remote_binary_relpath.display(PathStyle::Unix),
-        );
         let mut args = vec![
             String::from("exec"),
             String::from("-u"),
@@ -956,7 +911,7 @@ impl RemoteConnection for DockerExecConnection {
         args.extend([
             String::from("-i"),
             self.connection_options.container_id.clone(),
-            remote_binary_path,
+            self.remote_binary_path()?,
             String::from("exec"),
         ]);
         Ok((
@@ -967,6 +922,61 @@ impl RemoteConnection for DockerExecConnection {
             },
             command.encode()?,
         ))
+    }
+
+    fn prepare_remote_command(&self, mut command: RemoteCommand) -> RemoteCommand {
+        let mut env = self
+            .connection_options
+            .remote_env
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<HashMap<_, _>>();
+        env.extend(command.env);
+        command.env = env;
+        if let Some(working_dir) = command.working_dir.take() {
+            let working_dir = RemotePathBuf::new(working_dir, self.path_style()).to_string();
+            command.working_dir = Some(match working_dir.strip_prefix("~/") {
+                Some(remainder) => format!(
+                    "{}/{}",
+                    self.remote_dir_for_server.trim_end_matches('/'),
+                    remainder.trim_start_matches('/')
+                ),
+                None => working_dir,
+            });
+        }
+        command
+    }
+
+    fn build_staged_command(
+        &self,
+        working_dir: Option<String>,
+        socket_path: &str,
+        token: &str,
+        interactive: Interactive,
+    ) -> Result<CommandTemplate> {
+        let mut args = vec![
+            String::from("exec"),
+            String::from("-u"),
+            self.connection_options.remote_user.clone(),
+        ];
+        if let Some(working_dir) = working_dir {
+            args.extend([String::from("-w"), working_dir]);
+        }
+        args.extend([
+            String::from(match interactive {
+                Interactive::Yes => "-it",
+                Interactive::No => "-i",
+            }),
+            self.connection_options.container_id.clone(),
+            self.remote_binary_path()?,
+            String::from("exec"),
+        ]);
+        args.extend(staged_launcher_args(socket_path, token));
+        Ok(CommandTemplate {
+            program: self.docker_cli().to_string(),
+            args,
+            env: HashMap::default(),
+        })
     }
 
     fn build_forward_ports_command(
@@ -1178,6 +1188,15 @@ mod tests {
     }
 
     #[test]
+    fn disconnecting_a_workspace_keeps_the_shared_container_available() -> Result<()> {
+        let connection = connection(&[]);
+        assert!(!connection.has_been_killed());
+        smol::block_on(connection.kill())?;
+        assert!(!connection.has_been_killed());
+        Ok(())
+    }
+
+    #[test]
     fn test_build_stdio_command() -> Result<()> {
         let mut connection = connection(&[("API_KEY", "remote-secret"), ("NAME\0NUL", "dropped")]);
         let command = |env, working_dir: Option<&str>| RemoteCommand {
@@ -1241,6 +1260,50 @@ mod tests {
             assert_eq!(template.env, HashMap::default());
             assert_eq!(payload, expected_payload);
         }
+
+        let prepared =
+            connection.prepare_remote_command(command(HashMap::default(), Some("~/work")));
+        assert_eq!(
+            prepared.env,
+            HashMap::from_iter([
+                (String::from("API_KEY"), String::from("remote-secret")),
+                (String::from("NAME\0NUL"), String::from("dropped")),
+            ])
+        );
+        assert_eq!(prepared.working_dir.as_deref(), Some("/tmp/qmrzed/work"));
+
+        for (use_podman, expected_program, interactive, expected_tty_flag) in [
+            (false, "docker", Interactive::No, "-i"),
+            (true, "podman", Interactive::Yes, "-it"),
+        ] {
+            connection.connection_options.use_podman = use_podman;
+            let template = connection.build_staged_command(
+                Some(String::from("/tmp/qmrzed/work dir")),
+                "/tmp/qmrzed/state/exec.sock",
+                "0123abcd",
+                interactive,
+            )?;
+            assert_eq!(template.program, expected_program);
+            assert_eq!(
+                template.args,
+                [
+                    "exec",
+                    "-u",
+                    "user",
+                    "-w",
+                    "/tmp/qmrzed/work dir",
+                    expected_tty_flag,
+                    "container_id",
+                    "/tmp/qmrzed/.qmrzed_server/remote server",
+                    "exec",
+                    "--socket",
+                    "/tmp/qmrzed/state/exec.sock",
+                    "--token",
+                    "0123abcd",
+                ]
+            );
+            assert_eq!(template.env, HashMap::default());
+        }
         Ok(())
     }
 
@@ -1265,7 +1328,9 @@ mod tests {
         let remote_extension = remote_home.join("uploads").join("rust");
         let mut connection_options = connection(&[]).connection_options;
         connection_options.remote_user = "user:group".to_string();
-        let executor = BackgroundExecutor::new(Arc::new(gpui::TestDispatcher::new(0)));
+        let executor = gpui::TestDispatcher::new(0)
+            .foreground_executor()
+            .background_executor();
         let logged_calls = |docker_cli: &str| -> Result<Vec<Vec<String>>> {
             let mut calls = std::fs::read_dir(format!("{docker_cli}.calls"))?
                 .map(|entry| {
@@ -1443,7 +1508,6 @@ mod tests {
 
     fn connection(remote_env: &[(&str, &str)]) -> DockerExecConnection {
         DockerExecConnection {
-            proxy_process: Mutex::new(None),
             remote_dir_for_server: "/tmp/qmrzed".to_string(),
             remote_binary_relpath: None,
             connection_options: DockerConnectionOptions {

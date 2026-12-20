@@ -93,6 +93,9 @@ fn main() {
 
 // All macOS-specific imports grouped together
 #[cfg(target_os = "macos")]
+mod screenshot;
+
+#[cfg(target_os = "macos")]
 use {
     anyhow::{Context as _, Result},
     assets::Assets,
@@ -550,7 +553,7 @@ fn run_visual_test(
     cx.run_until_parked();
 
     // Capture the screenshot using direct texture capture
-    let screenshot = cx.capture_screenshot(window)?;
+    let screenshot = screenshot::capture(window, cx)?;
 
     // Get paths
     let baseline_path = get_baseline_path(test_name);

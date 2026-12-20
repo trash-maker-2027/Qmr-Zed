@@ -50,45 +50,6 @@ actions!(
     ]
 );
 
-pub fn checkout_branch(
-    workspace: &mut Workspace,
-    _: &zed_actions::git::CheckoutBranch,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    open(workspace, &zed_actions::git::Branch, window, cx);
-}
-
-pub fn switch(
-    workspace: &mut Workspace,
-    _: &zed_actions::git::Switch,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    open(workspace, &zed_actions::git::Branch, window, cx);
-}
-
-pub fn open(
-    workspace: &mut Workspace,
-    _: &zed_actions::git::Branch,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let workspace_handle = workspace.weak_handle();
-    let repository = workspace.project().read(cx).active_repository(cx);
-
-    workspace.toggle_modal(window, cx, |window, cx| {
-        BranchList::new(
-            workspace_handle,
-            repository,
-            BranchListStyle::Modal,
-            rems(34.),
-            window,
-            cx,
-        )
-    })
-}
-
 pub fn popover(
     workspace: WeakEntity<Workspace>,
     modal_style: bool,
@@ -1466,12 +1427,12 @@ impl PickerDelegate for BranchListDelegate {
                     .map(|(ix, branch)| StringMatchCandidate::new(ix, branch.name()))
                     .collect::<Vec<StringMatchCandidate>>();
                 let mut matches: Vec<Entry> = fuzzy_nucleo::match_strings_async(
-                    &candidates,
+                    Arc::new(candidates),
                     &query,
-                    fuzzy_nucleo::Case::Smart,
-                    fuzzy_nucleo::LengthPenalty::On,
-                    10000,
-                    &Default::default(),
+                    fuzzy_nucleo::StringMatchOptions {
+                        max_results: fuzzy_nucleo::MaxResults::limit::<10_000>(),
+                        ..Default::default()
+                    },
                     cx.background_executor().clone(),
                 )
                 .await

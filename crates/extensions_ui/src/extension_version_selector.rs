@@ -2,7 +2,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use extension::ExtensionMetadata;
-use extension_host::ExtensionStore;
 use fuzzy::{StringMatch, StringMatchCandidate, match_strings};
 use gpui::{App, DismissEvent, Entity, EventEmitter, Focusable, Task, WeakEntity, prelude::*};
 use picker::{Picker, PickerDelegate};
@@ -46,6 +45,7 @@ impl ExtensionVersionSelector {
 pub struct ExtensionVersionSelectorDelegate {
     selector: WeakEntity<ExtensionVersionSelector>,
     extension_versions: Vec<ExtensionMetadata>,
+    candidates: Arc<Vec<StringMatchCandidate>>,
     selected_index: usize,
     matches: Vec<StringMatch>,
 }
@@ -65,19 +65,27 @@ impl ExtensionVersionSelectorDelegate {
             }
         });
 
-        let matches = extension_versions
+        let candidates = extension_versions
             .iter()
-            .map(|extension| StringMatch {
+            .enumerate()
+            .map(|(index, extension)| {
+                StringMatchCandidate::new(index, &format!("v{}", extension.manifest.version))
+            })
+            .collect::<Vec<_>>();
+        let matches = candidates
+            .iter()
+            .map(|candidate| StringMatch {
                 candidate_id: 0,
                 score: 0.0,
                 positions: Default::default(),
-                string: format!("v{}", extension.manifest.version),
+                string: candidate.string.clone(),
             })
             .collect();
 
         Self {
             selector,
             extension_versions,
+            candidates: Arc::new(candidates),
             selected_index: 0,
             matches,
         }
@@ -119,39 +127,19 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         let background_executor = cx.background_executor().clone();
-        let candidates = self
-            .extension_versions
-            .iter()
-            .enumerate()
-            .map(|(id, extension)| {
-                StringMatchCandidate::new(id, &format!("v{}", extension.manifest.version))
-            })
-            .collect::<Vec<_>>();
+        let candidates = self.candidates.clone();
 
         cx.spawn_in(window, async move |this, cx| {
-            let matches = if query.is_empty() {
-                candidates
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, candidate)| StringMatch {
-                        candidate_id: index,
-                        string: candidate.string,
-                        positions: Vec::new(),
-                        score: 0.0,
-                    })
-                    .collect()
-            } else {
-                match_strings(
-                    &candidates,
-                    &query,
-                    false,
-                    true,
-                    100,
-                    &Default::default(),
-                    background_executor,
-                )
-                .await
-            };
+            let matches = match_strings(
+                candidates,
+                &query,
+                false,
+                true,
+                100,
+                Default::default(),
+                background_executor,
+            )
+            .await;
 
             this.update(cx, |this, _cx| {
                 this.delegate.matches = matches;
@@ -177,13 +165,17 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
             return;
         }
 
-        let extension_store = ExtensionStore::global(cx);
-        extension_store.update(cx, |store, cx| {
-            let extension_id = extension_version.id.clone();
-            let version = extension_version.manifest.version.clone();
-
-            store.install_extension(extension_id, version, cx);
-        });
+        let version = extension_version.manifest.version.clone();
+        crate::confirm_extension_install(
+            extension_version.id.clone(),
+            Some(&version),
+            window,
+            cx,
+            {
+                let version = version.clone();
+                move |store, id, cx| store.install_extension(id, version, cx)
+            },
+        );
     }
 
     fn dismissed(&mut self, _: &mut Window, cx: &mut Context<Picker<Self>>) {

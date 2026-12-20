@@ -138,12 +138,6 @@ pub struct Transaction {
     pub start: clock::Global,
 }
 
-impl Transaction {
-    pub fn merge_in(&mut self, other: Transaction) {
-        self.edit_ids.extend(other.edit_ids);
-    }
-}
-
 impl HistoryEntry {
     pub fn transaction_id(&self) -> TransactionId {
         self.transaction.id
@@ -1296,10 +1290,6 @@ impl Buffer {
                 Operation::Undo(undo) => &undo.version,
             })
         }
-    }
-
-    pub fn has_deferred_ops(&self) -> bool {
-        !self.deferred_ops.is_empty()
     }
 
     pub fn peek_undo_stack(&self) -> Option<&HistoryEntry> {
@@ -3670,14 +3660,6 @@ impl LineEnding {
     }
 
     pub fn normalize_arc(text: Arc<str>) -> Arc<str> {
-        if let Cow::Owned(replaced) = LINE_SEPARATORS_REGEX.replace_all(&text, "\n") {
-            replaced.into()
-        } else {
-            text
-        }
-    }
-
-    pub fn normalize_cow(text: Cow<str>) -> Cow<str> {
         if let Cow::Owned(replaced) = LINE_SEPARATORS_REGEX.replace_all(&text, "\n") {
             replaced.into()
         } else {

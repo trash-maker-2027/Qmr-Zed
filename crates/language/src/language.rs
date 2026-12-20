@@ -117,8 +117,9 @@ pub use tree_sitter::{Node, Parser, QueryCapture, Tree, TreeCursor};
 
 pub(crate) fn to_settings_soft_wrap(value: language_core::SoftWrap) -> settings::SoftWrap {
     match value {
-        language_core::SoftWrap::None => settings::SoftWrap::None,
-        language_core::SoftWrap::PreferLine => settings::SoftWrap::PreferLine,
+        language_core::SoftWrap::None | language_core::SoftWrap::PreferLine => {
+            settings::SoftWrap::None
+        }
         language_core::SoftWrap::EditorWidth => settings::SoftWrap::EditorWidth,
         language_core::SoftWrap::Bounded => settings::SoftWrap::Bounded,
     }
@@ -1122,7 +1123,7 @@ impl Language {
             let mut captures = cursor.captures(query, tree.root_node(), text.text_provider());
             let capture_refs = iter::from_fn(move || {
                 let (query_match, capture_index) = captures.next()?;
-                let capture = query_match.captures[*capture_index];
+                let capture = query_match.captures()[*capture_index];
                 Some((
                     capture.node.byte_range(),
                     HighlightCaptureRef {
@@ -1212,15 +1213,14 @@ impl Language {
             let grammar =
                 Arc::try_unwrap(grammar).map_err(|_| anyhow::anyhow!("cannot mutate grammar"))?;
             let language = grammar.parseable_language()?;
-            let mut pending = queries.pending();
-            executor
-                .scoped(|scope| {
-                    for query in &mut pending {
-                        let language = &language;
-                        scope.spawn(async move { query.compile(language) });
-                    }
+            let tasks = queries.into_pending().into_iter().map(|mut query| {
+                let language = language.clone();
+                executor.spawn(async move {
+                    query.compile(&language);
+                    query
                 })
-                .await;
+            });
+            let pending = futures::future::join_all(tasks).await;
             let grammar = grammar.with_pending_queries(pending, &mut self.config)?;
             self.grammar = Some(Arc::new(grammar));
         }
@@ -1285,10 +1285,6 @@ impl LanguageScope {
 
     pub fn language_name(&self) -> LanguageName {
         self.language.config.name.clone()
-    }
-
-    pub fn collapsed_placeholder(&self) -> &str {
-        self.language.config.collapsed_placeholder.as_ref()
     }
 
     /// Returns line prefix that is inserted in e.g. line continuations or

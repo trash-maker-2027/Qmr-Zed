@@ -30,7 +30,7 @@
 //! ```
 
 use crate::{
-    command::RemoteCommand,
+    command::{RemoteCommand, staged_launcher_args},
     remote_client::{
         ChannelClient, CommandTemplate, Interactive, RemoteClientDelegate, RemoteConnection,
         RemoteConnectionOptions,
@@ -277,6 +277,48 @@ impl RemoteConnection for MockRemoteConnection {
         stdio_bootstrap_command(command)
     }
 
+    fn build_staged_command(
+        &self,
+        working_dir: Option<String>,
+        socket_path: &str,
+        token: &str,
+        interactive: Interactive,
+    ) -> Result<CommandTemplate> {
+        #[cfg(unix)]
+        let (program, mut args) = (
+            String::from("/bin/sh"),
+            vec![
+                String::from("-c"),
+                String::from("exit 0"),
+                String::from("mock"),
+            ],
+        );
+        #[cfg(not(unix))]
+        let (program, mut args) = (
+            String::from("cmd.exe"),
+            vec![
+                String::from("/C"),
+                String::from("exit"),
+                String::from("0"),
+                String::from("mock"),
+            ],
+        );
+        args.push(String::from(match interactive {
+            Interactive::Yes => "-t",
+            Interactive::No => "-T",
+        }));
+        if let Some(working_dir) = working_dir {
+            args.extend([String::from("-w"), working_dir]);
+        }
+        args.extend([String::from("remote-server"), String::from("exec")]);
+        args.extend(staged_launcher_args(socket_path, token));
+        Ok(CommandTemplate {
+            program,
+            args,
+            env: HashMap::default(),
+        })
+    }
+
     fn build_forward_ports_command(
         &self,
         forwards: Vec<(u16, String, u16)>,
@@ -354,6 +396,10 @@ impl RemoteConnection for MockRemoteConnection {
                         let Some(mut server_to_client) = server_to_client else {
                             return Ok(1)
                         };
+                        // The mock represents a Linux server, even in Windows tests.
+                        if let Some(rpc::proto::envelope::Payload::RemoteStarted(started)) = &mut server_to_client.payload {
+                            started.supports_staged_commands = true;
+                        }
                         if let Some(interceptors) = &message_interceptors {
                             (interceptors.server_to_client)(&mut server_to_client);
                         }

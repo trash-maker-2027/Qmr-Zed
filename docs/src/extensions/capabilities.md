@@ -1,28 +1,28 @@
 ---
 title: Extension Capabilities
-description: "Restrict extension capabilities and review individual requests for network access or external tools."
+description: "Restrict extension capabilities and review permissions when installing a version."
 ---
 
 # Extension Capabilities
 
 QMR Zed supports the upstream Zed extension API's capability declarations.
-A capability limits what an extension can request. It does not give the
-extension permission to access the network in the background.
 
-## One-time approvals
+## Approval for each marketplace version
 
-The host asks before an extension uses its HTTP, release lookup or download
-APIs, performs a managed npm operation, or starts an external program.
-The first npm request can also require a separate Node.js version check, even
-when reading a local package's metadata. A version manager can download a
-runtime when invoked with `--version`. Refusing that check stops the request.
+**Trust and Install** allows the selected extension version to make HTTP
+requests, look up GitHub releases, download files, use managed npm and run
+external programs across local projects. The approval survives restarts.
+Updates and version changes require a new confirmation. Uninstalling removes
+the approval. The editor also checks the installed WebAssembly module against
+the SHA-256 digest saved at installation. Replacing the module does not transfer
+approval, even when the version number stays the same. Development extensions,
+remote hosts and installations without a matching approval still ask for
+individual operations.
 
-Declining a request prevents that operation. An earlier approval, including
-a saved approval from an older build, doesn't authorize the next request.
-
-These checks apply to operations performed through the editor. An external
-program can access the network independently once it starts. Only approve
-commands you trust. See [Privacy and network access](../privacy.md).
+Download host and path rules, extension work directory boundaries, command
+and package restrictions, and explicit resource denials still apply. General
+HTTP requests aren't limited by the `download_file` rules. Only install
+extensions you trust. See [Privacy and network access](../privacy.md).
 
 ## Restricting capabilities
 

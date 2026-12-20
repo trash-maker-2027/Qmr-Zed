@@ -10,7 +10,7 @@ API. It doesn't provide a separate online catalog. You can use an installed
 extension without opening the marketplace.
 
 - [Installing and updating extensions](./extensions/installing-extensions.md)
-- [Capabilities and one-time approvals](./extensions/capabilities.md)
+- [Capabilities and installation approvals](./extensions/capabilities.md)
 - [Developing an extension](./extensions/developing-extensions.md)
   - [Icon themes](./extensions/icon-themes.md)
   - [Language extensions](./extensions/languages.md)

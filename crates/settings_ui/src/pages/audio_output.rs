@@ -1,145 +1,95 @@
-use audio::{AudioDeviceInfo, AvailableAudioDevices};
+use audio::AvailableAudioDevices;
 use cpal::DeviceId;
-use gpui::{AnyElement, App, ElementId, ReadGlobal, SharedString, Window};
-use settings::{AudioOutputDeviceName, SettingsStore};
-use std::str::FromStr;
-use ui::{ContextMenu, DropdownMenu, DropdownStyle, FluentBuilder, IconPosition, IntoElement};
-use util::ResultExt;
+use gpui::{AnyElement, App, SharedString, Window};
+use settings::AudioOutputDeviceName;
+use ui::{ContextMenu, FluentBuilder, IconPosition, IntoElement, PopoverMenu, PopoverMenuHandle};
+use util::ResultExt as _;
 
-use crate::{SettingField, SettingsFieldMetadata, SettingsUiFile, update_settings_file};
+use crate::{
+    FieldControl, SettingsFieldMetadata, render_picker_trigger_button, wire_picker_trigger_a11y,
+};
 
-const SYSTEM_DEFAULT: &str = "System Default";
-
-pub(crate) fn get_current_device(
-    current_id: Option<&DeviceId>,
-    devices: &[AudioDeviceInfo],
-) -> Option<AudioDeviceInfo> {
-    let Some(current_id) = current_id else {
-        return None;
-    };
-    devices
-        .iter()
-        .find(|device| &device.id == current_id)
-        .cloned()
-}
-
-pub(crate) fn render_audio_device_dropdown<F>(
-    dropdown_id: impl Into<ElementId>,
-    current_device_id: Option<DeviceId>,
-    on_select: F,
-    aria_label: Option<SharedString>,
-    aria_description: Option<SharedString>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement
-where
-    F: Fn(Option<DeviceId>, &mut Window, &mut App) + Clone + 'static,
-{
-    audio::ensure_devices_initialized(cx);
-    let devices = cx.global::<AvailableAudioDevices>().0.clone();
-    let current_device = get_current_device(current_device_id.as_ref(), &devices);
-
-    let menu = ContextMenu::build(window, cx, {
-        let current_device = current_device.clone();
-        move |mut menu, _, _cx| {
-            let is_system_default = current_device.is_none();
-            menu = menu.toggleable_entry(
-                SYSTEM_DEFAULT,
-                is_system_default,
-                IconPosition::Start,
-                None,
-                {
-                    let on_select = on_select.clone();
-                    move |window, cx| {
-                        on_select(None, window, cx);
-                    }
-                },
-            );
-
-            for device in &devices {
-                let is_current = current_device
-                    .as_ref()
-                    .map(|info| info.id == device.id)
-                    .unwrap_or(false);
-                let device_id = device.id.clone();
-
-                menu = menu.toggleable_entry(
-                    device.to_string(),
-                    is_current,
-                    IconPosition::Start,
-                    None,
-                    {
-                        let on_select = on_select.clone();
-                        move |window, cx| {
-                            on_select(Some(device_id.clone()), window, cx);
-                        }
-                    },
-                );
-            }
-            menu
-        }
-    });
-
-    DropdownMenu::new(
-        dropdown_id,
-        current_device
-            .map(|info| info.desc.name().to_string())
-            .unwrap_or(SYSTEM_DEFAULT.to_string()),
-        menu,
-    )
-    .style(DropdownStyle::Outlined)
-    .full_width(true)
-    .when_some(aria_label, |this, label| this.aria_label(label))
-    .when_some(aria_description, |this, description| {
-        this.aria_description(description)
-    })
-    .into_any_element()
-}
-
-fn render_settings_audio_device_dropdown<T: AsRef<Option<String>> + From<Option<String>> + Send>(
-    field: SettingField<T>,
-    file: SettingsUiFile,
-    title: &'static str,
-    description: &'static str,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let (_, current_value): (_, Option<&T>) =
-        SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
-    let current_device_id =
-        current_value.and_then(|x| x.as_ref().clone().and_then(|x| DeviceId::from_str(&x).ok()));
-
-    render_audio_device_dropdown(
-        "output-audio-device-dropdown",
-        current_device_id,
-        move |device_id, window, cx| {
-            let value: Option<T> = device_id.map(|id| T::from(Some(id.to_string())));
-            update_settings_file(
-                file.clone(),
-                field.json_path,
-                window,
-                cx,
-                move |settings, app| {
-                    (field.write)(settings, value, app);
-                },
-            )
-            .log_err();
-        },
-        Some(SharedString::new_static(title)),
-        (!description.is_empty()).then(|| SharedString::new_static(description)),
-        window,
-        cx,
-    )
-}
-
-pub fn render_output_audio_device_dropdown(
-    field: SettingField<AudioOutputDeviceName>,
-    file: SettingsUiFile,
+pub(crate) fn render_output_audio_device_dropdown(
+    field: FieldControl<AudioOutputDeviceName>,
     _metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    render_settings_audio_device_dropdown(field, file, title, description, window, cx)
+    audio::ensure_devices_initialized(cx);
+    let configured = field.value.and_then(|device| device.0);
+    let current_id = configured
+        .as_deref()
+        .and_then(|id| id.parse::<DeviceId>().ok());
+    let current = cx
+        .global::<AvailableAudioDevices>()
+        .0
+        .iter()
+        .find(|device| Some(&device.id) == current_id.as_ref());
+    let label = match current {
+        Some(device) => SharedString::from(device.desc.name().to_string()),
+        None if configured.is_some() => i18n::text("Unavailable (using system default)", cx),
+        None => i18n::text("System Default", cx),
+    };
+    let handle = PopoverMenuHandle::default();
+    PopoverMenu::new("output-audio-device-dropdown")
+        .trigger(wire_picker_trigger_a11y(
+            render_picker_trigger_button("audio-device".into(), label)
+                .aria_label(title)
+                .when(!description.is_empty(), |button| {
+                    button.aria_description(description)
+                }),
+            handle.clone(),
+        ))
+        .menu(move |window, cx| {
+            let current_id = current_id.clone();
+            let on_change = field.on_change.clone();
+            let menu = ContextMenu::build_persistent(window, cx, move |menu, _, cx| {
+                let devices = &cx.global::<AvailableAudioDevices>().0;
+                let mut menu = menu.keep_open_on_confirm(false).toggleable_entry(
+                    i18n::text("System Default", cx),
+                    !devices
+                        .iter()
+                        .any(|device| Some(&device.id) == current_id.as_ref()),
+                    IconPosition::Start,
+                    None,
+                    {
+                        let on_change = on_change.clone();
+                        move |window, cx| on_change(None, window, cx)
+                    },
+                );
+                for device in devices {
+                    let on_change = on_change.clone();
+                    let id = device.id.to_string();
+                    menu = menu.toggleable_entry(
+                        device.to_string(),
+                        Some(&device.id) == current_id.as_ref(),
+                        IconPosition::Start,
+                        None,
+                        move |window, cx| {
+                            on_change(Some(AudioOutputDeviceName(Some(id.clone()))), window, cx)
+                        },
+                    );
+                }
+                menu
+            });
+            let devices = audio::refresh_audio_devices(cx);
+            menu.update(cx, |_, cx| {
+                cx.spawn_in(window, async move |menu, cx| {
+                    devices.await;
+                    if let Some(menu) = menu.upgrade() {
+                        menu.update_in(cx, |menu, window, cx| {
+                            menu.rebuild(window, cx);
+                            menu.select_toggled_or_first(window, cx);
+                        })
+                        .log_err();
+                    }
+                })
+                .detach();
+            });
+            Some(menu)
+        })
+        .with_handle(handle)
+        .into_any_element()
 }

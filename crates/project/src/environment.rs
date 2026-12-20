@@ -206,7 +206,7 @@ impl ProjectEnvironment {
         self.local_environments
             .entry((shell.clone(), abs_path.clone()))
             .or_insert_with(|| {
-                let load_direnv = ProjectSettings::get_global(cx).load_direnv.clone();
+                let load_direnv = ProjectSettings::get_global(cx).load_direnv;
                 let shell = shell.clone();
                 let tx = self.environment_error_messages_tx.clone();
                 cx.spawn(async move |cx| {

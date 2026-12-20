@@ -85,7 +85,7 @@ impl settings::Settings for TerminalSettings {
                 FontFallbacks::from_fonts(
                     fallbacks
                         .into_iter()
-                        .map(|family| family.0.to_string())
+                        .map(|family| family.into_gpui().to_string())
                         .collect(),
                 )
             }),
@@ -104,7 +104,10 @@ impl settings::Settings for TerminalSettings {
             scroll_multiplier: user_content.scroll_multiplier.unwrap(),
             max_scroll_history_lines: user_content.max_scroll_history_lines,
             toolbar: Toolbar {
-                breadcrumbs: user_content.toolbar.unwrap().breadcrumbs.unwrap(),
+                breadcrumbs: user_content
+                    .toolbar
+                    .and_then(|toolbar| toolbar.breadcrumbs)
+                    .unwrap_or(false),
             },
             scrollbar: ScrollbarSettings {
                 show: user_content.scrollbar.unwrap().show,
