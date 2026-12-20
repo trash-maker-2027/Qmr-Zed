@@ -41,6 +41,11 @@ extend-exclude = [
 
 [default]
 extend-ignore-re = [
+    # Upstream reviews use abbreviated commit IDs.
+    '`[0-9a-f]{10}`',
+    # Win32 constant and the installer's Extensible Data Notation association.
+    "ERROR_FILENAME_EXCED_RANGE",
+    'TextFileAssociation\("edn",',
     # PNG is a file format, not a typo
     "PNG",
     'cl\[ist]',
