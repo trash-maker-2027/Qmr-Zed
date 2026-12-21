@@ -579,15 +579,8 @@ impl LocalLspStore {
             #[cfg(any(test, feature = "test-support"))]
             let lsp_store = self.weak.clone();
             let pending_workspace_folders = pending_workspace_folders.clone();
-            let source = delegate.status_source_id();
             async move |cx| {
                 let binary = binary.await?;
-                // Explicit paths bypass extension command lookup, and project settings can
-                // replace arguments. Authorize the actual command once on every launch.
-                adapter
-                    .adapter
-                    .authorize_server_start(&binary, source)
-                    .await?;
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(server) = lsp_store
                     .update(&mut cx.clone(), |this, cx| {

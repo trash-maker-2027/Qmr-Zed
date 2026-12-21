@@ -123,7 +123,7 @@ impl HeadlessExtensionStore {
                     && requested.iter().all(|id| valid_cache_id(id)),
                 "invalid remote extension list"
             );
-            // Rediscover only our own installs on an explicit sync. This also
+            // Only reconcile installs owned by this workspace cache. This also
             // retries any removals that failed in a previous server process.
             let cached = cached_extensions(&fs, &root).await?;
             let to_remove = store.read_with(cx, |store, _| {
@@ -291,7 +291,7 @@ impl HeadlessExtensionStore {
         let mut wasm_extension: Option<Arc<dyn Extension>> = None;
         if manifest.allow_remote_load() {
             wasm_extension = Some(Arc::new(
-                WasmExtension::load(&load_dir, &manifest, None, wasm_host, cx).await?,
+                WasmExtension::load(&load_dir, &manifest, wasm_host, cx).await?,
             ));
 
             for (language_server_id, language_server_config) in &manifest.language_servers {

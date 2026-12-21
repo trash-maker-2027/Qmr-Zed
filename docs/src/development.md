@@ -26,7 +26,7 @@ To work on the UI framework, follow the [two-repository workflow](https://github
 - [`language`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/language) drives `editor`'s understanding of language - from providing a list of symbols to the syntax map.
 - [`remote`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/remote) connects to a matching [`remote_server`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/remote_server) over SSH, WSL or container transports.
 - [`rpc`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/rpc) and [`proto`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/proto) provide the remote project protocol. Keep existing field numbers stable.
-- [`extension_host`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/extension_host) loads compatible extensions. The marketplace, manual sync and per-version approvals are described in [Privacy and network access](./privacy.md).
+- [`extension_host`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/extension_host) loads compatible extensions. Automatic installation, remote sync and extension permissions are described in [Privacy and network access](./privacy.md).
 - [`theme`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/theme) defines the theme system and provides a default theme.
 - [`ui`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/ui) is a collection of UI components and common patterns used throughout QMR Zed.
 - [`cli`](https://github.com/trash-maker-2027/Qmr-Zed/tree/dev/crates/cli) is the CLI crate which invokes the `qmrzed` binary.

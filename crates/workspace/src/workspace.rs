@@ -6458,13 +6458,13 @@ impl Workspace {
         self.database_id
     }
 
-    pub fn remote_extension_cache_id(
+    pub fn remote_extension_cache_id_provider(
         &self,
         cx: &App,
-    ) -> impl Future<Output = Result<[u8; 16]>> + use<> {
+    ) -> impl AsyncFn() -> Result<[u8; 16]> + use<> {
         let db = WorkspaceDb::global(cx);
         let workspace_id = self.database_id;
-        async move {
+        async move || {
             let id = workspace_id.context("remote workspace is not saved")?;
             let cache_id = db
                 .remote_extension_cache_id(id)
@@ -11043,7 +11043,7 @@ mod tests {
             type Key = ();
             type Context = ();
             type CommandKind = managed_resources::NpmCommandKind;
-            fn context(_: &ExecutionBillRoot, _: &mut App) -> Task<Result<Rc<()>>> {
+            fn context(_: &mut App) -> Task<Result<Rc<()>>> {
                 Task::ready(Ok(Rc::new(())))
             }
             fn id(_: &()) -> ResourceId {
@@ -11351,8 +11351,8 @@ mod tests {
 
         let mut first = request("eslint", cx);
         cx.run_until_parked();
-        assert!(cx.debug_bounds("Allow Always").is_none());
-        assert!(cx.debug_bounds("Deny Always").is_none());
+        assert!(cx.debug_bounds("Allow Always").is_some());
+        assert!(cx.debug_bounds("Deny Always").is_some());
         assert!(cx.debug_bounds("Resource approval host").is_none());
         let notification_ids = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
         assert_eq!(notification_ids.len(), 1);

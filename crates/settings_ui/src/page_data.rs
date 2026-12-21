@@ -419,7 +419,7 @@ fn general_page(cx: &App, os: &str) -> SettingsPage {
             SettingsPageItem::SectionHeader("Security"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Trust All Projects By Default",
-                description: "Trust all projects without asking. This allows project settings to take effect and language servers to start. Extensions still need permission to access the network.",
+                description: "Trust all projects without asking. This allows project settings to take effect and language servers to start.",
                 field: Box::new(SettingField {
                     json_path: Some("session.trust_all_worktrees"),
                     pick: |settings_content| {
@@ -585,7 +585,7 @@ fn general_page(cx: &App, os: &str) -> SettingsPage {
         ]
     }
 
-    fn extensions_section() -> [SettingsPageItem; 3] {
+    fn extensions_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Extensions"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -602,8 +602,20 @@ fn general_page(cx: &App, os: &str) -> SettingsPage {
                 files: USER,
             }),
             json_setting(
+                "Auto-Install Extensions",
+                "Choose which extensions to install at startup. HTML is enabled by default.",
+                USER,
+                "auto_install_extensions",
+            ),
+            json_setting(
+                "Auto-Update Extensions",
+                "Set an extension ID to false to skip automatic updates for that extension at startup.",
+                USER,
+                "auto_update_extensions",
+            ),
+            json_setting(
                 "Extension Capabilities",
-                "Limit which capabilities extensions can use. This does not replace runtime permission checks.",
+                "Limit the commands, file downloads and npm packages that extensions can use.",
                 USER,
                 "granted_extension_capabilities",
             ),

@@ -4096,7 +4096,13 @@ mod tests {
         let user_schema_str = serde_json::to_string(&user_schema).unwrap();
         let project_schema_str = serde_json::to_string(&project_schema).unwrap();
 
-        for user_only in ["vim_mode", "auto_update", "update_channel"] {
+        for user_only in [
+            "vim_mode",
+            "auto_update",
+            "update_channel",
+            "auto_install_extensions",
+            "auto_update_extensions",
+        ] {
             let key = format!("\"{user_only}\"");
             assert!(user_schema_str.contains(&key), "{user_only}");
             assert!(!project_schema_str.contains(&key), "{user_only}");
@@ -4113,8 +4119,6 @@ mod tests {
             "prevent_sharing_in_public_channels",
             "show_call_status_icon",
             "include_channels",
-            "auto_install_extensions",
-            "auto_update_extensions",
             "extension_ids",
         ] {
             let key = format!("\"{obsolete}\"");

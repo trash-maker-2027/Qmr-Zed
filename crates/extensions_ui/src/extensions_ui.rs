@@ -29,7 +29,7 @@ use strum::IntoEnumIterator as _;
 use theme_settings::ThemeSettings;
 use ui::{
     Banner, CommonAnimationExt, ContextMenu, ListItem, ListItemSpacing, ScrollableHandle,
-    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
+    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple,
     WithScrollbar, prelude::*,
 };
 use util::ResultExt;
@@ -100,37 +100,43 @@ fn update_rebuild_dev_extension_visibility(store: &Entity<ExtensionStore>, cx: &
     });
 }
 
-fn confirm_extension_install(
-    extension_id: Arc<str>,
-    version: Option<&str>,
-    window: &mut Window,
-    cx: &mut App,
-    install: impl FnOnce(&mut ExtensionStore, Arc<str>, &mut Context<ExtensionStore>) + 'static,
-) {
-    let extension = match version {
-        Some(version) => format!("{extension_id} v{version}"),
-        None => extension_id.to_string(),
-    };
-    let title = i18n::format(
-        "Install and trust {extension}?",
-        &[("extension", &extension)],
-        cx,
-    );
-    let prompt = window.prompt(
-        gpui::PromptLevel::Warning,
-        &title,
-        Some(i18n::static_text("Allow this version to access the network, download files, use npm, and run external programs without further prompts. This applies across projects and restarts. Updates require new approval.", cx)),
-        &[i18n::static_text("Trust and Install", cx), i18n::static_text("Cancel", cx)],
-        cx,
-    );
-    cx.spawn(async move |cx| {
-        if prompt.await == Ok(0) {
-            cx.update(|cx| {
-                ExtensionStore::global(cx).update(cx, |store, cx| install(store, extension_id, cx));
+#[cfg(test)]
+fn init_test(cx: &mut gpui::TestAppContext) -> Arc<workspace::AppState> {
+    use extension::ExtensionHostProxy;
+    use settings::SettingsStore;
+    use workspace::AppState;
+
+    cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        // The extension store watches this directory, and watching a missing
+        // path falls back to polling on a timer that these tests never reach.
+        let installed_dir = paths::extensions_dir().join("installed");
+        cx.foreground_executor()
+            .block_on(app_state.fs.create_dir(&installed_dir))
+            .expect("create the watched directory in the fake filesystem");
+        AppState::set_global(app_state.clone(), cx);
+        cx.set_global(db::AppDatabase::test_new());
+        release_channel::init(semver::Version::new(0, 0, 0), cx);
+        extension::init(cx);
+        cx.set_http_client(http_client::FakeHttpClient::with_404_response());
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .extension
+                    .auto_install_extensions
+                    .insert("html".into(), false);
             });
-        }
+        });
+        extension_host::init(
+            Arc::new(ExtensionHostProxy::new()),
+            app_state.fs.clone(),
+            app_state.managed_resources.clone(),
+            cx,
+        );
+        editor::init(cx);
+        crate::init(cx);
+        app_state
     })
-    .detach();
 }
 
 pub fn init(cx: &mut App) {
@@ -142,7 +148,16 @@ pub fn init(cx: &mut App) {
     .detach();
     extension_suggestions::init(cx);
 
-    cx.observe_new(move |workspace: &mut Workspace, window, _cx| {
+    cx.observe_new(move |workspace: &mut Workspace, window, cx| {
+        // A setup connection has no persistent workspace and must not receive extensions.
+        if workspace.database_id().is_some()
+            && let Some(client) = workspace.project().read(cx).remote_client()
+        {
+            let cache_id = workspace.remote_extension_cache_id_provider(cx);
+            store.update(cx, |store, cx| {
+                store.register_remote_client(&client, cache_id, cx)
+            });
+        }
         if window.is_none() {
             return;
         }
@@ -168,9 +183,11 @@ pub fn init(cx: &mut App) {
 
                     if let Some(existing) = existing {
                         existing.update(cx, |extensions_page, cx| {
-                            // Deep links can reuse an online page. Don't send a caller-supplied
-                            // query until the user explicitly selects the marketplace again.
-                            extensions_page.set_filter(ExtensionFilter::Installed, cx);
+                            if (action.id.is_some() || provides_filter.is_some())
+                                && extensions_page.filter == ExtensionFilter::Installed
+                            {
+                                extensions_page.set_filter(ExtensionFilter::All, cx);
+                            }
                             if provides_filter.is_some() {
                                 extensions_page.change_provides_filter(provides_filter, cx);
                             }
@@ -425,7 +442,7 @@ impl ExtensionsPage {
                 provider_registry,
                 list: scroll_handle,
                 fetch_state: ExtensionFetchState::Idle,
-                filter: ExtensionFilter::Installed,
+                filter: ExtensionFilter::All,
                 installed_search_results: Vec::new(),
                 remote_extensions: Vec::new(),
                 displayed_extensions: Vec::new(),
@@ -437,6 +454,7 @@ impl ExtensionsPage {
                 query_editor,
             };
             this.update_local_search_results(cx);
+            this.fetch_extensions(FetchDebounce::Immediate, cx);
             this
         })
     }
@@ -1173,51 +1191,6 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
     }
 }
 
-impl ExtensionsPage {
-    fn remote_sync_button(&self, cx: &mut Context<Self>) -> Option<Button> {
-        let workspace = self.workspace.upgrade()?;
-        let client = workspace.read(cx).project().read(cx).remote_client()?;
-        let syncing = self
-            .extension_store
-            .read(cx)
-            .is_syncing_to_remote(client.entity_id());
-        Some(
-            Button::localized("sync-extensions-to-remote", if syncing { "Syncing…" } else { "Sync to Remote" })
-                .style(ButtonStyle::Outlined)
-                .size(ButtonSize::Medium)
-                .disabled(syncing)
-                .tooltip(Tooltip::localized_text("Send the installed language extensions, including development extensions, to this remote project."))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(workspace) = this.workspace.upgrade() else { return };
-                    let cache_id = workspace.read(cx).remote_extension_cache_id(cx);
-                    let sync = this.extension_store.update(cx, |store, cx| {
-                        store.sync_to_remote_workspace(&client, cache_id, cx)
-                    });
-                    let workspace = this.workspace.clone();
-                    cx.spawn(async move |_, cx| {
-                        let result = sync.await;
-                        workspace.update(cx, |workspace, cx| match result {
-                            Ok(()) => {
-                                struct RemoteSyncComplete;
-                                workspace.show_toast(
-                                    workspace::Toast::new(
-                                        workspace::notifications::NotificationId::unique::<RemoteSyncComplete>(),
-                                        i18n::static_text("Extensions synced to the remote project.", cx),
-                                    ),
-                                    cx,
-                                );
-                            }
-                            Err(error) => workspace.show_error(
-                                i18n::format("Could not sync extensions: {error}", &[("error", &error.to_string())], cx).to_string(),
-                                cx,
-                            ),
-                        }).ok();
-                    }).detach();
-                })),
-        )
-    }
-}
-
 impl Render for ExtensionsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
@@ -1235,9 +1208,6 @@ impl Render for ExtensionsPage {
                             .gap_1p5()
                             .justify_between()
                             .child(Headline::localized("Extensions").size(HeadlineSize::Large))
-                        .child(
-                            h_flex().gap_2()
-                            .children(self.remote_sync_button(cx))
                             .child(
                                 Button::localized("install-dev-extension", "Install Dev Extension")
                                     .style(ButtonStyle::Outlined)
@@ -1246,7 +1216,6 @@ impl Render for ExtensionsPage {
                                         window.dispatch_action(Box::new(InstallDevExtension), cx)
                                     }),
                             ),
-                        ),
                     )
                     .child(
                         h_flex()
@@ -1392,5 +1361,73 @@ impl Item for ExtensionsPage {
 
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(workspace::item::ItemEvent)) {
         f(*event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client::proto;
+    use gpui::TestAppContext;
+    use remote::{RemoteClient, RemoteClientEvent};
+    use workspace::WorkspaceDb;
+
+    #[gpui::test]
+    async fn remote_workspace_starts_sync_without_opening_extensions(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let db = cx.update(|cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.expect("save remote workspace");
+        server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        let (options, server, _) = RemoteClient::fake_server(cx, server_cx);
+        let requests = server_cx.new(|_| Vec::<proto::SyncExtensions>::new());
+        server.add_request_handler::<proto::Ping, _, _, _>(requests.downgrade(), |_, _, _| async {
+            Ok(proto::Ack {})
+        });
+        server.add_request_handler::<proto::SyncExtensions, _, _, _>(
+            requests.downgrade(),
+            |requests, envelope, mut cx| async move {
+                requests.update(&mut cx, |requests, _| requests.push(envelope.payload));
+                Ok(proto::SyncExtensionsResponse::default())
+            },
+        );
+        let client = RemoteClient::connect_mock(options, cx).await;
+        let project = cx.update(|cx| {
+            project::Project::remote(
+                client.clone(),
+                app_state.managed_resources.clone(),
+                app_state.languages.clone(),
+                app_state.fs.clone(),
+                false,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(extension_host::RELOAD_DEBOUNCE_DURATION);
+        cx.run_until_parked();
+        assert!(requests.read_with(server_cx, |requests, _| requests.is_empty()));
+
+        let (_workspace, _) = cx.add_window_view(|window, cx| {
+            Workspace::new(Some(workspace_id), project, app_state, window, cx)
+        });
+        cx.run_until_parked();
+        let key = requests.read_with(server_cx, |requests, _| {
+            assert_eq!(requests.len(), 1);
+            requests
+                .first()
+                .expect("initial sync")
+                .workspace_cache_id
+                .clone()
+        });
+        assert_eq!(key.len(), 16);
+        client.update(cx, |_, cx| cx.emit(RemoteClientEvent::Reconnected));
+        cx.run_until_parked();
+        requests.read_with(server_cx, |requests, _| {
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests.last().expect("resync").workspace_cache_id, key);
+        });
     }
 }

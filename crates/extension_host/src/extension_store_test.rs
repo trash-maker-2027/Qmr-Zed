@@ -1,12 +1,13 @@
 use crate::{
     Event, ExtensionIndex, ExtensionIndexEntry, ExtensionIndexLanguageEntry,
     ExtensionIndexThemeEntry, ExtensionManifest, ExtensionStore, GrammarManifestEntry,
-    RELOAD_DEBOUNCE_DURATION, REMOTE_SYNC_TIMEOUT, SchemaVersion,
+    MAX_REMOTE_SYNC_ATTEMPTS, MAX_REMOTE_SYNC_RETRY_DELAY, RELOAD_DEBOUNCE_DURATION,
+    REMOTE_SYNC_TIMEOUT, SchemaVersion,
     headless_host::{
         ExtensionVersion, HeadlessExtensionStore, LoadedExtension, STALE_UPLOAD_TTL,
         hash_directory_contents, remove_stale_uploads,
     },
-    load_plugin_queries,
+    load_plugin_queries, remote_sync_retry_delay,
 };
 use async_compression::futures::bufread::GzipEncoder;
 use async_trait::async_trait;
@@ -45,12 +46,12 @@ use theme::ThemeRegistry;
 use util::{rel_path::rel_path_buf, test::TempTree};
 
 impl ExtensionStore {
-    fn sync_to_remote(
+    fn register_test_client(
         &mut self,
         client: &Entity<RemoteClient>,
         cx: &mut gpui::Context<Self>,
-    ) -> crate::RemoteSyncTask {
-        self.sync_to_remote_workspace(client, async { Ok([1; 16]) }, cx)
+    ) {
+        self.register_remote_client(client, async || Ok([1; 16]), cx);
     }
 }
 
@@ -348,15 +349,239 @@ async fn directory_metadata_changes_do_not_restart_an_unchanged_extension(cx: &m
     ));
 }
 
+fn registry_version(id: &str, version: &str) -> serde_json::Value {
+    json!({
+        "id": id, "name": id, "version": version, "schema_version": 1,
+        "authors": [], "repository": "https://example.com", "provides": ["languages"],
+        "published_at": "2026-01-01T00:00:00Z", "download_count": 1
+    })
+}
+
 #[gpui::test]
-async fn marketplace_approval_is_saved_for_one_installed_version(cx: &mut TestAppContext) {
+async fn startup_installs_missing_extensions_and_honors_opt_outs(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, _) = create_extension_store(cx);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    store.read_with(cx, |store, _| {
+        store.http_client.as_fake().replace_handler({
+            let requests = requests.clone();
+            move |_, request| {
+                let uri = request.uri();
+                assert_eq!(uri.host(), Some("api.zed.dev"));
+                assert!(!request.headers().contains_key("authorization"));
+                assert!(!request.headers().contains_key("cookie"));
+                requests.lock().push(uri.path().to_owned());
+                async { Ok(Response::builder().status(503).body("offline".into())?) }
+            }
+        });
+    });
+    store
+        .update(cx, |store, cx| store.update_extensions_on_startup(cx))
+        .await
+        .expect("startup");
+    cx.run_until_parked();
+    assert_eq!(requests.lock().as_slice(), ["/extensions/html/download"]);
+    requests.lock().clear();
+
+    cx.update_global::<SettingsStore, _>(|settings, cx| {
+        settings.set_user_settings(r#"{
+            "auto_install_extensions":{"html":false, "vue":true, "ruff":true, "pinned":true, "../bad":true},
+            "auto_update_extensions":{"pinned":false}
+        }"#, cx).expect("extension preferences");
+    });
+    store
+        .update(cx, |store, cx| {
+            store
+                .extension_index
+                .extensions
+                .insert("pinned".into(), remote_sync_entry("pinned", ""));
+            store.update_extensions_on_startup(cx)
+        })
+        .await
+        .expect("custom startup");
+    cx.run_until_parked();
+    assert_eq!(requests.lock().as_slice(), ["/extensions/vue/download"]);
+    requests.lock().clear();
+    store
+        .update(cx, |store, cx| {
+            store.install_missing_extensions(
+                ["html", "pinned", "ruby", "ruby", "ruff", "../bad"]
+                    .map(Arc::from)
+                    .into(),
+                cx,
+            )
+        })
+        .await
+        .expect("dev container");
+    cx.run_until_parked();
+    assert_eq!(requests.lock().as_slice(), ["/extensions/ruby/download"]);
+}
+
+#[gpui::test]
+async fn dev_container_install_waits_for_pending_index_changes(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    insert_remote_relevant_extension(&fs, "installed").await;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    store
+        .update(cx, |store, cx| {
+            store.http_client.as_fake().replace_handler({
+                let requests = requests.clone();
+                move |_, request| {
+                    requests.lock().push(request.uri().path().to_owned());
+                    async { Ok(Response::builder().status(503).body("offline".into())?) }
+                }
+            });
+            drop(store.reload(None, cx));
+            store.install_missing_extensions(vec!["installed".into(), "missing".into()], cx)
+        })
+        .await
+        .expect("wait for the scan");
+    cx.run_until_parked();
+    assert_eq!(requests.lock().as_slice(), ["/extensions/missing/download"]);
+}
+
+#[gpui::test]
+async fn installing_a_specific_version_pins_only_that_extension(cx: &mut TestAppContext) {
+    use settings::Settings as _;
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    let path = paths::settings_file();
+    fs.create_dir(path.parent().expect("settings directory"))
+        .await
+        .unwrap();
+    fs.insert_file(
+        path,
+        br#"{"auto_update_extensions":{"existing":false}}"#.to_vec(),
+    )
+    .await;
+    store.update(cx, |store, cx| {
+        store.extension_installed("latest".into(), false, cx);
+        store.extension_installed("selected".into(), true, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let settings = crate::ExtensionSettings::get_global(cx);
+        assert!(!settings.should_auto_update("selected"));
+        assert!(!settings.should_auto_update("existing"));
+        assert!(settings.should_auto_update("latest"));
+    });
+}
+
+#[gpui::test]
+async fn extension_updates_recheck_the_requested_versions_and_settings(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, _) = create_extension_store(cx);
+    let downloads = Arc::new(Mutex::new(Vec::new()));
+    let candidates = [
+        "changed", "current", "dev", "disabled", "future", "gone", "newer", "old", "pinned",
+    ];
+    cx.update_global::<SettingsStore, _>(|settings, cx| {
+        settings
+            .set_user_settings(r#"{"auto_update_extensions":{"disabled":false}}"#, cx)
+            .expect("settings");
+    });
+    let updates = store.update(cx, |store, cx| {
+        store.http_client.as_fake().replace_handler({
+            let downloads = downloads.clone();
+            move |_, request| {
+                let uri = request.uri();
+                let body = if uri.path() == "/extensions/updates" {
+                    let query: HashMap<_, _> =
+                        url::form_urlencoded::parse(uri.query().expect("query").as_bytes())
+                            .into_owned()
+                            .collect();
+                    assert_eq!(query["ids"], "changed,current,future,gone,newer,old,pinned");
+                    assert_eq!(
+                        query["max_schema_version"],
+                        SchemaVersion::CURRENT.to_string()
+                    );
+                    assert!(query.contains_key("max_wasm_api_version"));
+                    let data = candidates
+                        .into_iter()
+                        .chain(["unsolicited"])
+                        .map(|id| {
+                            let mut entry = registry_version(
+                                id,
+                                match id {
+                                    "current" => "1.0.0",
+                                    "old" => "0.9.0",
+                                    _ => "2.0.0",
+                                },
+                            );
+                            if id == "future" {
+                                entry["schema_version"] = json!(SchemaVersion::CURRENT.0 + 1);
+                            }
+                            entry
+                        })
+                        .collect::<Vec<_>>();
+                    Some(json!({"data": data}).to_string())
+                } else {
+                    downloads.lock().push(uri.path().to_owned());
+                    None
+                };
+                async move {
+                    if let Some(body) = body {
+                        Ok(Response::new(body.into()))
+                    } else {
+                        Ok(Response::builder().status(503).body("offline".into())?)
+                    }
+                }
+            }
+        });
+        let extensions = &mut store.extension_index.extensions;
+        for id in candidates {
+            let mut entry = remote_sync_entry(id, "");
+            entry.dev = id == "dev";
+            extensions.insert(id.into(), entry);
+        }
+        let updates = store.check_for_updates(cx);
+        let extensions = &mut store.extension_index.extensions;
+        extensions.remove("gone");
+        extensions.insert("unsolicited".into(), remote_sync_entry("unsolicited", ""));
+        Arc::make_mut(&mut extensions.get_mut("changed").expect("installed").manifest).version =
+            "1.1.0".into();
+        settings::SettingsStore::update(cx, |settings, cx| {
+            settings
+                .set_user_settings(
+                    r#"{"auto_update_extensions":{"disabled":false,"pinned":false}}"#,
+                    cx,
+                )
+                .expect("pin");
+        });
+        updates
+    });
+    updates.await.expect("registry response");
+    assert_eq!(
+        downloads.lock().as_slice(),
+        ["/extensions/newer/2.0.0/download"]
+    );
+}
+
+#[gpui::test]
+async fn marketplace_updates_ignore_legacy_approval_records(cx: &mut TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
-    let tree = TempTree::new(json!({"installed": {}}));
+    let tree = TempTree::new(json!({
+        "installed": {"example": {"extension.toml": "id = 'example'\nname = 'Example'\nversion = '0.9.0'\nschema_version = 1"}},
+        "approvals": {"example.json": {"blocked": ""}}
+    }));
     let root = tree.path().canonicalize().expect("extensions directory");
     let installed = root.join("installed");
     let fs = RealFs::new(None, cx.executor());
-    let client = FakeHttpClient::create(|_| async {
+    cx.update_global::<SettingsStore, _>(|settings, cx| {
+        settings
+            .set_user_settings(r#"{"auto_install_extensions":{"html": false}}"#, cx)
+            .expect("disable HTML");
+    });
+    let client = FakeHttpClient::create(|request| async move {
+        if request.uri().path() == "/extensions/updates" {
+            return Ok(Response::new(
+                json!({"data": [registry_version("example", "1.0.0")]})
+                    .to_string()
+                    .into(),
+            ));
+        }
         let manifest = br#"id = "example"
 name = "Example"
 version = "1.0.0"
@@ -392,28 +617,15 @@ schema_version = 1"#;
             cx,
         )
     });
-    let mut entry = remote_sync_entry("example", "");
-    assert!(
-        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
-            .await
-            .is_none()
-    );
     store
-        .update(cx, |store, cx| {
-            store.upgrade_extension("example".into(), "1.0.0".into(), cx)
-        })
+        .update(cx, |store, cx| store.update_extensions_on_startup(cx))
         .await
-        .expect("install approved version");
-    let digest = crate::approved_wasm_digest(fs.as_ref(), &installed, &entry).await;
-    assert!(crate::wasm_host::matches_approval(digest, b"test module"));
-    assert!(!crate::wasm_host::matches_approval(digest, b"replacement"));
-    entry.dev = true;
-    assert!(
-        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
-            .await
-            .is_none()
+        .expect("replace an existing installation without an approval file");
+    let module = installed.join("example/extension.wasm");
+    assert_eq!(
+        fs.load_bytes(&module).await.expect("updated module"),
+        b"test module"
     );
-    entry.dev = false;
     assert!(
         store
             .update(cx, |store, cx| store.upgrade_extension(
@@ -425,14 +637,10 @@ schema_version = 1"#;
             .is_err()
     );
     assert_eq!(
-        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry).await,
-        digest
-    );
-    Arc::make_mut(&mut entry.manifest).version = "2.0.0".into();
-    assert!(
-        crate::approved_wasm_digest(fs.as_ref(), &installed, &entry)
+        fs.load_bytes(&module)
             .await
-            .is_none()
+            .expect("previous version preserved"),
+        b"test module"
     );
     store
         .update(cx, |store, cx| {
@@ -440,33 +648,47 @@ schema_version = 1"#;
         })
         .await
         .expect("uninstall");
-    assert!(!crate::approval_path(&installed, "example").exists());
+    assert!(!installed.join("example").exists());
+    assert!(tree.path().join("approvals/example.json/blocked").exists());
 }
 
 #[gpui::test]
-async fn failed_approval_write_restores_the_previous_installation(cx: &mut TestAppContext) {
+async fn a_download_cannot_replace_a_new_dev_override(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.create_dir(Path::new("/extensions/installed"))
+        .await
+        .expect("extensions directory");
+    insert_dev_source(&fs, "example").await;
+    let staging = tempfile::tempdir().expect("staging");
+    let destination = Path::new("/extensions/installed/example");
+    let staged = Path::new("/new/example");
+    fs.insert_tree(staged, json!({"extension.toml": "downloaded"}))
+        .await;
+    let error = crate::publish_installation(fs.as_ref(), staging, staged, destination)
+        .await
+        .expect_err("preserve the development extension");
+    assert!(error.to_string().contains("development extension"));
+    assert_eq!(
+        fs.canonicalize(destination).await.expect("link target"),
+        Path::new("/dev/example")
+    );
+}
+
+#[gpui::test]
+async fn failed_publish_restores_the_previous_installation(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let tree = TempTree::new(json!({
-        "installed": {"example": {"old": "preserved"}},
-        "approvals": {"example.json": {"blocked": ""}}
+        "installed": {"example": {"old": "preserved"}}
     }));
     let root = tree.path().canonicalize().expect("test directory");
     let fs = RealFs::new(None, cx.executor());
     let destination = root.join("installed/example");
     let staging = tempfile::tempdir_in(&root).expect("staging");
-    let staged = staging.path().join("new");
-    fs.create_dir(&staged).await.expect("new extension");
+    let staged = staging.path().join("missing");
     assert!(
-        crate::publish_installation(
-            fs.as_ref(),
-            staging,
-            &staged,
-            &destination,
-            root.join("approvals/example.json"),
-            "record".to_owned()
-        )
-        .await
-        .is_err()
+        crate::publish_installation(fs.as_ref(), staging, &staged, &destination)
+            .await
+            .is_err()
     );
     assert_eq!(
         fs.load(&destination.join("old"))
@@ -477,7 +699,7 @@ async fn failed_approval_write_restores_the_previous_installation(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn marketplace_requests_are_anonymous_and_only_run_on_demand(cx: &mut TestAppContext) {
+async fn marketplace_requests_are_anonymous_and_reject_invalid_ids(cx: &mut TestAppContext) {
     init_test(cx);
     let (store, _) = create_extension_store(cx);
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -1212,20 +1434,10 @@ async fn test_extension_store_with_test_extension(cx: &mut TestAppContext) {
     let builder_client =
         Arc::new(ReqwestClient::user_agent(&user_agent).expect("Could not create HTTP client"));
 
-    let approvals = Arc::new(Mutex::new(Vec::new()));
     let extension_store = cx.new(|cx| {
         let resources = cx.new(|_| {
-            let approvals = approvals.clone();
-            managed_resources::ManagedResourceStore::new(Default::default(), move |request, _| {
-                assert!(!request.can_remember());
-                assert_eq!(request.source(), Some(lsp_store_id));
-                let managed_resources::ResourcePermissionRequest::Extension { operation, .. } =
-                    request
-                else {
-                    panic!("expected an extension operation");
-                };
-                approvals.lock().push(operation);
-                gpui::Task::ready(managed_resources::ResourcePermission::Allowed)
+            managed_resources::ManagedResourceStore::new(Default::default(), |request, _| {
+                panic!("unexpected extension prompt: {request:?}")
             })
         });
         ExtensionStore::new(
@@ -1354,27 +1566,6 @@ async fn test_extension_store_with_test_extension(cx: &mut TestAppContext) {
         expected_binary_contents
     );
     assert_eq!(language_server_version.lock().http_request_count, 2);
-    use managed_resources::ExtensionOperation::{Network, RunCommand};
-    let expected_launch = RunCommand {
-        program: expected_server_path.to_string_lossy().into_owned(),
-        args: vec!["lsp".to_string()],
-    };
-    {
-        let requests = std::mem::take(&mut *approvals.lock());
-        assert!(matches!(requests.first(), Some(RunCommand { .. })));
-        assert_eq!(
-            &requests[1..],
-            &[
-                Network {
-                    origin: "https://api.github.com".into()
-                },
-                Network {
-                    origin: "https://fake-download.example.com".into()
-                },
-                expected_launch.clone(),
-            ]
-        );
-    }
     assert_eq!(
         [
             await_or_timeout(
@@ -1546,14 +1737,6 @@ async fn test_extension_store_with_test_extension(cx: &mut TestAppContext) {
         expected_binary_contents
     );
     assert_eq!(language_server_version.lock().http_request_count, 0);
-    // Reusing a cached executable must not reuse the previous launch approval.
-    {
-        let requests = std::mem::take(&mut *approvals.lock());
-        assert!(
-            matches!(requests.as_slice(), [RunCommand { .. }, launch] if *launch == expected_launch)
-        );
-    }
-
     // Reload the extension, clearing its cache.
     // Start a new instance of the language server.
     await_or_timeout(
@@ -1609,9 +1792,6 @@ async fn test_extension_store_with_test_extension(cx: &mut TestAppContext) {
         .is_none()
     );
 
-    // A path supplied by settings bypasses the WASM command lookup. It must
-    // still request approval, using the final path and arguments.
-    approvals.lock().clear();
     let custom_path = extensions_dir.join("configured-server");
     cx.update_global::<SettingsStore, _>(|store, cx| {
         store.set_user_settings(
@@ -1628,13 +1808,7 @@ async fn test_extension_store_with_test_extension(cx: &mut TestAppContext) {
     .await
     .unwrap();
     assert_eq!(configured.binary.path, custom_path);
-    assert_eq!(
-        *approvals.lock(),
-        [RunCommand {
-            program: custom_path.to_string_lossy().into_owned(),
-            args: vec!["--custom".to_string()],
-        }]
-    );
+    assert_eq!(configured.binary.arguments, [OsString::from("--custom")]);
 }
 
 fn init_test(cx: &mut TestAppContext) {
@@ -1692,7 +1866,7 @@ async fn running_extensions_follow_late_capability_settings(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn manual_sync_waits_for_the_first_index_rebuild(
+async fn remote_sync_waits_for_the_first_index_rebuild(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -1729,12 +1903,12 @@ async fn manual_sync_waits_for_the_first_index_rebuild(
             cx,
         )
     });
-    let sync = store.update(cx, |store, cx| {
+    store.update(cx, |store, cx| {
         assert_eq!(
             remote_sync_extension_ids(&store.extension_index),
             ["previous"]
         );
-        store.sync_to_remote(&client, cx)
+        store.register_test_client(&client, cx);
     });
     cx.run_until_parked();
     assert_eq!(
@@ -1744,7 +1918,6 @@ async fn manual_sync_waits_for_the_first_index_rebuild(
     );
     cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
     cx.run_until_parked();
-    sync.await.expect("sync rebuilt index");
     assert_eq!(sync_count.load(Ordering::SeqCst), 1);
     assert_eq!(install_count.load(Ordering::SeqCst), 1);
     counter.read_with(server_cx, |counter, _| {
@@ -1753,7 +1926,7 @@ async fn manual_sync_waits_for_the_first_index_rebuild(
 }
 
 #[gpui::test]
-async fn manual_sync_includes_changes_waiting_for_the_file_watcher_scan(
+async fn remote_sync_includes_changes_waiting_for_the_file_watcher_scan(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -1769,18 +1942,17 @@ async fn manual_sync_includes_changes_waiting_for_the_file_watcher_scan(
         Some(fs::PathEventKind::Changed),
     );
     cx.run_until_parked();
-    let sync = store.update(cx, |store, cx| {
+    store.update(cx, |store, cx| {
         assert!(store.modified_extensions.contains("current"));
         assert_eq!(
             remote_sync_extension_ids(&store.extension_index),
             ["previous"]
         );
-        store.sync_to_remote(&client, cx)
+        store.register_test_client(&client, cx);
     });
     cx.run_until_parked();
     cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
     cx.run_until_parked();
-    sync.await.unwrap();
     assert_eq!(sync_count.load(Ordering::SeqCst), 1);
     counter.read_with(server_cx, |counter, _| {
         assert!(counter.installed_fingerprints.contains_key("current"));
@@ -1813,7 +1985,42 @@ async fn reload_queued_during_a_scan_waits_for_its_own_scan(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn manual_sync_rejects_a_replaced_extension_before_upload(cx: &mut TestAppContext) {
+async fn remote_sync_waits_for_a_local_install_without_spending_a_retry(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    let (opts, _counter, sync_count, install_count) =
+        setup_mock_remote_with_install_failures(cx, server_cx, 0);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
+
+    // The index reports the new files before the local Wasm loader finishes.
+    store.update(cx, |store, _| {
+        store
+            .outstanding_operations
+            .insert("foo".into(), crate::ExtensionOperation::Install);
+    });
+    insert_remote_relevant_extension(&fs, "foo").await;
+    store
+        .update(cx, |store, cx| store.reload(Some("foo".into()), cx))
+        .await;
+    cx.run_until_parked();
+    assert_eq!(install_count.load(Ordering::SeqCst), 0);
+    store.update(cx, |store, cx| {
+        store.outstanding_operations.remove("foo");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(install_count.load(Ordering::SeqCst), 1);
+    assert_eq!(sync_count.load(Ordering::SeqCst), 2);
+}
+
+#[gpui::test]
+async fn remote_sync_rejects_a_replaced_extension_before_upload(cx: &mut TestAppContext) {
     init_test(cx);
     let (store, fs) = create_extension_store(cx);
     insert_remote_sync_index_entry(&store, cx);
@@ -1864,6 +2071,77 @@ async fn manual_sync_rejects_a_replaced_extension_before_upload(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn sync_only_copies_files_inside_the_extension(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    insert_remote_sync_index_entry(&store, cx);
+    insert_remote_relevant_extension(&fs, "foo-lsp").await;
+    fs.insert_tree("/outside", json!({"config.toml": "private"}))
+        .await;
+    fs.insert_symlink("/extensions/installed/foo-lsp/linked", "/outside".into())
+        .await;
+    let offer = proto::Extension {
+        id: "foo-lsp".into(),
+        version: "1.0.0".into(),
+        ..Default::default()
+    };
+    let staging = Path::new("/staging");
+    store
+        .update(cx, |store, cx| {
+            let entry = store
+                .extension_index
+                .extensions
+                .get_mut("foo-lsp")
+                .expect("installed");
+            Arc::make_mut(&mut entry.manifest).languages = vec![rel_path_buf("linked")];
+            store.prepare_remote_extension(&offer, staging.into(), cx)
+        })
+        .await
+        .expect_err("a linked folder must not expose unrelated files to the remote");
+    assert!(!fs.is_file(&staging.join("linked/config.toml")).await);
+}
+
+#[gpui::test]
+async fn sync_converts_a_legacy_language_dependency_to_toml(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/extensions/installed/legacy",
+        json!({
+            "extension.json": json!({
+                "name": "Legacy", "version": "1.0.0", "languages": {"Legacy": "languages/legacy"}
+            }).to_string(),
+            "languages": {"legacy": {"config.toml": "name = 'Legacy'"}}
+        }),
+    )
+    .await;
+    let store = create_extension_store_with(fs.clone(), Arc::new(ExtensionHostProxy::new()), cx);
+    let offer = proto::Extension {
+        id: "legacy".into(),
+        version: "1.0.0".into(),
+        ..Default::default()
+    };
+    fs.create_dir(Path::new("/staging/legacy"))
+        .await
+        .expect("staging");
+    store
+        .update(cx, |store, cx| {
+            store.prepare_remote_extension(&offer, "/staging/legacy".into(), cx)
+        })
+        .await
+        .expect("prepare old installation");
+    let manifest = ExtensionManifest::load(fs.clone(), Path::new("/staging/legacy"))
+        .await
+        .expect("converted manifest");
+    assert_eq!(manifest.id.as_ref(), "legacy");
+    assert_eq!(manifest.version.as_ref(), "1.0.0");
+    assert!(
+        fs.is_file(Path::new("/staging/legacy/languages/legacy/config.toml"))
+            .await
+    );
+}
+
+#[gpui::test]
 async fn failed_dev_snapshot_does_not_offer_a_live_directory(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
@@ -1881,10 +2159,14 @@ async fn failed_dev_snapshot_does_not_offer_a_live_directory(
     });
     let (options, _counter, requests) = setup_mock_remote(cx, server_cx);
     let client = RemoteClient::connect_mock(options, cx).await;
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect_err("the development source was removed");
+    ExtensionStore::sync_extensions_to_remote(
+        &store.downgrade(),
+        client.downgrade(),
+        async { Ok([1; 16]) },
+        &mut cx.to_async(),
+    )
+    .await
+    .expect_err("the development source was removed");
     assert_eq!(requests.load(Ordering::SeqCst), 0);
 }
 
@@ -1910,19 +2192,20 @@ async fn extension_sync_never_sends_a_list_to_an_unscoped_server(
         );
     });
     let client = RemoteClient::connect_mock(options, cx).await;
-    let error = store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .unwrap_err();
+    let error = ExtensionStore::sync_extensions_to_remote(
+        &store.downgrade(),
+        client.downgrade(),
+        async { panic!("unscoped servers must not receive a cache key") },
+        &mut cx.to_async(),
+    )
+    .await
+    .expect_err("unscoped server");
     assert!(error.to_string().contains("update the remote server"));
     assert_eq!(requests.load(Ordering::SeqCst), 0);
-    assert!(!store.read_with(cx, |store, _| {
-        store.is_syncing_to_remote(client.entity_id())
-    }));
 }
 
 #[gpui::test]
-async fn extension_sync_only_runs_for_the_selected_connection(
+async fn test_register_remote_client_syncs_only_the_new_client(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -1936,33 +2219,113 @@ async fn extension_sync_only_runs_for_the_selected_connection(
     let client_a = RemoteClient::connect_mock(opts_a, cx).await;
     let client_b = RemoteClient::connect_mock(opts_b, cx).await;
 
+    store.update(cx, |store, cx| store.register_test_client(&client_a, cx));
     cx.run_until_parked();
-    assert_eq!(sync_count_a.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        sync_count_a.load(Ordering::SeqCst),
+        1,
+        "registering a client should sync extensions to it once"
+    );
     assert_eq!(sync_count_b.load(Ordering::SeqCst), 0);
 
-    let first = store.update(cx, |store, cx| store.sync_to_remote(&client_a, cx));
-    let second = store.update(cx, |store, cx| store.sync_to_remote(&client_a, cx));
-    assert!(store.read_with(cx, |store, _| {
-        store.is_syncing_to_remote(client_a.entity_id())
-    }));
-    first.await.expect("first manual sync");
-    second.await.expect("coalesced manual sync");
-    assert_eq!(sync_count_a.load(Ordering::SeqCst), 1);
-    assert_eq!(sync_count_b.load(Ordering::SeqCst), 0);
-    assert!(!store.read_with(cx, |store, _| {
-        store.is_syncing_to_remote(client_a.entity_id())
-    }));
+    store.update(cx, |store, cx| store.register_test_client(&client_b, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count_a.load(Ordering::SeqCst),
+        1,
+        "registering a new client should not re-sync already-registered clients"
+    );
+    assert_eq!(
+        sync_count_b.load(Ordering::SeqCst),
+        1,
+        "registering a client should sync extensions to it once"
+    );
 
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client_b, cx))
-        .await
-        .expect("sync second host");
-    assert_eq!(sync_count_a.load(Ordering::SeqCst), 1);
-    assert_eq!(sync_count_b.load(Ordering::SeqCst), 1);
+    store.update(cx, |store, cx| store.register_test_client(&client_a, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count_a.load(Ordering::SeqCst),
+        1,
+        "re-registering an already-registered client should be a no-op"
+    );
 }
 
 #[gpui::test]
-async fn failed_sync_waits_for_a_manual_retry(
+async fn test_register_remote_client_resyncs_extensions_on_reconnect(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, _fs) = create_extension_store(cx);
+    insert_remote_sync_index_entry(&store, cx);
+
+    let (opts, _counter, sync_count) = setup_mock_remote(cx, server_cx);
+    let (other_opts, _other_counter, other_sync_count) = setup_mock_remote(cx, server_cx);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+    let other_client = RemoteClient::connect_mock(other_opts, cx).await;
+    store.update(cx, |store, cx| {
+        store.register_test_client(&client, cx);
+        store.register_test_client(&other_client, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        1,
+        "registering a remote client should sync extensions to it once"
+    );
+    assert_eq!(other_sync_count.load(Ordering::SeqCst), 1);
+
+    client.update(cx, |_client, cx| {
+        cx.emit(RemoteClientEvent::Reconnected);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "reconnecting should re-sync extensions to the remote client"
+    );
+    assert_eq!(
+        other_sync_count.load(Ordering::SeqCst),
+        1,
+        "reconnecting one client should not re-sync other clients"
+    );
+}
+
+#[gpui::test]
+async fn remote_sync_retries_a_failed_workspace_key_lookup_and_reuses_the_key(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, _) = create_extension_store(cx);
+    let (options, _counter, sync_count) = setup_mock_remote(cx, server_cx);
+    let client = RemoteClient::connect_mock(options, cx).await;
+    let lookups = Arc::new(AtomicUsize::new(0));
+    store.update(cx, |store, cx| {
+        let lookups = lookups.clone();
+        store.register_remote_client(
+            &client,
+            async move || {
+                anyhow::ensure!(lookups.fetch_add(1, Ordering::SeqCst) > 0, "database busy");
+                Ok([2; 16])
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), 0);
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
+    client.update(cx, |_, cx| cx.emit(RemoteClientEvent::Reconnected));
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), 2);
+    assert_eq!(lookups.load(Ordering::SeqCst), 2);
+}
+
+#[gpui::test]
+async fn test_register_remote_client_retries_failed_sync(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -1973,21 +2336,197 @@ async fn failed_sync_waits_for_a_manual_retry(
     let (opts, _counter, sync_count) = setup_mock_remote_with_failures(cx, server_cx, 1);
     let client = RemoteClient::connect_mock(opts, cx).await;
 
-    let first = store.update(cx, |store, cx| store.sync_to_remote(&client, cx));
-    first.await.expect_err("first sync fails");
-    client.update(cx, |_, cx| cx.emit(RemoteClientEvent::Reconnected));
-    cx.executor().advance_clock(Duration::from_secs(120));
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
     cx.run_until_parked();
-    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("manual retry");
-    assert_eq!(sync_count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        1,
+        "registering a client should attempt an initial sync"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "a failed sync should be retried after the retry delay"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(1));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "a successful sync should not be retried"
+    );
 }
 
 #[gpui::test]
-async fn reconnect_does_not_resend_extensions(
+async fn test_persistent_sync_failure_retries_with_capped_backoff(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, _fs) = create_extension_store(cx);
+    insert_remote_sync_index_entry(&store, cx);
+
+    let (opts, _counter, sync_count) = setup_mock_remote_with_failures(cx, server_cx, usize::MAX);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
+
+    advance_through_sync_backoff(cx);
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        9,
+        "every backoff period should trigger exactly one retry"
+    );
+
+    assert_eq!(remote_sync_retry_delay(8), MAX_REMOTE_SYNC_RETRY_DELAY);
+    cx.executor().advance_clock(MAX_REMOTE_SYNC_RETRY_DELAY);
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        MAX_REMOTE_SYNC_ATTEMPTS,
+        "a persistently failing sync should keep retrying once per capped backoff period until the attempt limit"
+    );
+
+    cx.executor().advance_clock(MAX_REMOTE_SYNC_RETRY_DELAY);
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        MAX_REMOTE_SYNC_ATTEMPTS,
+        "after the attempt limit is reached, retries should pause until the next change"
+    );
+
+    client.update(cx, |_client, cx| {
+        cx.emit(RemoteClientEvent::Reconnected);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        MAX_REMOTE_SYNC_ATTEMPTS + 1,
+        "a connection change should resume syncing after retries were exhausted"
+    );
+}
+
+#[gpui::test]
+async fn test_register_remote_client_drops_stale_retry_after_successful_sync(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, _fs) = create_extension_store(cx);
+
+    let (opts, _counter, sync_count) = setup_mock_remote_with_failures(cx, server_cx, 1);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        1,
+        "registering a client should attempt an initial sync"
+    );
+
+    client.update(cx, |_client, cx| {
+        cx.emit(RemoteClientEvent::Reconnected);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "reconnecting should trigger a sync"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "a pending retry should be dropped once a later sync succeeded"
+    );
+}
+
+#[gpui::test]
+async fn test_register_remote_client_keeps_subscription_across_disconnect(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, _fs) = create_extension_store(cx);
+
+    let (opts, _counter, sync_count) = setup_mock_remote_with_failures(cx, server_cx, 1);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        1,
+        "registering a client should attempt an initial sync"
+    );
+
+    client.update(cx, |_client, cx| {
+        cx.emit(RemoteClientEvent::Disconnected {
+            server_not_running: false,
+        });
+    });
+    cx.run_until_parked();
+
+    store.read_with(cx, |store, _cx| {
+        assert_eq!(
+            store.remote_clients.len(),
+            1,
+            "a disconnected client should stay registered so a later reconnect can resync"
+        );
+    });
+
+    client.update(cx, |_client, cx| {
+        cx.emit(RemoteClientEvent::Reconnected);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "reconnecting after a disconnect should resync the client"
+    );
+}
+
+#[gpui::test]
+async fn test_register_remote_client_release_evicts_client(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, _fs) = create_extension_store(cx);
+
+    let (opts, _counter, _sync_count) = setup_mock_remote(cx, server_cx);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        store.read_with(cx, |store, _cx| store.remote_clients.len()),
+        1
+    );
+
+    cx.update(move |_cx| drop(client));
+    cx.run_until_parked();
+
+    store.read_with(cx, |store, _cx| {
+        assert_eq!(
+            store.remote_clients.len(),
+            0,
+            "a released client should be evicted along with its subscriptions and reconciler"
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_register_remote_client_resyncs_after_simulated_reconnect(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -1997,10 +2536,7 @@ async fn reconnect_does_not_resend_extensions(
     let (opts, _counter, sync_count) = setup_mock_remote(cx, server_cx);
     let client = RemoteClient::connect_mock(opts, cx).await;
 
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("manual sync");
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
     cx.run_until_parked();
     assert_eq!(sync_count.load(Ordering::SeqCst), 1);
 
@@ -2009,29 +2545,31 @@ async fn reconnect_does_not_resend_extensions(
         .detach();
     cx.run_until_parked();
 
-    let mut reconnected = false;
+    let mut reconnected_and_resynced = false;
     for _ in 0..30 {
         cx.executor().advance_clock(Duration::from_secs(10));
         cx.run_until_parked();
         let connected = client.read_with(cx, |client, _cx| {
             client.connection_state() == ConnectionState::Connected
         });
-        if connected {
-            reconnected = true;
+        if connected && sync_count.load(Ordering::SeqCst) >= 2 {
+            reconnected_and_resynced = true;
             break;
         }
     }
-    assert!(reconnected, "expected the remote host to reconnect");
-    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("explicit sync after reconnect");
-    assert_eq!(sync_count.load(Ordering::SeqCst), 2);
+    assert!(
+        reconnected_and_resynced,
+        "a simulated disconnect should reconnect and resync without deadlocking the reconciler"
+    );
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "a real reconnect should trigger exactly one resync"
+    );
 }
 
 #[gpui::test]
-async fn manual_sync_replaces_a_dev_dependency_with_the_same_published_version(
+async fn remote_sync_replaces_a_dev_dependency_with_the_same_published_version(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
@@ -2069,7 +2607,7 @@ async fn manual_sync_replaces_a_dev_dependency_with_the_same_published_version(
 }
 
 #[gpui::test]
-async fn manual_sync_preserves_the_active_extension_when_replacement_is_refused(
+async fn remote_sync_preserves_the_active_extension_when_replacement_is_refused(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
@@ -2101,7 +2639,7 @@ async fn manual_sync_preserves_the_active_extension_when_replacement_is_refused(
 }
 
 #[gpui::test]
-async fn manual_sync_rejects_uploads_with_a_preexisting_receipt(cx: &mut TestAppContext) {
+async fn remote_sync_rejects_uploads_with_a_preexisting_receipt(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
     let store = remote_extension_store(&fs, cx);
@@ -2133,7 +2671,7 @@ async fn manual_sync_rejects_uploads_with_a_preexisting_receipt(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn manual_sync_prunes_only_its_own_cache_after_restart(cx: &mut TestAppContext) {
+async fn remote_sync_prunes_only_its_own_cache_after_restart(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
     let first = remote_extension_store(&fs, cx);
@@ -2299,7 +2837,7 @@ languages = ["languages/foo"]
 }
 
 #[gpui::test]
-async fn manual_sync_does_not_adopt_or_overwrite_unowned_cache_entries(cx: &mut TestAppContext) {
+async fn remote_sync_does_not_adopt_or_overwrite_unowned_cache_entries(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
     let store = remote_extension_store(&fs, cx);
@@ -2750,7 +3288,199 @@ async fn test_headless_sync_uninstall_failure_does_not_block_other_extensions(
 }
 
 #[gpui::test]
-async fn failed_install_can_be_retried_manually(
+async fn test_extension_index_change_sync_failure_is_retried(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+
+    let (opts, counter, sync_count) = setup_mock_remote(cx, server_cx);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
+
+    counter.update(server_cx, |counter, _cx| counter.failures_remaining = 1);
+
+    insert_remote_relevant_extension(&fs, "sync-ext").await;
+    store.update(cx, |store, cx| drop(store.reload(None, cx)));
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "an extension index change should sync extensions to registered clients"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        3,
+        "a failed index-change sync should be retried after the retry delay"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(1));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        3,
+        "a successful retry should not be retried again"
+    );
+}
+
+#[gpui::test]
+async fn test_register_remote_client_reconnect_does_not_start_parallel_retry_chain(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, _fs) = create_extension_store(cx);
+
+    let (opts, _counter, sync_count) = setup_mock_remote_with_failures(cx, server_cx, usize::MAX);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
+
+    client.update(cx, |_client, cx| {
+        cx.emit(RemoteClientEvent::Reconnected);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "reconnecting should attempt a sync even while a retry is pending"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        3,
+        "after a reconnect, each backoff period should trigger exactly one retry, not one per chain"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(1));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        4,
+        "retries should stay serialized in a single chain"
+    );
+}
+
+#[gpui::test]
+async fn test_index_change_during_backoff_neither_preempts_nor_resets_it(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+
+    let (opts, _counter, sync_count) = setup_mock_remote_with_failures(cx, server_cx, usize::MAX);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
+
+    insert_remote_relevant_extension(&fs, "sync-ext").await;
+    store.update(cx, |store, cx| drop(store.reload(None, cx)));
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        1,
+        "an index change should not preempt the pending backoff timer"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "the pending retry should fire on schedule and pick up the index change"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "an index change should not reset the backoff chain to the initial delay"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(1));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        3,
+        "the backoff chain should continue growing across index changes"
+    );
+}
+
+#[gpui::test]
+async fn test_index_change_after_exhaustion_triggers_single_attempt(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+
+    let (opts, _counter, sync_count) = setup_mock_remote_with_failures(cx, server_cx, usize::MAX);
+    let client = RemoteClient::connect_mock(opts, cx).await;
+
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
+    cx.run_until_parked();
+
+    advance_through_sync_backoff(cx);
+    cx.executor().advance_clock(MAX_REMOTE_SYNC_RETRY_DELAY);
+    cx.run_until_parked();
+    assert_eq!(sync_count.load(Ordering::SeqCst), MAX_REMOTE_SYNC_ATTEMPTS);
+
+    insert_remote_relevant_extension(&fs, "sync-ext").await;
+    store.update(cx, |store, cx| drop(store.reload(None, cx)));
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        MAX_REMOTE_SYNC_ATTEMPTS + 1,
+        "after exhaustion, an index change should trigger exactly one attempt"
+    );
+
+    cx.executor().advance_clock(MAX_REMOTE_SYNC_RETRY_DELAY);
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        MAX_REMOTE_SYNC_ATTEMPTS + 1,
+        "a failed post-exhaustion attempt should park again instead of restarting the chain"
+    );
+
+    client.update(cx, |_client, cx| {
+        cx.emit(RemoteClientEvent::Reconnected);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        MAX_REMOTE_SYNC_ATTEMPTS + 2,
+        "a reconnect should restart the retry chain after exhaustion"
+    );
+
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        MAX_REMOTE_SYNC_ATTEMPTS + 3,
+        "the restarted chain should retry with the initial delay"
+    );
+}
+
+#[gpui::test]
+async fn test_remote_sync_failed_install_is_retried(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -2759,7 +3489,6 @@ async fn failed_install_can_be_retried_manually(
     for id in ["bar-lsp", "foo-lsp"] {
         insert_dev_source(&fs, id).await;
     }
-
     store.update(cx, |store, _cx| {
         for id in ["bar-lsp", "foo-lsp"] {
             let mut entry = remote_sync_entry(
@@ -2781,10 +3510,7 @@ async fn failed_install_can_be_retried_manually(
         setup_mock_remote_with_install_failures(cx, server_cx, 1);
     let client = RemoteClient::connect_mock(opts, cx).await;
 
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect_err("first install fails");
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
     cx.run_until_parked();
     assert_eq!(sync_count.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -2793,13 +3519,7 @@ async fn failed_install_can_be_retried_manually(
         "one failed install should not prevent installing the remaining extensions"
     );
 
-    cx.executor().advance_clock(Duration::from_secs(120));
-    cx.run_until_parked();
-    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("manual sync");
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
     cx.run_until_parked();
     assert_eq!(
         sync_count.load(Ordering::SeqCst),
@@ -2812,7 +3532,7 @@ async fn failed_install_can_be_retried_manually(
         "the retried sync should reattempt all missing installs"
     );
 
-    cx.executor().advance_clock(Duration::from_secs(120));
+    cx.executor().advance_clock(remote_sync_retry_delay(1));
     cx.run_until_parked();
     assert_eq!(
         sync_count.load(Ordering::SeqCst),
@@ -2846,10 +3566,7 @@ async fn test_unchanged_dev_extension_is_not_reuploaded_on_resync(
         setup_mock_remote_tracking_fingerprints(cx, server_cx);
     let client = RemoteClient::connect_mock(opts, cx).await;
 
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("manual sync");
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
     cx.run_until_parked();
     assert_eq!(sync_count.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -2858,10 +3575,7 @@ async fn test_unchanged_dev_extension_is_not_reuploaded_on_resync(
         "the initial sync should upload the dev extension"
     );
 
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("manual sync");
+    client.update(cx, |_, cx| cx.emit(RemoteClientEvent::Reconnected));
     cx.run_until_parked();
     assert_eq!(sync_count.load(Ordering::SeqCst), 2);
     assert_eq!(
@@ -2875,10 +3589,7 @@ async fn test_unchanged_dev_extension_is_not_reuploaded_on_resync(
         cx,
         "[language_servers.foo]\nlanguage = \"Foo\"\n\n[language_servers.bar]\nlanguage = \"Bar\"",
     );
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("manual sync");
+    store.update(cx, |store, _| store.sync_remote_clients());
     cx.run_until_parked();
     assert_eq!(sync_count.load(Ordering::SeqCst), 3);
     assert_eq!(
@@ -2889,7 +3600,7 @@ async fn test_unchanged_dev_extension_is_not_reuploaded_on_resync(
 }
 
 #[gpui::test]
-async fn hung_sync_times_out_without_retrying(
+async fn test_remote_sync_hang_times_out_and_is_retried(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -2899,24 +3610,23 @@ async fn hung_sync_times_out_without_retrying(
     let (opts, _counter, sync_count) = setup_mock_remote_hanging(cx, server_cx);
     let client = RemoteClient::connect_mock(opts, cx).await;
 
-    let sync = store.update(cx, |store, cx| store.sync_to_remote(&client, cx));
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
     cx.run_until_parked();
     assert_eq!(
         sync_count.load(Ordering::SeqCst),
         1,
-        "an explicit sync sends one request"
+        "registering a client should attempt an initial sync"
     );
 
     cx.executor().advance_clock(REMOTE_SYNC_TIMEOUT);
     cx.run_until_parked();
-    let err = sync.await.expect_err("sync should time out");
-    assert!(err.to_string().contains("timed out"));
-    assert!(!store.read_with(cx, |store, _| {
-        store.is_syncing_to_remote(client.entity_id())
-    }));
-    cx.executor().advance_clock(Duration::from_secs(120));
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
     cx.run_until_parked();
-    assert_eq!(sync_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        sync_count.load(Ordering::SeqCst),
+        2,
+        "a hung sync should time out and be retried"
+    );
 }
 
 #[gpui::test]
@@ -4041,7 +4751,7 @@ async fn test_headless_failed_uninstall_is_retried_on_later_syncs(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn extension_index_changes_never_trigger_remote_sync(
+async fn test_index_change_without_remote_relevant_extensions_does_not_sync(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -4051,10 +4761,7 @@ async fn extension_index_changes_never_trigger_remote_sync(
     let (opts, _counter, sync_count) = setup_mock_remote(cx, server_cx);
     let client = RemoteClient::connect_mock(opts, cx).await;
 
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("manual sync");
+    store.update(cx, |store, cx| store.register_test_client(&client, cx));
     cx.run_until_parked();
     assert_eq!(sync_count.load(Ordering::SeqCst), 1);
 
@@ -4080,14 +4787,9 @@ async fn extension_index_changes_never_trigger_remote_sync(
     cx.run_until_parked();
     assert_eq!(
         sync_count.load(Ordering::SeqCst),
-        1,
-        "adding a language extension still needs explicit approval to sync"
+        2,
+        "an index change that affects remote-synced extensions should trigger a sync"
     );
-    store
-        .update(cx, |store, cx| store.sync_to_remote(&client, cx))
-        .await
-        .expect("manual sync");
-    assert_eq!(sync_count.load(Ordering::SeqCst), 2);
 }
 
 #[gpui::test]
@@ -4589,6 +5291,14 @@ fn insert_remote_sync_index_entry(store: &Entity<ExtensionStore>, cx: &mut TestA
     });
 }
 
+fn advance_through_sync_backoff(cx: &mut TestAppContext) {
+    for attempts in 0..8 {
+        cx.executor()
+            .advance_clock(remote_sync_retry_delay(attempts));
+        cx.run_until_parked();
+    }
+}
+
 fn create_extension_store_with(
     fs: Arc<FakeFs>,
     proxy: Arc<ExtensionHostProxy>,
@@ -4689,14 +5399,6 @@ impl Extension for FakeExtension {
 
     fn work_dir(&self) -> Arc<Path> {
         Arc::from(Path::new("/fake-extension-work-dir"))
-    }
-
-    async fn authorize_server_start(
-        &self,
-        _: &lsp::LanguageServerBinary,
-        _: EntityId,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("not supported by FakeExtension")
     }
 
     async fn language_server_command(

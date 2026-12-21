@@ -11,20 +11,19 @@ independent [workspace sidebar](docs/src/workspace-terminals.md).
 The project row shows its active Git branch. Run builds and tests in a workspace
 terminal, or execute notebook cells with Jupyter. The editor includes language
 servers, Git and remote development (SSH, WSL and development containers).
-It does not connect to Zed accounts or collaboration services. The Extensions
-page starts with installed extensions. Choose **Zed Marketplace** to search
-the upstream registry, then install or update individual extensions manually.
-Use **Sync to Remote** to copy language extensions to a remote project.
-See [Privacy and network access](docs/src/privacy.md) for the scope of
-per-version approvals and [installation](docs/src/installation.md) for paths and commands.
+It does not connect to Zed accounts or collaboration services. At startup it
+installs the HTML extension if missing and checks installed marketplace extensions
+for updates. Extensions can use the network, npm and external programs by default,
+including extensions installed before this change. Language extensions and their
+dependencies sync automatically to remote workspaces. See [extension settings](docs/src/extensions/installing-extensions.md),
+[privacy and network access](docs/src/privacy.md) and [installation](docs/src/installation.md).
 
-本项目不提供 Zed 账号登录、频道、语音通话、屏幕共享或在线协作。
-扩展页默认仅搜索本机已安装的扩展。选择 **Zed 扩展市场** 后才会向上游查询。
-安装、更新扩展需要手动操作，旧设置和开发容器配置不会触发自动安装。
-连接远程项目时不会自动同步扩展。需要时，在扩展页选择 **同步到远程项目**。
-从市场安装扩展时，确认一次即可允许该版本联网、下载文件、使用 npm 和运行外部程序。
-授权在重启后仍有效，更新或切换版本时需要重新确认，卸载后清除。
-外部程序启动后可自行联网。编辑器不向 Zed 发送遥测或崩溃报告。
+本项目不提供 Zed 账号登录、频道、语音通话、屏幕共享或在线协作，不向 Zed 发送遥测或崩溃报告。
+启动时，QMR Zed 默认会安装缺少的 HTML 扩展，并检查和更新已安装的市场扩展。
+新旧扩展默认都可以联网、下载文件、使用 npm 和运行外部程序，无需重新安装或逐项授权。
+打开远程项目时，编辑器会自动同步语言扩展及其依赖，包括开发中的扩展。
+可在 **设置 → 常规 → 扩展** 中配置自动安装、自动更新和扩展能力，
+在 **托管工具权限** 中设置 npm 操作是否需要确认。项目的工作树信任设置仍然有效。
 
 项目行显示当前 Git 分支。窗口顶栏右侧固定显示文件树、Git 面板和工作区终端按钮，
 大纲、搜索和项目诊断位于“更多”。构建和测试可在所属项目的终端中运行。

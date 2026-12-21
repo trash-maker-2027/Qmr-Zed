@@ -5,7 +5,7 @@ description: Configure the HTML extension, language server, and formatting in QM
 
 # HTML
 
-Open {#action zed::Extensions}, select **Zed Marketplace**, search for `HTML`, and choose **Install**. See [installing extensions](../extensions/installing-extensions.md) for the network and approval steps.
+QMR Zed [installs the HTML extension at startup](../extensions/installing-extensions.md#updates) by default. If you disabled automatic installation, open {#action zed::Extensions}, search for `HTML`, and choose **Install**.
 
 - Tree-sitter: [tree-sitter/tree-sitter-html](https://github.com/tree-sitter/tree-sitter-html)
 - Language Server: [microsoft/vscode-html-languageservice](https://github.com/microsoft/vscode-html-languageservice)

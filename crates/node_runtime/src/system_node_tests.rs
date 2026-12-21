@@ -190,7 +190,6 @@ fn managed_npm_obtains_and_installs_packages() -> Result<()> {
             );
             assert_ne!(Npm::id(&key), Npm::id(&"another-language-server".into()));
             let mut context = NpmContext {
-                authorize_system_probe: false,
                 http: Arc::new(http_client::BlockedHttpClient),
                 options: NodeBinaryOptions {
                     use_paths: Some((directory.join("node"), npm_path.clone())),
@@ -401,7 +400,6 @@ fn managed_npm_downloads_only_when_allowed() -> Result<()> {
             });
             let key = "example-language-server".to_owned();
             let mut context = NpmContext {
-                authorize_system_probe: false,
                 http,
                 options: NodeBinaryOptions::default(),
             };

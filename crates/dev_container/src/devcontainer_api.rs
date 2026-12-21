@@ -55,6 +55,8 @@ pub(crate) struct DevContainerUp {
     pub(crate) remote_user: String,
     pub(crate) remote_workspace_folder: String,
     #[serde(default)]
+    pub(crate) extension_ids: Vec<String>,
+    #[serde(default)]
     pub(crate) remote_env: HashMap<String, String>,
     #[serde(default)]
     pub(crate) started_at: Option<String>,
@@ -258,7 +260,7 @@ pub async fn start_dev_container_with_config(
     context: DevContainerContext,
     config: Option<DevContainerConfig>,
     environment: HashMap<String, String>,
-) -> Result<(DevContainerConnection, String), DevContainerError> {
+) -> Result<(DevContainerConnection, String, Vec<String>), DevContainerError> {
     check_for_docker(context.use_podman).await?;
 
     let Some(actual_config) = config.clone() else {
@@ -276,6 +278,7 @@ pub async fn start_dev_container_with_config(
         Ok(DevContainerUp {
             container_id,
             remote_workspace_folder,
+            extension_ids,
             remote_user,
             remote_env,
             ..
@@ -296,7 +299,7 @@ pub async fn start_dev_container_with_config(
                 remote_env: remote_env.into_iter().collect(),
             };
 
-            Ok((connection, remote_workspace_folder))
+            Ok((connection, remote_workspace_folder, extension_ids))
         }
         Err(err @ DevContainerError::InitializeCommandFailed)
         | Err(err @ DevContainerError::MultipleMatchingContainers(_)) => Err(err),

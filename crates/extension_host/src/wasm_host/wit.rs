@@ -45,6 +45,15 @@ pub fn new_linker(
     linker
 }
 
+fn parse_http_url(url: &str) -> Result<url::Url> {
+    let url = url::Url::parse(url)?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https"),
+        "expected an HTTP(S) URL"
+    );
+    Ok(url)
+}
+
 /// Returns whether the given Wasm API version is supported by the Wasm host.
 pub fn is_supported_wasm_api_version(release_channel: ReleaseChannel, version: Version) -> bool {
     wasm_api_version_range(release_channel).contains(&version)

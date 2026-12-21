@@ -43,11 +43,11 @@ attempting recovery. Don't remove another installation's database.
 
 ## Extensions
 
-A new Extensions page searches **Installed** only. To search online, choose
-**Zed Marketplace**. For a remote workspace, use **Sync to Remote** after
-installing a language extension. A denied download or command can prevent a
-language server from starting. Review the request if you try again. See
-[installing extensions](./extensions/installing-extensions.md).
+If the marketplace is unavailable, choose **Installed** to search local
+extensions. For [remote projects](./extensions/installing-extensions.md#remote-projects),
+check that the remote server supports workspace-specific caches. QMR Zed retries
+failed syncs automatically. If a tool can't start, check [extension capabilities
+and managed tool permissions](./extensions/capabilities.md).
 
 ## Language server issues
 

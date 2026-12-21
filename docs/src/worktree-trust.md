@@ -32,8 +32,8 @@ Links in a Markdown preview, including links to images that failed to load,
 require trust in the worktree containing the Markdown file. You can still jump
 to a heading in the same document.
 
-Trusting the worktree does not install extensions. [Extension approvals](./extensions/capabilities.md)
-are separate from worktree trust.
+Trusting a worktree does not change [extension capabilities](./extensions/capabilities.md).
+[Automatic installation and updates](./extensions/installing-extensions.md#updates) use your user settings.
 
 ## Configuring broad worktree trust
 

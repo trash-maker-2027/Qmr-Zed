@@ -1713,7 +1713,7 @@ impl WorkspaceDb {
     }
 
     // Setup connections are temporary, and separate desktop profiles can reuse
-    // the same numeric workspace ID. Allocate a cache key only on manual sync.
+    // the same numeric workspace ID. Only a saved remote workspace gets a key.
     query! {
         pub(crate) async fn remote_extension_cache_id(workspace_id: WorkspaceId) -> Result<Option<Uuid>> {
             UPDATE workspaces

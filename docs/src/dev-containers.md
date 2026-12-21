@@ -51,14 +51,20 @@ Files are linked from your workspace into the container according to the dev con
 
 ## Extensions
 
-QMR Zed ignores extension recommendations in `devcontainer.json`, including
-`customizations.zed.extensions`. Opening a container does not install extensions
-or copy a local extension list.
+When you start a dev container for a trusted project, QMR Zed installs
+missing extensions listed in `customizations.zed.extensions` on your computer.
+It ignores VS Code extension IDs under `customizations.vscode`. To opt out of
+a particular extension, set its ID to `false` in `auto_install_extensions`.
 
-To use language extensions in a container, [install them locally](./extensions/installing-extensions.md)
-and choose **Sync to Remote** in the container workspace's Extensions page.
-Review the included development extensions before sending them. Extension
-network requests and external commands still need one-time approval.
+```json [devcontainer.json]
+{
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "customizations": { "zed": { "extensions": ["ruby"] } }
+}
+```
+
+Language extensions and their dependencies [sync automatically](./extensions/installing-extensions.md#remote-projects)
+to the container, including development extensions.
 
 ## Known Limitations
 

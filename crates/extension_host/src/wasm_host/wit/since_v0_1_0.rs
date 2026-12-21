@@ -313,11 +313,7 @@ impl http_client::Host for WasmState {
         maybe!(async {
             let url = &request.url;
             let request = convert_request(&request)?;
-            let mut response = self
-                .authorized_http_client(url)
-                .await?
-                .send(request)
-                .await?;
+            let mut response = self.host.http_client.send(request).await?;
 
             if response.status().is_client_error() || response.status().is_server_error() {
                 bail!("failed to fetch '{url}': status code {}", response.status())
@@ -333,8 +329,11 @@ impl http_client::Host for WasmState {
         request: http_client::HttpRequest,
     ) -> wasmtime::Result<Result<Resource<ExtensionHttpResponseStream>, String>> {
         maybe!(async {
-            let client = self.authorized_http_client(&request.url).await?;
-            let response = client.send(convert_request(&request)?).await?;
+            let response = self
+                .host
+                .http_client
+                .send(convert_request(&request)?)
+                .await?;
             let stream = Arc::new(Mutex::new(response));
             let resource = self.table.push(stream)?;
             Ok(resource)
@@ -390,6 +389,7 @@ impl From<http_client::HttpMethod> for ::http_client::Method {
 fn convert_request(
     extension_request: &http_client::HttpRequest,
 ) -> anyhow::Result<::http_client::Request<AsyncBody>> {
+    super::parse_http_url(&extension_request.url)?;
     let mut request = ::http_client::Request::builder()
         .method(::http_client::Method::from(extension_request.method))
         .uri(&extension_request.url)
