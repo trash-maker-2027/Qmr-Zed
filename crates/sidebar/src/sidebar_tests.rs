@@ -1260,34 +1260,55 @@ async fn project_row_tracks_external_branch_changes(cx: &mut TestAppContext) {
         ws.register_sidebar(sidebar.clone(), cx);
         ws.open_sidebar(cx);
     });
-    for name in ["main", "fix/calendar-load-performance-from-terminal"] {
-        if name != "main" {
-            fs.set_branch_name(dot_git, Some(name));
+    let mut branch_offset = None;
+    let long_branch = "fix/calendar-load-performance-from-terminal-in-large-workspaces";
+    for branch_name in ["main", long_branch] {
+        if branch_name == long_branch {
+            fs.set_branch_name(dot_git, Some(branch_name));
         }
         cx.condition(&sidebar, |sidebar, _| {
-            sidebar.entries.iter().any(|entry| matches!(
-            entry, Entry::Project { branch: Some((_, _, label)), .. } if label.as_ref() == name
-        ))
+            sidebar.entries.iter().any(|entry| {
+                matches!(
+                    entry,
+                    Entry::Project { branch: Some((_, _, label)), .. }
+                        if label.as_ref() == branch_name
+                )
+            })
         })
         .await;
-    }
-    for width in [200., 300., 420.] {
-        sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(width)), cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let name = cx.debug_bounds("sidebar-project-name-0").unwrap();
-        let branch = cx.debug_bounds("sidebar-project-branch-0").unwrap();
-        let add_terminal = cx.debug_bounds("ICON-Plus").unwrap();
-        assert!(name.size.width >= px(40.), "{width}: {name:?}");
-        assert!(branch.size.width >= px(32.), "{width}: {branch:?}");
-        assert!(
-            name.right() <= branch.left(),
-            "{width}: {name:?} {branch:?}"
-        );
-        assert!(
-            branch.right() <= add_terminal.left(),
-            "{width}: {branch:?} {add_terminal:?}"
-        );
+        for width in [200., 300., 420.] {
+            sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(width)), cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let name = cx.debug_bounds("sidebar-project-name-0").unwrap();
+            let branch = cx.debug_bounds("sidebar-project-branch-0").unwrap();
+            let add_terminal = cx.debug_bounds("ICON-Plus").unwrap();
+            assert!(name.size.width >= px(40.), "{width}: {name:?}");
+            assert!(branch.size.width >= px(32.), "{width}: {branch:?}");
+            let gap = branch.left() - name.right();
+            assert!(
+                (px(0.)..=px(8.)).contains(&gap),
+                "{width}: {name:?} {branch:?}"
+            );
+            if width >= 300. {
+                let offset = branch.left() - name.left();
+                assert_eq!(
+                    *branch_offset.get_or_insert(offset),
+                    offset,
+                    "the branch should follow the project name at {width}px with {branch_name}"
+                );
+            }
+            assert!(
+                branch.right() <= add_terminal.left(),
+                "{width}: {branch:?} {add_terminal:?}"
+            );
+            if branch_name == long_branch {
+                assert!(
+                    add_terminal.left() - branch.right() <= ROW_BUTTON_SIZE,
+                    "a long branch should use the space left by a short name at {width}px"
+                );
+            }
+        }
     }
     let ordinal = cx.debug_bounds("sidebar-project-ordinal-0").unwrap();
     let name = cx.debug_bounds("sidebar-project-name-0").unwrap();

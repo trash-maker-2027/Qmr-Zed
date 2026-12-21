@@ -15,8 +15,8 @@ on the same side.
 
 Projects are numbered in sidebar order. Filtering the list keeps the same
 numbers. If you narrow the sidebar or increase the UI font size, the numbers
-disappear to leave room for project and branch names. Click a branch name to
-open the branch picker.
+disappear to leave room for project and branch names. Click the branch name
+next to a project to open the branch picker.
 
 The sidebar highlights the current project. A colored line marks the visible
 terminal, even when you move the keyboard selection to another row.

@@ -941,7 +941,6 @@ impl Sidebar {
                     div()
                         .debug_selector(|| format!("sidebar-project-branch-{index}"))
                         .min_w_0()
-                        .max_w(relative(0.46))
                         .child(
                             PopoverMenu::new(("project-branch", index))
                                 .full_width(true)
@@ -957,11 +956,6 @@ impl Sidebar {
                                     Button::new(("project-branch-trigger", index), name.clone())
                                         .full_width()
                                         .truncate(true)
-                                        .start_icon(
-                                            Icon::new(IconName::GitBranch)
-                                                .size(IconSize::XSmall)
-                                                .color(Color::Muted),
-                                        )
                                         .size(ButtonSize::Compact)
                                         .label_size(LabelSize::Small)
                                         .color(Color::Muted),
@@ -1037,7 +1031,7 @@ impl Sidebar {
                                     .id(("project-name", index))
                                     .tooltip(Tooltip::text(title.clone()))
                                     .debug_selector(|| format!("sidebar-project-name-{index}"))
-                                    .flex_1()
+                                    .flex_initial()
                                     .min_w_0()
                                     .overflow_hidden()
                                     .child(
@@ -1051,7 +1045,11 @@ impl Sidebar {
                                             .truncate(),
                                     ),
                             )
-                            .children(branch),
+                            .when_some(branch, |row, branch| {
+                                // Give the branch the remaining space, but cap its automatic
+                                // minimum at 40% so a long branch can't crowd out the project.
+                                row.child(h_flex().flex_1().w(relative(0.4)).child(branch))
+                            }),
                     )
                     .child(
                         IconButton::new(("new-terminal", index), IconName::Plus)
