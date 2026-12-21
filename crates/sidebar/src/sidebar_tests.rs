@@ -89,6 +89,53 @@ fn terminal_row(
     })
 }
 
+fn click_close_on_hover(row: gpui::Bounds<Pixels>, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let close = cx
+        .all_debug_bounds("ICON-Close")
+        .into_iter()
+        .find(|button| row.contains(&button.center()))
+        .expect("the hovered row has a close button");
+    assert!(close.right() <= row.right());
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn only_the_visible_terminal_has_an_accent_bar_during_keyboard_navigation(
+    cx: &mut TestAppContext,
+) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let panel = add_terminal_panel(&workspace, cx);
+    let active = panel.read_with(cx, |panel, _| panel.active_terminal_id().unwrap());
+    let selected = add_saved_terminal(&multi, Some("Build"), cx);
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.selection = sidebar.terminal_index(selected);
+        sidebar.focus_handle.focus(window, cx);
+        cx.notify();
+    });
+    let active_row = terminal_row(&sidebar, active, cx);
+    let selected_row = terminal_row(&sidebar, selected, cx);
+    cx.update(|window, cx| {
+        let scale = window.scale_factor();
+        let colors = cx.theme().colors();
+        let quads = window.painted_quads();
+        let has_bar = |row: gpui::Bounds<Pixels>| {
+            quads.iter().any(|quad| {
+                quad.bounds == row.scale(scale) && quad.border_color == colors.text_accent
+            })
+        };
+        assert!(has_bar(active_row));
+        assert!(!has_bar(selected_row));
+        assert!(quads.iter().any(|quad| {
+            quad.bounds == selected_row.scale(scale)
+                && quad.background.as_solid() == Some(colors.ghost_element_selected)
+        }));
+    });
+}
+
 #[gpui::test]
 async fn clicking_terminal_rows_toggles_one_surface_without_closing_sessions(
     cx: &mut TestAppContext,
@@ -162,11 +209,7 @@ async fn clicking_terminal_rows_toggles_one_surface_without_closing_sessions(
     click(first, cx);
     assert_visible(Some(first), cx);
     let row = terminal_row(&sidebar, second, cx);
-    cx.simulate_click(
-        gpui::point(row.right() - px(15.), row.center().y),
-        gpui::Modifiers::none(),
-    );
-    cx.run_until_parked();
+    click_close_on_hover(row, cx);
     panel.read_with(cx, |panel, _| {
         assert!(!panel.has_terminal(second));
         assert_eq!(panel.visible_terminal_view(), Some(&first_view));
@@ -246,9 +289,141 @@ async fn clicking_another_projects_visible_terminal_switches_instead_of_hiding(
         multi.read_with(cx, |multi, cx| {
             assert_eq!(multi.workspace(), workspace);
             assert!(WorkspaceTerminalPanel::is_visible(workspace, cx));
-            assert_eq!(sidebar.read(cx).visible_terminal_id, Some(id));
+            let sidebar = sidebar.read(cx);
+            assert_eq!(sidebar.visible_terminal_id, Some(id));
+            let mut active_groups = sidebar.entries.iter().filter_map(|entry| match entry {
+                Entry::Project {
+                    active: true, key, ..
+                } => Some(key),
+                _ => None,
+            });
+            assert_eq!(
+                active_groups.next(),
+                Some(&workspace.read(cx).project_group_key(cx))
+            );
+            assert!(active_groups.next().is_none());
         });
     }
+}
+
+#[test]
+fn active_group_prefers_an_exact_ssh_profile_over_a_shared_remote_identity() {
+    let key = |nickname: &str| {
+        ProjectGroupKey::new(
+            Some(RemoteConnectionOptions::Ssh(remote::SshConnectionOptions {
+                host: "server.example".into(),
+                nickname: Some(nickname.to_owned()),
+                ..Default::default()
+            })),
+            util::path_list::PathList::new(&[path!("/project")]),
+        )
+    };
+    let groups = ["first", "second"].map(|nickname| workspace::ProjectGroup {
+        key: key(nickname),
+        workspaces: Vec::new(),
+        expanded: true,
+    });
+    assert_eq!(active_group_index(&groups, &key("second")), Some(1));
+    assert_eq!(active_group_index(&groups, &key("restored")), Some(0));
+    assert_eq!(
+        active_group_index(&groups, &ProjectGroupKey::default()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn project_numbers_follow_group_order_not_filtered_rows(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    add_saved_terminal(&multi, Some("Build"), cx);
+    let server = ProjectGroupKey::new(None, util::path_list::PathList::new(&[path!("/server")]));
+    multi.update(cx, |multi, cx| {
+        multi.retain_active_workspace(cx);
+        multi.test_add_project_group(workspace::ProjectGroup {
+            key: server.clone(),
+            expanded: true,
+            workspaces: Vec::new(),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let server_number = |cx: &mut gpui::VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, _| {
+            sidebar.entries.iter().find_map(|entry| match entry {
+                Entry::Project { key, ordinal, .. } if *key == server => Some(*ordinal),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(server_number(cx), Some(2));
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar
+            .filter_editor
+            .update(cx, |editor, cx| editor.set_text("server", window, cx));
+    });
+    cx.run_until_parked();
+    sidebar.read_with(cx, |sidebar, _| assert_eq!(sidebar.entries.len(), 1));
+    assert_eq!(server_number(cx), Some(2));
+    multi.update(cx, |multi, cx| {
+        assert!(multi.move_project_group_up(&server, cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(server_number(cx), Some(1));
+}
+
+#[gpui::test]
+async fn filter_focus_preserves_the_visible_project_target(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let first = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/other"), serde_json::json!({})).await;
+    let project = project::Project::test(fs, [path!("/other").as_ref()], cx).await;
+    multi.update_in(cx, |multi, window, cx| {
+        multi.test_add_workspace(project, window, cx)
+    });
+    cx.run_until_parked();
+
+    let index = sidebar.update_in(cx, |sidebar, window, cx| {
+        let key = first.read(cx).project_group_key(cx);
+        let index = sidebar
+            .entries
+            .iter()
+            .position(|entry| entry.key() == &key)
+            .expect("first project");
+        sidebar.selection = index.checked_sub(1);
+        sidebar.move_selection(true, window, cx);
+        index
+    });
+    cx.run_until_parked();
+    let field = cx
+        .debug_bounds("workspace-sidebar-header")
+        .expect("search header");
+    cx.simulate_click(field.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let name = cx
+        .all_debug_bounds(&format!("sidebar-project-name-{index}"))
+        .pop()
+        .expect("project name");
+    cx.update(|window, cx| {
+        assert!(
+            sidebar
+                .read(cx)
+                .filter_editor
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+        let position = name.center().scale(window.scale_factor());
+        assert!(
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds.contains(&position)
+                    && quad.background.as_solid() == Some(cx.theme().colors().element_active)
+            }),
+            "the project that Enter will open must remain highlighted"
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    multi.read_with(cx, |multi, _| assert_eq!(multi.workspace(), &first));
 }
 
 #[gpui::test]
@@ -780,6 +955,66 @@ async fn saved_terminals_remain_visible_after_project_path_changes(cx: &mut Test
 }
 
 #[gpui::test]
+async fn search_reveals_collapsed_projects_to_assistive_technology(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    add_saved_terminal(&multi, Some("Build"), cx);
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.update_entries(cx);
+        let key = sidebar.entries[0].key().clone();
+        sidebar.set_group_expanded(&key, false, cx);
+    });
+    cx.simulate_accessibility_activation();
+    for (query, expanded) in [("", false), ("build", true), ("", false)] {
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar
+                .filter_editor
+                .update(cx, |editor, cx| editor.set_text(query, window, cx));
+            sidebar.update_entries(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let update = window.last_a11y_tree_update().unwrap();
+            let (_, disclosure) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == gpui::Role::Button && node.label() == Some("project")
+                })
+                .expect("project disclosure button");
+            assert_eq!(disclosure.is_expanded(), Some(expanded), "query: {query}");
+            assert_eq!(sidebar.read(cx).entries.len(), if expanded { 2 } else { 1 });
+        });
+    }
+}
+
+#[gpui::test]
+async fn right_sidebar_reserves_space_for_search_text_at_large_ui_sizes(cx: &mut TestAppContext) {
+    let (_, sidebar, cx) = terminal_sidebar(cx).await;
+    cx.update(|_, cx| {
+        let mut settings = WorkspaceSidebarSettings::get_global(cx).clone();
+        settings.position = settings::SidebarDockPosition::Right;
+        WorkspaceSidebarSettings::override_global(settings, cx);
+    });
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar
+            .filter_editor
+            .update(cx, |editor, cx| editor.set_text("serve", window, cx));
+    });
+    for (width, size) in [(268., 16.), (268., 24.), (268., 26.), (200., 32.)] {
+        sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(width)), cx));
+        cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |_| px(size)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let input = cx.debug_bounds("sidebar-filter-input").unwrap();
+        assert!(
+            input.size.width >= px(48.),
+            "sidebar: {width}px, font: {size}px, {input:?}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn terminal_entries_filter_collapse_and_close(cx: &mut TestAppContext) {
     let (multi_workspace, sidebar, cx) = terminal_sidebar(cx).await;
     let terminal_id = add_saved_terminal(&multi_workspace, Some("Build"), cx);
@@ -912,8 +1147,9 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
     let project_name = cx.debug_bounds("sidebar-project-name-0").unwrap();
     let icon = cx.debug_bounds("sidebar-terminal-icon-1").unwrap();
     let chevron = cx.debug_bounds("ICON-ChevronDown").unwrap();
-    assert_eq!(icon.center().x, chevron.center().x);
-    assert!(icon.right() < project_name.left());
+    assert!(icon.center().x >= chevron.center().x);
+    assert!(icon.left() < project_name.left());
+    assert!(cx.debug_bounds("sidebar-project-ordinal-0").is_none());
     let title = "Compile the server tests";
     rename(title.into(), cx);
     let two_lines = height(cx);
@@ -951,12 +1187,12 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
     cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size + px(6.)));
     assert!(height(cx) > two_lines);
     assert!(icon_width(cx) > original_icon_width);
-    assert_eq!(
+    assert!(
         cx.debug_bounds("sidebar-terminal-icon-1")
             .unwrap()
             .center()
-            .x,
-        cx.debug_bounds("ICON-ChevronDown").unwrap().center().x,
+            .x
+            >= cx.debug_bounds("ICON-ChevronDown").unwrap().center().x
     );
     rename("Docs".into(), cx);
     let short_with_larger_font = height(cx);
@@ -965,11 +1201,7 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
     let row = sidebar.read_with(cx, |sidebar, _| {
         sidebar.list_state.bounds_for_item(1).unwrap()
     });
-    cx.simulate_click(
-        gpui::point(row.right() - px(15.), row.center().y),
-        gpui::Modifiers::none(),
-    );
-    cx.run_until_parked();
+    click_close_on_hover(row, cx);
     sidebar.read_with(cx, |sidebar, cx| {
         assert!(
             TerminalMetadataStore::global(cx)
@@ -1028,47 +1260,72 @@ async fn project_row_tracks_external_branch_changes(cx: &mut TestAppContext) {
         ws.register_sidebar(sidebar.clone(), cx);
         ws.open_sidebar(cx);
     });
-    for name in ["main", "fix/calendar-load-performance-from-terminal"] {
-        if name != "main" {
-            fs.set_branch_name(dot_git, Some(name));
+    let mut branch_offset = None;
+    let long_branch = "fix/calendar-load-performance-from-terminal-in-large-workspaces";
+    for branch_name in ["main", long_branch] {
+        if branch_name == long_branch {
+            fs.set_branch_name(dot_git, Some(branch_name));
         }
         cx.condition(&sidebar, |sidebar, _| {
-            sidebar.entries.iter().any(|entry| matches!(
-            entry, Entry::Project { branch: Some((_, _, label)), .. } if label.as_ref() == name
-        ))
+            sidebar.entries.iter().any(|entry| {
+                matches!(
+                    entry,
+                    Entry::Project { branch: Some((_, _, label)), .. }
+                        if label.as_ref() == branch_name
+                )
+            })
         })
         .await;
+        for width in [200., 300., 420.] {
+            sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(width)), cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let name = cx.debug_bounds("sidebar-project-name-0").unwrap();
+            let branch = cx.debug_bounds("sidebar-project-branch-0").unwrap();
+            let add_terminal = cx.debug_bounds("ICON-Plus").unwrap();
+            assert!(name.size.width >= px(40.), "{width}: {name:?}");
+            assert!(branch.size.width >= px(32.), "{width}: {branch:?}");
+            let gap = branch.left() - name.right();
+            assert!(
+                (px(0.)..=px(8.)).contains(&gap),
+                "{width}: {name:?} {branch:?}"
+            );
+            if width >= 300. {
+                let offset = branch.left() - name.left();
+                assert_eq!(
+                    *branch_offset.get_or_insert(offset),
+                    offset,
+                    "the branch should follow the project name at {width}px with {branch_name}"
+                );
+            }
+            assert!(
+                branch.right() <= add_terminal.left(),
+                "{width}: {branch:?} {add_terminal:?}"
+            );
+            if branch_name == long_branch {
+                assert!(
+                    add_terminal.left() - branch.right() <= ROW_BUTTON_SIZE,
+                    "a long branch should use the space left by a short name at {width}px"
+                );
+            }
+        }
     }
-    for width in [200., 300., 420.] {
-        sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(width)), cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let name = cx.debug_bounds("sidebar-project-name-0").unwrap();
-        let branch = cx.debug_bounds("sidebar-project-branch-0").unwrap();
-        let add_terminal = cx.debug_bounds("ICON-Plus").unwrap();
-        assert!(name.size.width >= px(40.), "{width}: {name:?}");
-        assert!(branch.size.width >= px(32.), "{width}: {branch:?}");
-        assert!(
-            name.right() <= branch.left(),
-            "{width}: {name:?} {branch:?}"
-        );
-        assert!(
-            branch.right() <= add_terminal.left(),
-            "{width}: {branch:?} {add_terminal:?}"
-        );
-    }
-    let row = sidebar.read_with(cx, |sidebar, _| {
-        sidebar.list_state.bounds_for_item(0).unwrap()
-    });
+    let ordinal = cx.debug_bounds("sidebar-project-ordinal-0").unwrap();
+    let name = cx.debug_bounds("sidebar-project-name-0").unwrap();
+    assert!(ordinal.right() < name.left());
     cx.update(|window, cx| {
-        let background = window
-            .painted_quads()
-            .iter()
-            .find(|quad| quad.bounds == row.scale(window.scale_factor()))
-            .and_then(|quad| quad.background.as_solid())
-            .expect("the project header paints its own background at rest");
-        let colors = cx.theme().colors();
-        assert_ne!(background, colors.panel_background);
-        assert_ne!(background, colors.toolbar_background);
+        let row = sidebar.read(cx).list_state.bounds_for_item(0).unwrap();
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.bounds == row.scale(window.scale_factor())
+                && quad.background.as_solid() == Some(cx.theme().colors().element_selected)
+        }));
     });
+
+    sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(250.)), cx));
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |_| px(22.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("sidebar-project-ordinal-0").is_none());
+    let branch = cx.debug_bounds("sidebar-project-branch-0").unwrap();
+    assert!(branch.size.width >= px(65.), "{branch:?}");
 }

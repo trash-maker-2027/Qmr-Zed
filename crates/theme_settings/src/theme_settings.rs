@@ -438,20 +438,32 @@ mod tests {
     use gpui::{AssetSource, Hsla, Rgba, SharedString};
     use std::borrow::Cow;
 
-    struct ClaudeAssets;
+    const THEME_ASSETS: [(&str, &[u8]); 2] = [
+        (
+            "themes/claude/claude.json",
+            include_bytes!("../../../assets/themes/claude/claude.json"),
+        ),
+        (
+            "themes/index/index.json",
+            include_bytes!("../../../assets/themes/index/index.json"),
+        ),
+    ];
 
-    impl AssetSource for ClaudeAssets {
+    struct DefaultThemeAssets;
+
+    impl AssetSource for DefaultThemeAssets {
         fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-            const JSON: &[u8] = include_bytes!("../../../assets/themes/claude/claude.json");
-            Ok((path == "themes/claude/claude.json").then_some(Cow::Borrowed(JSON)))
+            Ok(THEME_ASSETS
+                .into_iter()
+                .find_map(|(name, data)| (name == path).then_some(Cow::Borrowed(data))))
         }
 
         fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-            Ok(if "themes/claude/claude.json".starts_with(path) {
-                vec!["themes/claude/claude.json".into()]
-            } else {
-                Vec::new()
-            })
+            Ok(THEME_ASSETS
+                .into_iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .map(|(name, _)| name.into())
+                .collect())
         }
     }
 
@@ -473,8 +485,8 @@ mod tests {
     }
 
     #[test]
-    fn bundled_claude_themes_load_with_readable_text_and_icons() {
-        let registry = ThemeRegistry::new(Box::new(ClaudeAssets));
+    fn bundled_defaults_and_claude_themes_load_with_readable_text_and_icons() {
+        let registry = ThemeRegistry::new(Box::new(DefaultThemeAssets));
         load_bundled_themes(&registry);
         let icons = registry
             .get_icon_theme(theme::CLAUDE_ICON_THEME_NAME)
@@ -483,6 +495,7 @@ mod tests {
         for (name, appearance) in [
             (::settings::DEFAULT_LIGHT_THEME, Appearance::Light),
             (::settings::DEFAULT_DARK_THEME, Appearance::Dark),
+            ("Claude Light", Appearance::Light),
         ] {
             let theme = registry.get(name).unwrap();
             assert_eq!(theme.appearance(), appearance);
@@ -490,6 +503,8 @@ mod tests {
             for (foreground, background) in [
                 (colors.text, colors.panel_background),
                 (colors.text_muted, colors.panel_background),
+                (colors.text_muted, colors.surface_background),
+                (colors.terminal_foreground, colors.terminal_background),
                 (colors.editor_foreground, colors.editor_background),
             ] {
                 assert!(
@@ -517,5 +532,34 @@ mod tests {
             theme::DEFAULT_ICON_THEME_NAME
         );
         assert!(registry.get(theme::DEFAULT_DARK_THEME).is_ok());
+    }
+
+    #[test]
+    fn index_light_keeps_workspace_labels_legible_when_highlighted() {
+        let registry = ThemeRegistry::new(Box::new(DefaultThemeAssets));
+        load_bundled_themes(&registry);
+        let theme = registry
+            .get("QMR Index Light")
+            .expect("bundled light theme");
+        let colors = theme.colors();
+        assert_eq!(colors.terminal_background, colors.editor_background);
+        assert_eq!(colors.panel_background, colors.title_bar_background);
+        assert_ne!(colors.surface_background, colors.panel_background);
+        for background in [
+            colors.panel_background,
+            colors.ghost_element_hover,
+            colors.element_selected,
+            colors.element_active,
+            colors
+                .surface_background
+                .blend(colors.text_accent.opacity(0.08)),
+        ] {
+            for foreground in [colors.text, colors.text_muted, colors.text_accent] {
+                assert!(
+                    contrast_ratio(foreground, background) >= 4.5,
+                    "{foreground:?} on {background:?}"
+                );
+            }
+        }
     }
 }

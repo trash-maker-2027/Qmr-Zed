@@ -28,7 +28,7 @@ If you would like to use distinct themes for light mode/dark mode that can be se
 {
   "theme": {
     "dark": "Claude Dark",
-    "light": "Claude Light",
+    "light": "QMR Index Light",
     // Mode to use (dark, light) or "system" to follow the OS's light/dark mode (default)
     "mode": "system"
   },

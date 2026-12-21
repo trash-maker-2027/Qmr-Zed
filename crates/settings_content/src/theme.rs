@@ -333,7 +333,7 @@ pub enum ThemeSelection {
     },
 }
 
-pub const DEFAULT_LIGHT_THEME: &'static str = "Claude Light";
+pub const DEFAULT_LIGHT_THEME: &'static str = "QMR Index Light";
 pub const DEFAULT_DARK_THEME: &'static str = "Claude Dark";
 
 impl Default for ThemeSelection {

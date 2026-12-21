@@ -7,10 +7,10 @@ description: Browse, install, and create themes for QMR Zed. Includes built-in t
 
 QMR Zed comes with a number of built-in themes, with more themes available as extensions.
 
-QMR Zed defaults to **Claude Light** and **Claude Dark**, switching with your
-system appearance. Both use warm neutral surfaces and terracotta accents across
-the editor, panels, menus, and terminal. Existing theme choices take precedence
-over these defaults.
+By default, QMR Zed follows your system appearance. **QMR Index Light** uses
+off-white backgrounds and green accents in the editor, sidebar, and terminal.
+**Claude Dark** is the default dark theme. Your existing theme choices take
+precedence. You can still select **Claude Light** in the Theme Selector.
 
 ## Selecting a Theme
 
@@ -42,7 +42,7 @@ You can set the mode to `"dark"` or `"light"` to ignore the current system mode.
 {
   "theme": {
     "mode": "system",
-    "light": "Claude Light",
+    "light": "QMR Index Light",
     "dark": "Claude Dark"
   }
 }
@@ -67,7 +67,7 @@ the requested mode. For example, switching to dark mode produces:
 {
   "theme": {
     "mode": "dark",
-    "light": "Claude Light",
+    "light": "QMR Index Light",
     "dark": "Claude Dark"
   }
 }

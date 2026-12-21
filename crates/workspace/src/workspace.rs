@@ -18756,11 +18756,12 @@ mod tests {
 
         init_test(cx);
         cx.update(|cx| {
-            theme_settings::load_user_theme(
-                &ThemeRegistry::global(cx),
-                include_bytes!("../../../assets/themes/claude/claude.json"),
-            )
-            .unwrap();
+            for theme in [
+                include_bytes!("../../../assets/themes/index/index.json").as_slice(),
+                include_bytes!("../../../assets/themes/claude/claude.json").as_slice(),
+            ] {
+                theme_settings::load_user_theme(&ThemeRegistry::global(cx), theme).unwrap();
+            }
             theme_settings::reload_theme(cx);
         });
 

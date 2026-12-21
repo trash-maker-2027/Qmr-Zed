@@ -31,7 +31,7 @@ QMR Zed supports separate themes for light and dark mode with automatic switchin
 {
   "theme": {
     "mode": "system",
-    "light": "Claude Light",
+    "light": "QMR Index Light",
     "dark": "Claude Dark"
   }
 }
