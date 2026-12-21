@@ -11084,6 +11084,9 @@ mod tests {
 
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
+        fs.create_dir(paths::settings_file().parent().expect("settings directory"))
+            .await
+            .expect("create settings directory");
         let project = Project::test(fs.clone(), [], cx).await;
         let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
             let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
@@ -11154,6 +11157,10 @@ mod tests {
                 Err(false),
             ),
         ] {
+            // Remembering a choice edits the file and reloads it. The previous
+            // case's saved rules must not replace this case's in-memory settings.
+            fs.insert_file(paths::settings_file(), settings.as_bytes().to_vec())
+                .await;
             cx.update_global(|store: &mut SettingsStore, cx| {
                 store
                     .set_user_settings(settings, cx)
@@ -11183,7 +11190,7 @@ mod tests {
                 cx.run_until_parked();
                 assert!(
                     (&mut task).now_or_never().is_none(),
-                    "must await the answer"
+                    "expected to wait for {answer} under {settings}"
                 );
                 assert!(!cx.has_pending_prompt());
                 let notification = workspace.read_with(cx, |workspace, _| {
@@ -11260,9 +11267,7 @@ mod tests {
                         (),
                         Rc::new(()),
                         ResourceExecutionBill {
-                            root: ExecutionBillRoot::LanguageServer {
-                                name: "another-server".into(),
-                            },
+                            root: ExecutionBillRoot::Extension { id: "html".into() },
                             reasoning: vec![],
                             source: None,
                         },
