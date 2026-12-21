@@ -932,6 +932,10 @@ impl Sidebar {
                 let toggle_key = key.clone();
                 let new_key = key.clone();
                 let menu_key = key.clone();
+                // The chevron toggles the saved preference, even in search. Report
+                // the children search temporarily reveals to assistive technology.
+                let shown_expanded =
+                    expanded || matches!(self.entries.get(index + 1), Some(Entry::Terminal(_)));
                 let branch = branch.map(|(workspace, repository, name)| {
                     let workspace = workspace.downgrade();
                     div()
@@ -1012,7 +1016,7 @@ impl Sidebar {
                         )
                         .icon_size(IconSize::Small)
                         .aria_label(title.clone())
-                        .aria_expanded(expanded)
+                        .aria_expanded(shown_expanded)
                         .icon_color(if active { Color::Accent } else { Color::Muted })
                         .width(ROW_BUTTON_SIZE)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1382,19 +1386,23 @@ impl Sidebar {
         } else {
             px(0.)
         };
-        let separate_controls = controls_width > px(0.) && self.width - controls_width < px(160.);
+        // Reserve room for the query even after the clear button appears.
+        let min_search_width = px(160.).max(window.rem_size() * 10.);
+        let separate_controls =
+            controls_width > px(0.) && self.width - controls_width < min_search_width;
         let search_width = if separate_controls {
             self.width
         } else {
             self.width - controls_width
         };
+        let compact_search = search_width < min_search_width;
         let filter_focused = self.filter_editor.focus_handle(cx).is_focused(window);
         let mut search_controls = Some(
             h_flex()
                 .debug_selector(|| "workspace-sidebar-header".to_string())
                 .flex_1()
                 .min_w_0()
-                .gap_1()
+                .when_else(compact_search, |row| row.gap_px(), |row| row.gap_1())
                 .child(self.render_sidebar_toggle_button(cx))
                 .child(
                     h_flex()
@@ -1405,9 +1413,12 @@ impl Sidebar {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.filter_editor.focus_handle(cx).focus(window, cx);
                         }))
-                        .px_1p5()
                         .h(header_height - px(8.))
-                        .gap_1p5()
+                        .when_else(
+                            compact_search,
+                            |field| field.px(px(2.)).gap(px(2.)),
+                            |field| field.px_1p5().gap_1p5(),
+                        )
                         .border_b_1()
                         .border_color(if filter_focused {
                             cx.theme().colors().text_accent
@@ -1434,7 +1445,7 @@ impl Sidebar {
                                 IconButton::new("clear_filter", IconName::Close)
                                     .icon_size(IconSize::XSmall)
                                     .aria_label(i18n::text("Clear Search", cx))
-                                    .width(ButtonSize::Default.rems())
+                                    .width(ROW_BUTTON_SIZE)
                                     .tooltip(Tooltip::localized_text("Clear Search"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.reset_filter_editor_text(window, cx);
@@ -1454,7 +1465,7 @@ impl Sidebar {
                     header,
                     left_window_controls,
                     right_window_controls,
-                    separate_controls,
+                    true,
                 ),
                 Decorations::Server => header.mt_px().pb_px(),
             })
@@ -1569,6 +1580,7 @@ impl Sidebar {
     }
     fn render_filter_input(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .debug_selector(|| "sidebar-filter-input".to_string())
             .min_w_0()
             .flex_1()
             .capture_action(

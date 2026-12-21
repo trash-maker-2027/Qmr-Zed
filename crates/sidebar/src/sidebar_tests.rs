@@ -955,6 +955,66 @@ async fn saved_terminals_remain_visible_after_project_path_changes(cx: &mut Test
 }
 
 #[gpui::test]
+async fn search_reveals_collapsed_projects_to_assistive_technology(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    add_saved_terminal(&multi, Some("Build"), cx);
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.update_entries(cx);
+        let key = sidebar.entries[0].key().clone();
+        sidebar.set_group_expanded(&key, false, cx);
+    });
+    cx.simulate_accessibility_activation();
+    for (query, expanded) in [("", false), ("build", true), ("", false)] {
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar
+                .filter_editor
+                .update(cx, |editor, cx| editor.set_text(query, window, cx));
+            sidebar.update_entries(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let update = window.last_a11y_tree_update().unwrap();
+            let (_, disclosure) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == gpui::Role::Button && node.label() == Some("project")
+                })
+                .expect("project disclosure button");
+            assert_eq!(disclosure.is_expanded(), Some(expanded), "query: {query}");
+            assert_eq!(sidebar.read(cx).entries.len(), if expanded { 2 } else { 1 });
+        });
+    }
+}
+
+#[gpui::test]
+async fn right_sidebar_reserves_space_for_search_text_at_large_ui_sizes(cx: &mut TestAppContext) {
+    let (_, sidebar, cx) = terminal_sidebar(cx).await;
+    cx.update(|_, cx| {
+        let mut settings = WorkspaceSidebarSettings::get_global(cx).clone();
+        settings.position = settings::SidebarDockPosition::Right;
+        WorkspaceSidebarSettings::override_global(settings, cx);
+    });
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar
+            .filter_editor
+            .update(cx, |editor, cx| editor.set_text("serve", window, cx));
+    });
+    for (width, size) in [(268., 16.), (268., 24.), (268., 26.), (200., 32.)] {
+        sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(width)), cx));
+        cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |_| px(size)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let input = cx.debug_bounds("sidebar-filter-input").unwrap();
+        assert!(
+            input.size.width >= px(48.),
+            "sidebar: {width}px, font: {size}px, {input:?}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn terminal_entries_filter_collapse_and_close(cx: &mut TestAppContext) {
     let (multi_workspace, sidebar, cx) = terminal_sidebar(cx).await;
     let terminal_id = add_saved_terminal(&multi_workspace, Some("Build"), cx);
