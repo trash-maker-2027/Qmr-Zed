@@ -689,7 +689,7 @@ pub(crate) async fn remove_stale_uploads(fs: &Arc<dyn Fs>, uploads_dir: &Path) {
     }
 }
 
-fn valid_cache_id(id: &str) -> bool {
+pub(super) fn valid_cache_id(id: &str) -> bool {
     crate::valid_marketplace_segment(id)
         && !id.ends_with(['.', ' '])
         && !id.eq_ignore_ascii_case("work")

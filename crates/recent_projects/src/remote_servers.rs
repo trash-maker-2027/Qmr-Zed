@@ -2328,7 +2328,7 @@ impl RemoteServerProjects {
                 if let Some(store) = ExtensionStore::try_global(cx) {
                     store
                         .update(cx, |store, cx| {
-                            store.install_missing_extensions(
+                            store.install_dev_container_extensions(
                                 extension_ids.into_iter().map(Arc::from).collect(),
                                 cx,
                             )

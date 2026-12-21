@@ -357,10 +357,10 @@ fn registry_version(id: &str, version: &str) -> serde_json::Value {
     })
 }
 
-#[gpui::test]
-async fn startup_installs_missing_extensions_and_honors_opt_outs(cx: &mut TestAppContext) {
-    init_test(cx);
-    let (store, _) = create_extension_store(cx);
+fn record_marketplace_requests(
+    store: &Entity<ExtensionStore>,
+    cx: &mut TestAppContext,
+) -> Arc<Mutex<Vec<String>>> {
     let requests = Arc::new(Mutex::new(Vec::new()));
     store.read_with(cx, |store, _| {
         store.http_client.as_fake().replace_handler({
@@ -375,6 +375,14 @@ async fn startup_installs_missing_extensions_and_honors_opt_outs(cx: &mut TestAp
             }
         });
     });
+    requests
+}
+
+#[gpui::test]
+async fn startup_installs_missing_extensions_and_honors_opt_outs(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, _) = create_extension_store(cx);
+    let requests = record_marketplace_requests(&store, cx);
     store
         .update(cx, |store, cx| store.update_extensions_on_startup(cx))
         .await
@@ -404,7 +412,7 @@ async fn startup_installs_missing_extensions_and_honors_opt_outs(cx: &mut TestAp
     requests.lock().clear();
     store
         .update(cx, |store, cx| {
-            store.install_missing_extensions(
+            store.install_dev_container_extensions(
                 ["html", "pinned", "ruby", "ruby", "ruff", "../bad"]
                     .map(Arc::from)
                     .into(),
@@ -418,22 +426,103 @@ async fn startup_installs_missing_extensions_and_honors_opt_outs(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn startup_reads_the_current_install_list_after_scanning(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, _) = create_extension_store(cx);
+    let requests = record_marketplace_requests(&store, cx);
+    cx.update_global::<SettingsStore, _>(|settings, cx| {
+        settings
+            .set_user_settings(
+                r#"{"auto_install_extensions":{"html":false,"ruby":false}}"#,
+                cx,
+            )
+            .expect("initial settings");
+    });
+    let startup = store.update(cx, |store, cx| {
+        drop(store.reload(None, cx));
+        store.update_extensions_on_startup(cx)
+    });
+    cx.run_until_parked();
+    assert!(requests.lock().is_empty());
+    cx.update_global::<SettingsStore, _>(|settings, cx| {
+        settings
+            .set_user_settings(
+                r#"{"auto_install_extensions":{"html":false,"vue":true}}"#,
+                cx,
+            )
+            .expect("updated settings");
+    });
+    startup.await.expect("startup");
+    cx.run_until_parked();
+    assert_eq!(requests.lock().as_slice(), ["/extensions/vue/download"]);
+}
+
+#[gpui::test]
+async fn startup_preserves_an_unindexed_pinned_installation(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    insert_remote_relevant_extension(&fs, "html").await;
+    let store = create_extension_store_with(fs.clone(), Arc::new(ExtensionHostProxy::new()), cx);
+    let requests = record_marketplace_requests(&store, cx);
+    cx.update_global::<SettingsStore, _>(|settings, cx| {
+        settings
+            .set_user_settings(r#"{"auto_update_extensions":{"html":false}}"#, cx)
+            .expect("pin html");
+    });
+    store
+        .update(cx, |store, cx| {
+            store.extension_index.extensions.clear();
+            store.update_extensions_on_startup(cx)
+        })
+        .await
+        .expect("startup");
+    cx.run_until_parked();
+    assert!(
+        requests.lock().is_empty(),
+        "do not download over an existing directory"
+    );
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| {
+        assert_eq!(
+            store.extension_status("html"),
+            crate::ExtensionStatus::Installed("1.0.0".into())
+        );
+    });
+}
+
+#[gpui::test]
+async fn selected_version_waits_for_a_background_update(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, _) = create_extension_store(cx);
+    let requests = record_marketplace_requests(&store, cx);
+    let update = store.update(cx, |store, cx| {
+        let update = store.upgrade_extension("html".into(), "2.0.0".into(), cx);
+        store.install_extension("html".into(), "1.5.0".into(), cx);
+        store.install_extension("html".into(), "1.0.0".into(), cx);
+        update
+    });
+    update.await.expect_err("simulated registry unavailable");
+    cx.run_until_parked();
+    assert_eq!(
+        requests.lock().as_slice(),
+        [
+            "/extensions/html/2.0.0/download",
+            "/extensions/html/1.0.0/download"
+        ]
+    );
+}
+
+#[gpui::test]
 async fn dev_container_install_waits_for_pending_index_changes(cx: &mut TestAppContext) {
     init_test(cx);
     let (store, fs) = create_extension_store(cx);
     insert_remote_relevant_extension(&fs, "installed").await;
-    let requests = Arc::new(Mutex::new(Vec::new()));
+    let requests = record_marketplace_requests(&store, cx);
     store
         .update(cx, |store, cx| {
-            store.http_client.as_fake().replace_handler({
-                let requests = requests.clone();
-                move |_, request| {
-                    requests.lock().push(request.uri().path().to_owned());
-                    async { Ok(Response::builder().status(503).body("offline".into())?) }
-                }
-            });
             drop(store.reload(None, cx));
-            store.install_missing_extensions(vec!["installed".into(), "missing".into()], cx)
+            store.install_dev_container_extensions(vec!["installed".into(), "missing".into()], cx)
         })
         .await
         .expect("wait for the scan");
@@ -653,6 +742,47 @@ schema_version = 1"#;
 }
 
 #[gpui::test]
+async fn automatic_downloads_preserve_an_installation_that_appeared_or_changed(
+    cx: &mut TestAppContext,
+) {
+    use crate::MarketplaceInstall;
+
+    cx.executor().allow_parking();
+    let tree = TempTree::new(json!({
+        "installed": {"html": {
+            "extension.toml": "id = 'html'\nname = 'HTML'\nversion = '1.0.0'\nschema_version = 1",
+            "marker": "pinned"
+        }}
+    }));
+    let root = tree.path().canonicalize().expect("extensions directory");
+    let destination = root.join("installed/html");
+    let fs = RealFs::new(None, cx.executor());
+    for request in [
+        MarketplaceInstall::Startup,
+        MarketplaceInstall::DevContainer,
+        MarketplaceInstall::AutoUpdate {
+            from: "0.9.0".into(),
+            to: "2.0.0".into(),
+        },
+    ] {
+        let staging = tempfile::tempdir_in(&root).expect("staging");
+        let staged = staging.path().join("new/html");
+        fs.create_dir(&staged).await.expect("downloaded extension");
+        let published =
+            crate::publish_installation(fs.clone(), staging, &staged, &destination, &request)
+                .await
+                .expect("skip obsolete download");
+        assert!(!published);
+        assert_eq!(
+            fs.load(&destination.join("marker"))
+                .await
+                .expect("previous version"),
+            "pinned"
+        );
+    }
+}
+
+#[gpui::test]
 async fn a_download_cannot_replace_a_new_dev_override(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     fs.create_dir(Path::new("/extensions/installed"))
@@ -664,9 +794,15 @@ async fn a_download_cannot_replace_a_new_dev_override(cx: &mut TestAppContext) {
     let staged = Path::new("/new/example");
     fs.insert_tree(staged, json!({"extension.toml": "downloaded"}))
         .await;
-    let error = crate::publish_installation(fs.as_ref(), staging, staged, destination)
-        .await
-        .expect_err("preserve the development extension");
+    let error = crate::publish_installation(
+        fs.clone(),
+        staging,
+        staged,
+        destination,
+        &crate::MarketplaceInstall::Latest,
+    )
+    .await
+    .expect_err("preserve the development extension");
     assert!(error.to_string().contains("development extension"));
     assert_eq!(
         fs.canonicalize(destination).await.expect("link target"),
@@ -686,9 +822,15 @@ async fn failed_publish_restores_the_previous_installation(cx: &mut TestAppConte
     let staging = tempfile::tempdir_in(&root).expect("staging");
     let staged = staging.path().join("missing");
     assert!(
-        crate::publish_installation(fs.as_ref(), staging, &staged, &destination)
-            .await
-            .is_err()
+        crate::publish_installation(
+            fs.clone(),
+            staging,
+            &staged,
+            &destination,
+            &crate::MarketplaceInstall::Latest
+        )
+        .await
+        .is_err()
     );
     assert_eq!(
         fs.load(&destination.join("old"))
@@ -2142,6 +2284,60 @@ async fn sync_converts_a_legacy_language_dependency_to_toml(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn failed_dev_snapshot_does_not_block_other_extensions(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    insert_remote_relevant_extension(&fs, "healthy").await;
+    insert_dev_source(&fs, "dev").await;
+    fs.insert_tree(
+        "/outside",
+        json!({"config.toml": "not part of the extension"}),
+    )
+    .await;
+    fs.insert_symlink("/dev/dev/linked", "/outside".into())
+        .await;
+    let store = create_extension_store_with(fs.clone(), Arc::new(ExtensionHostProxy::new()), cx);
+    let (options, counter, syncs, installs) =
+        setup_mock_remote_tracking_fingerprints(cx, server_cx);
+    counter.update(server_cx, |state, _| {
+        state.installed_fingerprints.insert("dev".into(), Some(1));
+        state.installed_fingerprints.insert("removed".into(), None);
+    });
+    let client = RemoteClient::connect_mock(options, cx).await;
+    store.update(cx, |store, cx| {
+        let entry = store
+            .extension_index
+            .extensions
+            .get_mut("dev")
+            .expect("dev extension");
+        Arc::make_mut(&mut entry.manifest).languages = vec![rel_path_buf("linked")];
+        store.register_test_client(&client, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(syncs.load(Ordering::SeqCst), 1);
+    assert_eq!(installs.load(Ordering::SeqCst), 1);
+    counter.read_with(server_cx, |state, _| {
+        assert_eq!(state.installed_fingerprints["dev"], Some(1));
+        assert!(state.installed_fingerprints.contains_key("healthy"));
+        assert!(!state.installed_fingerprints.contains_key("removed"));
+    });
+
+    fs.insert_tree("/dev/dev/local", json!({"config.toml": "name = 'Local'"}))
+        .await;
+    fs.insert_symlink("/dev/dev/linked", "/dev/dev/local".into())
+        .await;
+    cx.executor().advance_clock(remote_sync_retry_delay(0));
+    cx.run_until_parked();
+    assert_eq!(syncs.load(Ordering::SeqCst), 2);
+    counter.read_with(server_cx, |state, _| {
+        assert!(state.installed_fingerprints["dev"].is_some_and(|hash| hash != 1));
+    });
+}
+
+#[gpui::test]
 async fn failed_dev_snapshot_does_not_offer_a_live_directory(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
@@ -2157,7 +2353,8 @@ async fn failed_dev_snapshot_does_not_offer_a_live_directory(
             .unwrap()
             .dev = true;
     });
-    let (options, _counter, requests) = setup_mock_remote(cx, server_cx);
+    let (options, _counter, requests, installs) =
+        setup_mock_remote_with_install_failures(cx, server_cx, 0);
     let client = RemoteClient::connect_mock(options, cx).await;
     ExtensionStore::sync_extensions_to_remote(
         &store.downgrade(),
@@ -2167,7 +2364,8 @@ async fn failed_dev_snapshot_does_not_offer_a_live_directory(
     )
     .await
     .expect_err("the development source was removed");
-    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(installs.load(Ordering::SeqCst), 0);
 }
 
 #[gpui::test]
@@ -5138,6 +5336,13 @@ fn setup_mock_remote_tracking_fingerprints(
         |counter, envelope: TypedEnvelope<proto::SyncExtensions>, mut cx| async move {
             let missing_extensions = counter.update(&mut cx, |counter, _cx| {
                 counter.sync_count.fetch_add(1, Ordering::SeqCst);
+                counter.installed_fingerprints.retain(|id, _| {
+                    envelope
+                        .payload
+                        .extensions
+                        .iter()
+                        .any(|extension| extension.id == *id)
+                });
                 envelope
                     .payload
                     .extensions

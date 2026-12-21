@@ -156,14 +156,150 @@ fn marketplace_url(segments: &[&str], query: &[(&str, &str)]) -> Result<Url> {
     Ok(url)
 }
 
+#[derive(Clone)]
+enum MarketplaceInstall {
+    Latest,
+    Startup,
+    DevContainer,
+    Selected(Arc<str>),
+    Upgrade(Arc<str>),
+    AutoUpdate { from: Arc<str>, to: Arc<str> },
+}
+
+impl MarketplaceInstall {
+    fn only_if_missing(&self) -> bool {
+        matches!(self, Self::Startup | Self::DevContainer)
+    }
+
+    fn enabled(&self, id: &str, settings: &ExtensionSettings) -> bool {
+        match self {
+            Self::Startup => settings.auto_install_extensions.get(id) == Some(&true),
+            Self::DevContainer => settings.should_auto_install(id),
+            Self::AutoUpdate { .. } => settings.should_auto_update(id),
+            _ => true,
+        }
+    }
+
+    fn download_url(&self, id: &str, channel: ReleaseChannel) -> Result<Url> {
+        if let Some(version) = self.requested_version() {
+            return marketplace_url(&[id, version, "download"], &[]);
+        }
+
+        let schema_versions = schema_version_range();
+        let wasm_api_versions = wasm_api_version_range(channel);
+        marketplace_url(
+            &[id, "download"],
+            &[
+                ("min_schema_version", &schema_versions.start().to_string()),
+                ("max_schema_version", &schema_versions.end().to_string()),
+                (
+                    "min_wasm_api_version",
+                    &wasm_api_versions.start().to_string(),
+                ),
+                ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
+            ],
+        )
+    }
+
+    fn requested_version(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Latest | Self::Startup | Self::DevContainer => None,
+            Self::Selected(version)
+            | Self::Upgrade(version)
+            | Self::AutoUpdate { to: version, .. } => Some(version),
+        }
+    }
+}
+
+async fn stage_extension_download(
+    http_client: Arc<dyn HttpClient>,
+    fs: Arc<dyn Fs>,
+    url: Url,
+    staging_dir: PathBuf,
+    requested_id: Arc<str>,
+    requested_version: Option<Arc<str>>,
+) -> Result<(tempfile::TempDir, PathBuf)> {
+    log::info!(
+        "installing extension {requested_id} {}",
+        requested_version.as_deref().unwrap_or("latest")
+    );
+    let mut response = http_client
+        .get(url.as_ref(), Default::default(), true)
+        .await
+        .context("downloading extension")?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "extension download returned {}",
+        response.status()
+    );
+
+    let content_length = response
+        .headers()
+        .get(http_client::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
+
+    let mut body = BufReader::new(response.body_mut());
+    let mut tar_gz_bytes = Vec::new();
+    body.read_to_end(&mut tar_gz_bytes).await?;
+
+    if let Some(content_length) = content_length {
+        let actual_len = tar_gz_bytes.len();
+        if content_length != actual_len {
+            bail!(
+                "downloaded extension size {actual_len} does not match content length {content_length}"
+            );
+        }
+    }
+
+    let decompressed_bytes = GzipDecoder::new(BufReader::new(tar_gz_bytes.as_slice()));
+    let archive = Archive::new(decompressed_bytes);
+
+    fs.create_dir(&staging_dir).await?;
+    let temp_dir = tempfile::tempdir_in(&staging_dir)?;
+    let staged = temp_dir.path().join("new").join(requested_id.as_ref());
+    archive.unpack(&staged).await?;
+    let manifest = ExtensionManifest::load(fs, &staged).await?;
+    anyhow::ensure!(
+        manifest.id == requested_id,
+        "downloaded extension ID does not match request"
+    );
+    if let Some(version) = requested_version {
+        anyhow::ensure!(
+            manifest.version == version,
+            "downloaded extension version does not match request"
+        );
+    }
+    Ok((temp_dir, staged))
+}
+
+// The index can miss an installation, and another instance may have installed
+// or changed it while we downloaded the archive. Recheck before moving anything.
 async fn publish_installation(
-    fs: &dyn Fs,
+    fs: Arc<dyn Fs>,
     temp_dir: tempfile::TempDir,
     staged: &Path,
     destination: &Path,
-) -> Result<()> {
+    request: &MarketplaceInstall,
+) -> Result<bool> {
     let previous = temp_dir.path().join("previous");
     let existing = fs.metadata(destination).await?;
+    if request.only_if_missing() && existing.is_some() {
+        return Ok(false);
+    }
+    if let MarketplaceInstall::AutoUpdate { from, .. } = request {
+        if !existing
+            .as_ref()
+            .is_some_and(|entry| entry.is_dir && !entry.is_symlink)
+        {
+            return Ok(false);
+        }
+        let manifest = ExtensionManifest::load(fs.clone(), destination).await?;
+        if manifest.version != *from
+            || destination.file_name().and_then(|id| id.to_str()) != Some(manifest.id.as_ref())
+        {
+            return Ok(false);
+        }
+    }
     if let Some(existing) = &existing {
         // A development override may have appeared while the download was in flight.
         anyhow::ensure!(
@@ -196,7 +332,7 @@ async fn publish_installation(
         }
         return Err(error);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn valid_marketplace_segment(value: &str) -> bool {
@@ -251,6 +387,7 @@ pub struct ExtensionStore {
     pub installed_dir: PathBuf,
     pub staging_dir: PathBuf,
     pub outstanding_operations: BTreeMap<Arc<str>, ExtensionOperation>,
+    pending_version_selections: HashMap<Arc<str>, Arc<str>>,
     pub index_path: PathBuf,
     pub modified_extensions: HashSet<Arc<str>>,
     pub wasm_host: Arc<WasmHost>,
@@ -467,6 +604,7 @@ impl ExtensionStore {
             index_path,
             builder: Arc::new(ExtensionBuilder::new(builder_client, build_dir)),
             outstanding_operations: Default::default(),
+            pending_version_selections: HashMap::default(),
             modified_extensions: Default::default(),
             wasm_host: WasmHost::new(
                 fs.clone(),
@@ -754,22 +892,24 @@ impl ExtensionStore {
     }
 
     fn update_extensions_on_startup(&self, cx: &mut Context<Self>) -> Task<Result<()>> {
-        let extensions = ExtensionSettings::get_global(cx)
-            .auto_install_extensions
-            .keys()
-            .cloned()
-            .collect();
-        let install = self.install_missing_extensions(extensions, cx);
+        let ready = self.wait_for_index();
         cx.spawn(async move |this, cx| {
-            install.await?;
-            this.update(cx, |store, cx| store.check_for_updates(cx))?
-                .await
+            ready.await.context("extension index unavailable")?;
+            this.update(cx, |store, cx| {
+                // A profile change during the scan may add or remove extension IDs.
+                let extensions = ExtensionSettings::get_global(cx)
+                    .auto_install_extensions
+                    .keys()
+                    .cloned()
+                    .collect();
+                store.install_missing_extensions(extensions, MarketplaceInstall::Startup, cx);
+                store.check_for_updates(cx)
+            })?
+            .await
         })
     }
 
-    /// Startup and dev containers can request extensions before the first scan.
-    /// Never replace an existing installation or development override in that case.
-    pub fn install_missing_extensions(
+    pub fn install_dev_container_extensions(
         &self,
         extensions: Vec<Arc<str>>,
         cx: &mut Context<Self>,
@@ -778,18 +918,28 @@ impl ExtensionStore {
         cx.spawn(async move |this, cx| {
             ready.await.context("extension index unavailable")?;
             this.update(cx, |store, cx| {
-                for id in extensions {
-                    if !store.extension_index.extensions.contains_key(&id)
-                        && !store.outstanding_operations.contains_key(&id)
-                        && !SUPPRESSED_EXTENSIONS.contains(id.as_ref())
-                        && valid_marketplace_segment(&id)
-                        && ExtensionSettings::get_global(cx).should_auto_install(&id)
-                    {
-                        store.install_latest_extension(id, cx);
-                    }
-                }
+                store.install_missing_extensions(extensions, MarketplaceInstall::DevContainer, cx)
             })
         })
+    }
+
+    fn install_missing_extensions(
+        &mut self,
+        extensions: Vec<Arc<str>>,
+        request: MarketplaceInstall,
+        cx: &mut Context<Self>,
+    ) {
+        for id in extensions {
+            if !self.extension_index.extensions.contains_key(&id)
+                && !self.outstanding_operations.contains_key(&id)
+                && !SUPPRESSED_EXTENSIONS.contains(id.as_ref())
+                && valid_marketplace_segment(&id)
+                && request.enabled(&id, ExtensionSettings::get_global(cx))
+            {
+                self.install_or_upgrade_extension(id, request.clone(), cx)
+                    .detach_and_log_err(cx);
+            }
+        }
     }
 
     fn check_for_updates(&self, cx: &mut Context<Self>) -> Task<Result<()>> {
@@ -847,7 +997,11 @@ impl ExtensionStore {
                     {
                         return None;
                     }
-                    Some(store.upgrade_extension(extension.id, extension.manifest.version, cx))
+                    let request = MarketplaceInstall::AutoUpdate {
+                        from: entry.manifest.version.clone(),
+                        to: extension.manifest.version,
+                    };
+                    Some(store.install_or_upgrade_extension(extension.id, request, cx))
                 })?;
                 if let Some(task) = task {
                     task.await.log_err();
@@ -937,30 +1091,66 @@ impl ExtensionStore {
         })
     }
 
+    fn finish_operation(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.outstanding_operations.remove(id);
+        // A startup update may still be in flight when the user confirms
+        // a version. Honor the most recent explicit choice, even on failure.
+        if let Some((id, version)) = self.pending_version_selections.remove_entry(id) {
+            self.install_extension(id, version, cx);
+        }
+        cx.notify();
+    }
+
     pub fn install_extension(
         &mut self,
         extension_id: Arc<str>,
         version: Arc<str>,
         cx: &mut Context<Self>,
     ) {
-        self.install_or_upgrade_extension(extension_id, version, ExtensionOperation::Install, cx)
+        if self.outstanding_operations.contains_key(&extension_id) {
+            self.pending_version_selections
+                .insert(extension_id, version);
+            return;
+        }
+        self.install_or_upgrade_extension(extension_id, MarketplaceInstall::Selected(version), cx)
             .detach_and_log_err(cx);
     }
 
-    fn install_or_upgrade_extension_at_endpoint(
+    pub fn install_latest_extension(&mut self, extension_id: Arc<str>, cx: &mut Context<Self>) {
+        self.install_or_upgrade_extension(extension_id, MarketplaceInstall::Latest, cx)
+            .detach_and_log_err(cx);
+    }
+
+    pub fn upgrade_extension(
         &mut self,
         extension_id: Arc<str>,
-        url: Url,
-        requested_version: Option<Arc<str>>,
-        operation: ExtensionOperation,
+        version: Arc<str>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        self.install_or_upgrade_extension(extension_id, MarketplaceInstall::Upgrade(version), cx)
+    }
+
+    fn install_or_upgrade_extension(
+        &mut self,
+        extension_id: Arc<str>,
+        request: MarketplaceInstall,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let url = match request.download_url(&extension_id, ReleaseChannel::global(cx)) {
+            Ok(url) => url,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let operation = match request {
+            MarketplaceInstall::Upgrade(_) | MarketplaceInstall::AutoUpdate { .. } => {
+                ExtensionOperation::Upgrade
+            }
+            _ => ExtensionOperation::Install,
+        };
         let extension_dir = self.installed_dir.join(extension_id.as_ref());
         let staging_dir = self.staging_dir.clone();
         let http_client = self.http_client.clone();
         let fs = self.fs.clone();
-        let pin_version =
-            matches!(operation, ExtensionOperation::Install) && requested_version.is_some();
+        let pin_version = matches!(request, MarketplaceInstall::Selected(_));
 
         match self.outstanding_operations.entry(extension_id.clone()) {
             btree_map::Entry::Occupied(_) => return Task::ready(Ok(())),
@@ -971,69 +1161,42 @@ impl ExtensionStore {
         cx.spawn(async move |this, cx| {
             let _finish = cx.on_drop(&this, {
                 let extension_id = extension_id.clone();
-                move |this, cx| {
-                    this.outstanding_operations.remove(extension_id.as_ref());
-                    cx.notify();
-                }
+                move |this, cx| this.finish_operation(&extension_id, cx)
             });
 
-            let requested_id = extension_id.clone();
-            cx.background_spawn(async move {
-                let mut response = http_client
-                    .get(url.as_ref(), Default::default(), true)
-                    .await
-                    .context("downloading extension")?;
-                anyhow::ensure!(
-                    response.status().is_success(),
-                    "extension download returned {}",
-                    response.status()
-                );
+            if request.only_if_missing() && fs.metadata(&extension_dir).await?.is_some() {
+                this.update(cx, |store, cx| store.reload(None, cx))?.await;
+                return Ok(());
+            }
 
-                let content_length = response
-                    .headers()
-                    .get(http_client::http::header::CONTENT_LENGTH)
-                    .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
+            let (temp_dir, staged) = cx
+                .background_spawn(stage_extension_download(
+                    http_client,
+                    fs.clone(),
+                    url,
+                    staging_dir,
+                    extension_id.clone(),
+                    request.requested_version().cloned(),
+                ))
+                .await?;
 
-                let mut body = BufReader::new(response.body_mut());
-                let mut tar_gz_bytes = Vec::new();
-                body.read_to_end(&mut tar_gz_bytes).await?;
+            if !this.read_with(cx, |_, cx| {
+                request.enabled(&extension_id, ExtensionSettings::get_global(cx))
+            })? {
+                cx.background_spawn(async move { drop(temp_dir) }).detach();
+                return Ok(());
+            }
+            let published = cx
+                .background_spawn(async move {
+                    publish_installation(fs, temp_dir, &staged, &extension_dir, &request).await
+                })
+                .await?;
+            this.update(cx, |store, cx| {
+                store.reload(published.then(|| extension_id.clone()), cx)
+            })?
+            .await;
 
-                if let Some(content_length) = content_length {
-                    let actual_len = tar_gz_bytes.len();
-                    if content_length != actual_len {
-                        bail!(
-                            "downloaded extension size {actual_len} \
-                        does not match content length {content_length}"
-                        );
-                    }
-                }
-
-                let decompressed_bytes = GzipDecoder::new(BufReader::new(tar_gz_bytes.as_slice()));
-                let archive = Archive::new(decompressed_bytes);
-
-                fs.create_dir(&staging_dir).await?;
-                let temp_dir = tempfile::tempdir_in(&staging_dir)?;
-                let staged = temp_dir.path().join("new").join(requested_id.as_ref());
-                archive.unpack(&staged).await?;
-                let manifest = ExtensionManifest::load(fs.clone(), &staged).await?;
-                anyhow::ensure!(
-                    manifest.id == requested_id,
-                    "downloaded extension ID does not match request"
-                );
-                if let Some(version) = requested_version {
-                    anyhow::ensure!(
-                        manifest.version == version,
-                        "downloaded extension version does not match request"
-                    );
-                }
-                publish_installation(fs.as_ref(), temp_dir, &staged, &extension_dir).await
-            })
-            .await?;
-
-            this.update(cx, |this, cx| this.reload(Some(extension_id.clone()), cx))?
-                .await;
-
-            if let ExtensionOperation::Install = operation {
+            if published && matches!(operation, ExtensionOperation::Install) {
                 this.update(cx, |this, cx| {
                     this.extension_installed(extension_id, pin_version, cx);
                 })?;
@@ -1064,69 +1227,6 @@ impl ExtensionStore {
         }
     }
 
-    pub fn install_latest_extension(&mut self, extension_id: Arc<str>, cx: &mut Context<Self>) {
-        log::info!("installing extension {extension_id} latest version");
-
-        let schema_versions = schema_version_range();
-        let wasm_api_versions = wasm_api_version_range(ReleaseChannel::global(cx));
-
-        let Some(url) = marketplace_url(
-            &[&extension_id, "download"],
-            &[
-                ("min_schema_version", &schema_versions.start().to_string()),
-                ("max_schema_version", &schema_versions.end().to_string()),
-                (
-                    "min_wasm_api_version",
-                    &wasm_api_versions.start().to_string(),
-                ),
-                ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
-            ],
-        )
-        .log_err() else {
-            return;
-        };
-
-        self.install_or_upgrade_extension_at_endpoint(
-            extension_id,
-            url,
-            None,
-            ExtensionOperation::Install,
-            cx,
-        )
-        .detach_and_log_err(cx);
-    }
-
-    pub fn upgrade_extension(
-        &mut self,
-        extension_id: Arc<str>,
-        version: Arc<str>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
-        self.install_or_upgrade_extension(extension_id, version, ExtensionOperation::Upgrade, cx)
-    }
-
-    fn install_or_upgrade_extension(
-        &mut self,
-        extension_id: Arc<str>,
-        version: Arc<str>,
-        operation: ExtensionOperation,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
-        log::info!("installing extension {extension_id} {version}");
-        let url = match marketplace_url(&[&extension_id, &version, "download"], &[]) {
-            Ok(url) => url,
-            Err(error) => return Task::ready(Err(error)),
-        };
-
-        self.install_or_upgrade_extension_at_endpoint(
-            extension_id,
-            url,
-            Some(version),
-            operation,
-            cx,
-        )
-    }
-
     pub fn uninstall_extension(
         &mut self,
         extension_id: Arc<str>,
@@ -1146,10 +1246,7 @@ impl ExtensionStore {
         cx.spawn(async move |extension_store, cx| {
             let _finish = cx.on_drop(&extension_store, {
                 let extension_id = extension_id.clone();
-                move |this, cx| {
-                    this.outstanding_operations.remove(extension_id.as_ref());
-                    cx.notify();
-                }
+                move |this, cx| this.finish_operation(&extension_id, cx)
             });
 
             fs.remove_dir(
@@ -1247,10 +1344,7 @@ impl ExtensionStore {
 
             let _finish = cx.on_drop(&this, {
                 let extension_id = extension_id.clone();
-                move |this, cx| {
-                    this.outstanding_operations.remove(extension_id.as_ref());
-                    cx.notify();
-                }
+                move |this, cx| this.finish_operation(&extension_id, cx)
             });
 
             cx.background_spawn({
@@ -1321,10 +1415,7 @@ impl ExtensionStore {
         cx.spawn(async move |this, cx| {
             let result = compile.await;
 
-            this.update(cx, |this, cx| {
-                this.outstanding_operations.remove(&extension_id);
-                cx.notify();
-            })?;
+            this.update(cx, |this, cx| this.finish_operation(&extension_id, cx))?;
 
             if result.is_ok() {
                 this.update(cx, |this, cx| this.reload(Some(extension_id), cx))?
@@ -2256,8 +2347,13 @@ impl ExtensionStore {
                 .collect::<Vec<_>>()
         })?;
         let mut prepared_dev_payloads = HashMap::default();
+        let mut failed_installs = Vec::new();
         let mut extensions = Vec::new();
         for (id, entry) in entries {
+            if !headless_host::valid_cache_id(&id) {
+                failed_installs.push(format!("{id}: invalid remote extension ID"));
+                continue;
+            }
             let mut extension = proto::Extension {
                 id: id.to_string(),
                 version: entry.manifest.version.to_string(),
@@ -2265,10 +2361,15 @@ impl ExtensionStore {
                 content_fingerprint: None,
             };
             if entry.dev {
-                let (payload_dir, fingerprint) =
-                    Self::prepare_dev_extension_payload(this, &extension, cx).await?;
-                extension.content_fingerprint = Some(fingerprint);
-                prepared_dev_payloads.insert(extension.id.clone(), payload_dir);
+                match Self::prepare_dev_extension_payload(this, &extension, cx).await {
+                    Ok((payload_dir, fingerprint)) => {
+                        extension.content_fingerprint = Some(fingerprint);
+                        prepared_dev_payloads.insert(extension.id.clone(), payload_dir);
+                    }
+                    // Keep the ID in the requested set so a transient failure
+                    // doesn't remove the remote copy or block other extensions.
+                    Err(error) => failed_installs.push(format!("{id}: {error:#}")),
+                }
             }
             extensions.push(extension);
         }
@@ -2289,9 +2390,12 @@ impl ExtensionStore {
         validate_remote_uploads(&extensions, &response.missing_extensions)?;
         let path_style = client.read_with(cx, |client, _| client.path_style())?;
 
-        let mut failed_installs = Vec::new();
-        for missing_extension in response.missing_extensions.into_iter() {
+        for missing_extension in response.missing_extensions {
             let prepared_payload = prepared_dev_payloads.remove(&missing_extension.id);
+            if missing_extension.dev && prepared_payload.is_none() {
+                // Never fall back to uploading the live directory after a failed snapshot.
+                continue;
+            }
             if let Err(error) = Self::install_extension_on_remote(
                 this,
                 &client,
