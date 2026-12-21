@@ -1091,6 +1091,25 @@ impl ExtensionStore {
         })
     }
 
+    fn wait_for_operation(&self, id: &str, cx: &mut Context<Self>) -> Option<Task<Result<()>>> {
+        let (id, _) = self.outstanding_operations.get_key_value(id)?;
+        let id = id.clone();
+        let (tx, ready) = oneshot::channel();
+        let mut tx = Some(tx);
+        let subscription = cx.observe_self(move |store, _| {
+            if !store.outstanding_operations.contains_key(&id)
+                && let Some(tx) = tx.take()
+            {
+                tx.send(()).ok();
+            }
+        });
+        Some(cx.spawn(async move |_, _| {
+            let result = ready.await.context("extension store dropped");
+            drop(subscription);
+            result
+        }))
+    }
+
     fn finish_operation(&mut self, id: &str, cx: &mut Context<Self>) {
         self.outstanding_operations.remove(id);
         // A startup update may still be in flight when the user confirms
@@ -1317,30 +1336,34 @@ impl ExtensionStore {
                 ExtensionManifest::load(fs.clone(), &extension_source_path).await?;
             let extension_id = extension_manifest.id.clone();
 
-            if let Some(uninstall_task) = this
-                .update(cx, |this, cx| {
-                    this.extension_index
-                        .extensions
-                        .get(extension_id.as_ref())
-                        .is_some_and(|index_entry| !index_entry.dev)
-                        .then(|| this.uninstall_extension(extension_id.clone(), cx))
-                })
-                .ok()
-                .flatten()
+            // A startup download can create or replace the marketplace copy.
+            // Wait before deciding whether it needs to be uninstalled.
+            while let Some(pending) =
+                this.update(cx, |store, cx| store.wait_for_operation(&extension_id, cx))?
             {
-                uninstall_task.await.log_err();
+                pending.await?;
+            }
+            if let Some(uninstall) = this.update(cx, |store, cx| {
+                store
+                    .extension_index
+                    .extensions
+                    .get(&extension_id)
+                    .is_some_and(|entry| !entry.dev)
+                    .then(|| store.uninstall_extension(extension_id.clone(), cx))
+            })? {
+                uninstall.await?;
             }
 
-            if !this.update(cx, |this, cx| {
-                match this.outstanding_operations.entry(extension_id.clone()) {
-                    btree_map::Entry::Occupied(_) => return false,
-                    btree_map::Entry::Vacant(e) => e.insert(ExtensionOperation::Install),
+            this.update(cx, |store, cx| {
+                let btree_map::Entry::Vacant(slot) =
+                    store.outstanding_operations.entry(extension_id.clone())
+                else {
+                    bail!("another operation on extension {extension_id} is in progress");
                 };
+                slot.insert(ExtensionOperation::Install);
                 cx.notify();
-                true
-            })? {
-                return Ok(());
-            }
+                anyhow::Ok(())
+            })??;
 
             let _finish = cx.on_drop(&this, {
                 let extension_id = extension_id.clone();
@@ -2068,27 +2091,16 @@ impl ExtensionStore {
         };
         // An index change can reach the peer while the local loader is still
         // finishing the install. Wait for it, then revalidate the original offer.
-        if self.outstanding_operations.contains_key(id) {
-            let id = entry.manifest.id.clone();
+        if let Some(pending) = self.wait_for_operation(id, cx) {
             let offered = offered.clone();
-            let (tx, ready) = oneshot::channel();
-            let mut tx = Some(tx);
-            let subscription = cx.observe_self(move |store, _| {
-                if !store.outstanding_operations.contains_key(&id)
-                    && let Some(tx) = tx.take()
-                {
-                    tx.send(()).ok();
-                }
-            });
             return cx.spawn(async move |this, cx| {
                 with_remote_sync_timeout(
                     cx,
                     REMOTE_SYNC_TIMEOUT,
                     "waiting for a local extension operation",
-                    async { ready.await.context("extension store dropped") },
+                    pending,
                 )
                 .await?;
-                drop(subscription);
                 this.update(cx, |store, cx| {
                     store.prepare_remote_extension(&offered, tmp_dir, cx)
                 })?

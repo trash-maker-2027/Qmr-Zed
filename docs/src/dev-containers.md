@@ -56,7 +56,9 @@ missing extensions listed in `customizations.zed.extensions` on your computer.
 It ignores VS Code extension IDs under `customizations.vscode`. To opt out of
 a particular extension, set its ID to `false` in `auto_install_extensions`.
 
-```json [devcontainer.json]
+This `devcontainer.json` requests the Ruby extension:
+
+```json
 {
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
   "customizations": { "zed": { "extensions": ["ruby"] } }

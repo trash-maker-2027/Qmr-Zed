@@ -514,6 +514,55 @@ async fn selected_version_waits_for_a_background_update(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn dev_install_waits_for_automatic_downloads(cx: &mut TestAppContext) {
+    use crate::MarketplaceInstall;
+
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    insert_remote_relevant_extension(&fs, "installed").await;
+    let store = create_extension_store_with(fs.clone(), Arc::new(ExtensionHostProxy::new()), cx);
+    let sources = tempfile::tempdir().expect("dev sources");
+    for (id, request) in [
+        ("html", MarketplaceInstall::Startup),
+        (
+            "installed",
+            MarketplaceInstall::AutoUpdate {
+                from: "1.0.0".into(),
+                to: "2.0.0".into(),
+            },
+        ),
+    ] {
+        let source = sources.path().join(id);
+        fs.insert_tree(&source, json!({
+            "extension.toml": format!("id = '{id}'\nname = 'Dev'\nversion = '0.1.0'\nschema_version = 1")
+        })).await;
+        let (finish, wait) = futures::channel::oneshot::channel();
+        let download = store.update(cx, |store, cx| {
+            let wait = Mutex::new(Some(wait));
+            store.http_client.as_fake().replace_handler(move |_, _| {
+                let wait = wait.lock().take().expect("single download");
+                async move {
+                    wait.await?;
+                    Ok(Response::builder().status(503).body("offline".into())?)
+                }
+            });
+            store.install_or_upgrade_extension(id.into(), request, cx)
+        });
+        cx.run_until_parked();
+        let mut dev_install = store.update(cx, |store, cx| store.install_dev_extension(source, cx));
+        cx.run_until_parked();
+        assert!(
+            (&mut dev_install).now_or_never().is_none(),
+            "must wait for {id}"
+        );
+        finish.send(()).expect("release download");
+        download.await.expect_err("mock registry offline");
+        dev_install.await.expect("install after automatic request");
+        assert!(store.read_with(cx, |store, _| store.is_dev_extension(id)));
+    }
+}
+
+#[gpui::test]
 async fn dev_container_install_waits_for_pending_index_changes(cx: &mut TestAppContext) {
     init_test(cx);
     let (store, fs) = create_extension_store(cx);
