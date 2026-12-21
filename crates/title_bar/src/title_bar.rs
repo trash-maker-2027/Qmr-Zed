@@ -282,11 +282,13 @@ impl Render for TitleBar {
                                 .map(|host| item("project-host-item", window, cx).child(host)),
                         )
                         .child(
-                            item("project-name-item", window, cx).child(self.render_project_name(
-                                project_name,
-                                window,
-                                cx,
-                            )),
+                            item("project-name-item", window, cx)
+                                .ml_2()
+                                .h_full()
+                                .h_flex()
+                                .border_b_2()
+                                .border_color(cx.theme().colors().text_accent)
+                                .child(self.render_project_name(project_name, window, cx)),
                         )
                 })
                 .child(self.render_scroll_fades(window, cx))
@@ -297,8 +299,11 @@ impl Render for TitleBar {
         children.push(
             h_flex()
                 .flex_none()
-                .pr_1()
-                .gap_1()
+                .px_1()
+                .mx_1()
+                .gap_0p5()
+                .border_x_1()
+                .border_color(cx.theme().colors().border)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(
                     self.workspace
@@ -741,6 +746,13 @@ impl TitleBar {
             })
             .trigger_with_tooltip(
                 Button::new("project_name_trigger", display_name)
+                    .when(is_project_selected, |button| {
+                        button.color(Color::Accent).start_icon(
+                            Icon::new(IconName::Folder)
+                                .size(IconSize::XSmall)
+                                .color(Color::Accent),
+                        )
+                    })
                     .label_size(TitleBarSettings::get_global(cx).label_size(window))
                     .tab_index(0isize)
                     .when(self.worktree_count(cx) > 1, |this| {

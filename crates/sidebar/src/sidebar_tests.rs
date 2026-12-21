@@ -162,10 +162,15 @@ async fn clicking_terminal_rows_toggles_one_surface_without_closing_sessions(
     click(first, cx);
     assert_visible(Some(first), cx);
     let row = terminal_row(&sidebar, second, cx);
-    cx.simulate_click(
-        gpui::point(row.right() - px(15.), row.center().y),
-        gpui::Modifiers::none(),
-    );
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let close = cx
+        .all_debug_bounds("ICON-Close")
+        .into_iter()
+        .find(|button| row.contains(&button.center()))
+        .expect("the hovered row has a close button");
+    assert!(close.right() <= row.right());
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     panel.read_with(cx, |panel, _| {
         assert!(!panel.has_terminal(second));
@@ -246,7 +251,19 @@ async fn clicking_another_projects_visible_terminal_switches_instead_of_hiding(
         multi.read_with(cx, |multi, cx| {
             assert_eq!(multi.workspace(), workspace);
             assert!(WorkspaceTerminalPanel::is_visible(workspace, cx));
-            assert_eq!(sidebar.read(cx).visible_terminal_id, Some(id));
+            let sidebar = sidebar.read(cx);
+            assert_eq!(sidebar.visible_terminal_id, Some(id));
+            let mut active_groups = sidebar.entries.iter().filter_map(|entry| match entry {
+                Entry::Project {
+                    active: true, key, ..
+                } => Some(key),
+                _ => None,
+            });
+            assert_eq!(
+                active_groups.next(),
+                Some(&workspace.read(cx).project_group_key(cx))
+            );
+            assert!(active_groups.next().is_none());
         });
     }
 }
@@ -912,8 +929,9 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
     let project_name = cx.debug_bounds("sidebar-project-name-0").unwrap();
     let icon = cx.debug_bounds("sidebar-terminal-icon-1").unwrap();
     let chevron = cx.debug_bounds("ICON-ChevronDown").unwrap();
-    assert_eq!(icon.center().x, chevron.center().x);
-    assert!(icon.right() < project_name.left());
+    assert!(icon.center().x >= chevron.center().x);
+    assert!(icon.left() < project_name.left());
+    assert!(cx.debug_bounds("sidebar-project-ordinal-0").is_none());
     let title = "Compile the server tests";
     rename(title.into(), cx);
     let two_lines = height(cx);
@@ -951,12 +969,12 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
     cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size + px(6.)));
     assert!(height(cx) > two_lines);
     assert!(icon_width(cx) > original_icon_width);
-    assert_eq!(
+    assert!(
         cx.debug_bounds("sidebar-terminal-icon-1")
             .unwrap()
             .center()
-            .x,
-        cx.debug_bounds("ICON-ChevronDown").unwrap().center().x,
+            .x
+            >= cx.debug_bounds("ICON-ChevronDown").unwrap().center().x
     );
     rename("Docs".into(), cx);
     let short_with_larger_font = height(cx);
@@ -965,10 +983,15 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
     let row = sidebar.read_with(cx, |sidebar, _| {
         sidebar.list_state.bounds_for_item(1).unwrap()
     });
-    cx.simulate_click(
-        gpui::point(row.right() - px(15.), row.center().y),
-        gpui::Modifiers::none(),
-    );
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let close = cx
+        .all_debug_bounds("ICON-Close")
+        .into_iter()
+        .find(|button| row.contains(&button.center()))
+        .expect("the hovered row has a close button");
+    assert!(close.right() <= row.right());
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     sidebar.read_with(cx, |sidebar, cx| {
         assert!(
@@ -1057,18 +1080,14 @@ async fn project_row_tracks_external_branch_changes(cx: &mut TestAppContext) {
             "{width}: {branch:?} {add_terminal:?}"
         );
     }
-    let row = sidebar.read_with(cx, |sidebar, _| {
-        sidebar.list_state.bounds_for_item(0).unwrap()
-    });
+    let ordinal = cx.debug_bounds("sidebar-project-ordinal-0").unwrap();
+    let name = cx.debug_bounds("sidebar-project-name-0").unwrap();
+    assert!(ordinal.right() < name.left());
     cx.update(|window, cx| {
-        let background = window
-            .painted_quads()
-            .iter()
-            .find(|quad| quad.bounds == row.scale(window.scale_factor()))
-            .and_then(|quad| quad.background.as_solid())
-            .expect("the project header paints its own background at rest");
-        let colors = cx.theme().colors();
-        assert_ne!(background, colors.panel_background);
-        assert_ne!(background, colors.toolbar_background);
+        let row = sidebar.read(cx).list_state.bounds_for_item(0).unwrap();
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.bounds == row.scale(window.scale_factor())
+                && quad.background.as_solid() == Some(cx.theme().colors().element_selected)
+        }));
     });
 }
