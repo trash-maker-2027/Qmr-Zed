@@ -32,11 +32,28 @@ background checks. Both settings apply only at the user level.
 
 See [Update QMR Zed](../update.md) for installation and supported platforms.
 
+## Auto-Install Extensions {#auto-install-extensions}
+
+- Setting: `auto_install_extensions`
+- Default: `{ "html": true }`
+
+Set an extension ID to `true` to install it at startup if missing. Use `false`
+to opt out. This doesn't uninstall an existing extension.
+
+## Auto-Update Extensions {#auto-update-extensions}
+
+- Setting: `auto_update_extensions`
+- Default: `{}`
+
+Installed marketplace extensions update at startup by default. Set an ID to
+`false` to keep that extension at its current version. See
+[installing extensions](../extensions/installing-extensions.md#updates).
+
 ## Extension Capabilities
 
 - Setting: `granted_extension_capabilities`
 
-See [extension capabilities](../extensions/capabilities.md) for the allowed command, download and package patterns. These restrictions still apply after approving a marketplace version. Install and update extensions [manually](../extensions/installing-extensions.md).
+See [extension capabilities](../extensions/capabilities.md) for the allowed command, download and package patterns. These restrictions apply to both new and existing extensions.
 
 ## Active Pane Modifiers
 
@@ -1571,7 +1588,7 @@ If this is true, user won't be prompted whether to save/discard dirty files when
 }
 ```
 
-Trusted projects can supply settings and start language tools. [Extension approvals](../extensions/capabilities.md) still apply.
+Trusted projects can supply settings and start language tools. [Extension capabilities](../extensions/capabilities.md) still apply.
 
 ### Drag And Drop Selection
 

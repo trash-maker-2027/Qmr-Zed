@@ -204,9 +204,9 @@ QMR Zed has three dock positions: left, bottom, and right. Panels can be moved b
 
 ### Extensions
 
-Open {#action zed::Extensions} to view installed extensions. To search for
-a language or theme online, choose **Zed Marketplace**. Installation and
-updates are [manual](../extensions/installing-extensions.md).
+Open {#action zed::Extensions} to search **Zed Marketplace** for a language
+or theme. Installed marketplace extensions [update automatically](../extensions/installing-extensions.md#updates)
+by default.
 Run project commands and tests in a [workspace terminal](../workspace-terminals.md).
 
 ## Advanced Config and Productivity Tweaks

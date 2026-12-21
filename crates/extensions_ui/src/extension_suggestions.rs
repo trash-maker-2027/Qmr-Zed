@@ -213,6 +213,10 @@ fn show_suggestion(
         || extension_store
             .outstanding_operations()
             .contains_key(extension_id)
+        || ExtensionSettings::get_global(cx)
+            .auto_install_extensions
+            .get(extension_id)
+            == Some(&true)
         || suggestion_dismissed(extension_id, cx)
     {
         return;
@@ -226,14 +230,10 @@ fn show_suggestion(
                 .primary_icon_color(Color::Success)
                 .primary_on_click({
                     let extension_id = extension_id.clone();
-                    move |window, cx| {
-                        crate::confirm_extension_install(
-                            extension_id.clone(),
-                            None,
-                            window,
-                            cx,
-                            ExtensionStore::install_latest_extension,
-                        );
+                    move |_window, cx| {
+                        ExtensionStore::global(cx).update(cx, |store, cx| {
+                            store.install_latest_extension(extension_id.clone(), cx);
+                        });
                     }
                 })
                 .secondary_icon(IconName::Close)
@@ -257,7 +257,7 @@ fn disable_extension_suggestions(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use extension::ExtensionHostProxy;
+    use crate::init_test;
     use extension_host::RELOAD_DEBOUNCE_DURATION;
     use fs::RemoveOptions;
     use gpui::{AnyView, TestAppContext, VisualTestContext};
@@ -272,7 +272,7 @@ mod tests {
     const EMMET_EXTENSION_ID: &str = "emmet";
 
     #[gpui::test]
-    async fn marketplace_requires_an_explicit_choice(cx: &mut TestAppContext) {
+    async fn marketplace_opens_online_and_installed_search_stays_local(cx: &mut TestAppContext) {
         use crate::{ExtensionFilter, ExtensionsPage};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -295,6 +295,10 @@ mod tests {
                 .active_item_as::<ExtensionsPage>(cx)
                 .expect("extension page")
         });
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        page.update(cx, |page, cx| {
+            page.set_filter(ExtensionFilter::Installed, cx)
+        });
         page.update_in(cx, |page, window, cx| {
             page.query_editor
                 .update(cx, |editor, cx| editor.set_text("html", window, cx));
@@ -302,16 +306,8 @@ mod tests {
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 0);
-
-        page.update(cx, |page, cx| page.set_filter(ExtensionFilter::All, cx));
-        cx.run_until_parked();
         assert_eq!(requests.load(Ordering::SeqCst), 1);
 
-        page.update_in(cx, |page, window, cx| {
-            page.query_editor
-                .update(cx, |editor, cx| editor.set_text("pending", window, cx));
-        });
         cx.dispatch_action(zed_actions::Extensions {
             id: Some("gleam".into()),
             category_filter: None,
@@ -319,10 +315,10 @@ mod tests {
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert!(requests.load(Ordering::SeqCst) > 1);
         assert_eq!(
             page.read_with(cx, |page, _| page.filter),
-            ExtensionFilter::Installed
+            ExtensionFilter::All
         );
     }
 
@@ -593,31 +589,20 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn marketplace_install_requires_one_confirmation(cx: &mut TestAppContext) {
+    async fn auto_installing_an_extension_suppresses_its_suggestion(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
-        let (_workspace, cx) = open_test_workspace(&app_state, cx).await;
-        let installs = std::rc::Rc::new(std::cell::Cell::new(0));
-        for answer in ["Cancel", "Trust and Install"] {
-            cx.update(|window, cx| {
-                let installs = installs.clone();
-                crate::confirm_extension_install(
-                    "example".into(),
-                    Some("1.2.3"),
-                    window,
-                    cx,
-                    move |_, id, _| {
-                        assert_eq!(id.as_ref(), "example");
-                        installs.set(installs.get() + 1);
-                    },
-                );
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .extension
+                    .auto_install_extensions
+                    .insert(EMMET_EXTENSION_ID.into(), true);
             });
-            assert!(cx.has_pending_prompt());
-            assert_eq!(installs.get(), 0);
-            cx.simulate_prompt_answer(answer);
-            cx.run_until_parked();
-            assert!(!cx.has_pending_prompt());
-        }
-        assert_eq!(installs.get(), 1);
+        });
+        let (workspace, cx) = open_test_workspace(&app_state, cx).await;
+        open_file(&workspace, "index.html", cx).await;
+        assert!(notification_ids(&workspace, cx).is_empty());
+        assert!(!cx.has_pending_prompt());
     }
 
     #[gpui::test]
@@ -857,32 +842,6 @@ mod tests {
         open_file(&workspace, "main.gleam", cx).await;
 
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
-    }
-
-    fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
-        cx.update(|cx| {
-            let app_state = AppState::test(cx);
-            // The extension store watches this directory, and watching a missing
-            // path falls back to polling on a timer that these tests never reach.
-            let installed_dir = paths::extensions_dir().join("installed");
-            cx.foreground_executor()
-                .block_on(app_state.fs.create_dir(&installed_dir))
-                .expect("create the watched directory in the fake filesystem");
-            AppState::set_global(app_state.clone(), cx);
-            cx.set_global(db::AppDatabase::test_new());
-            release_channel::init(semver::Version::new(0, 0, 0), cx);
-            extension::init(cx);
-            cx.set_http_client(http_client::FakeHttpClient::with_404_response());
-            extension_host::init(
-                Arc::new(ExtensionHostProxy::new()),
-                app_state.fs.clone(),
-                app_state.managed_resources.clone(),
-                cx,
-            );
-            editor::init(cx);
-            crate::init(cx);
-            app_state
-        })
     }
 
     async fn install_emmet_on_disk(app_state: &Arc<AppState>, cx: &mut TestAppContext) {

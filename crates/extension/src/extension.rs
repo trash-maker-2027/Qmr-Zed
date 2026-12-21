@@ -60,12 +60,6 @@ pub trait Extension: Send + Sync + 'static {
         path::normalize_path(&self.work_dir().join(path))
     }
 
-    async fn authorize_server_start(
-        &self,
-        binary: &::lsp::LanguageServerBinary,
-        source: EntityId,
-    ) -> Result<()>;
-
     async fn language_server_command(
         &self,
         language_server_id: LanguageServerName,

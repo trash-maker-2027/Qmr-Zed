@@ -1,34 +1,52 @@
 ---
 title: Extension Capabilities
-description: "Restrict extension capabilities and review permissions when installing a version."
+description: Control extension commands, downloads and npm operations in QMR Zed.
 ---
 
 # Extension Capabilities
 
-QMR Zed supports the upstream Zed extension API's capability declarations.
+QMR Zed uses the same permissions for existing, new and development
+extensions. It doesn't require an approval record for a particular version.
 
-## Approval for each marketplace version
+## Default behavior {#default-behavior}
 
-**Trust and Install** allows the selected extension version to make HTTP
-requests, look up GitHub releases, download files, use managed npm and run
-external programs across local projects. The approval survives restarts.
-Updates and version changes require a new confirmation. Uninstalling removes
-the approval. The editor also checks the installed WebAssembly module against
-the SHA-256 digest saved at installation. Replacing the module does not transfer
-approval, even when the version number stays the same. Development extensions,
-remote hosts and installations without a matching approval still ask for
-individual operations.
+Extensions can make HTTP requests, look up GitHub releases, download files,
+use npm and start programs such as language servers. External programs can
+make their own network requests. File downloads through the extension API stay
+inside the extension's work folder. The `download_file` rules below don't
+restrict general HTTP requests. [Worktree trust](../worktree-trust.md) still
+controls project settings and tools.
 
-Download host and path rules, extension work directory boundaries, command
-and package restrictions, and explicit resource denials still apply. General
-HTTP requests aren't limited by the `download_file` rules. Only install
-extensions you trust. See [Privacy and network access](../privacy.md).
+Under **Settings → General → Managed Tool Permissions**, set **Command Execution**
+to ask before running managed commands or **Downloads and Updates** to ask
+before managing the runtime. Extensions use the same rules as built-in tools.
+For example, to ask only for managed npm installs, add this to your settings:
+
+```json [settings]
+{
+  "experimental": {
+    "permissions": {
+      "resources": [
+        {
+          "resource": "npm",
+          "commands": [{ "command": "install", "permission": "prompt" }]
+        }
+      ]
+    }
+  }
+}
+```
+
+The default is `allowed` for commands and `automatic` for management. Choosing
+**Always** on a prompt saves the decision for that operation and runtime
+across requesters, not just for one extension or package. On a remote host,
+an overriding rule can prevent QMR Zed from offering **Always**.
 
 ## Restricting capabilities
 
-As a user, you have the option of restricting the capabilities that are granted to extensions.
-
-This is controlled via the `granted_extension_capabilities` setting.
+Use **Settings → General → Extensions → Extension Capabilities** or edit
+`granted_extension_capabilities` in your settings. An API call that doesn't
+match a granted capability fails instead of asking for an exception.
 
 Restrictions apply to the next API call, including calls from extensions
 that are already running. They don't terminate programs that were started
@@ -36,7 +54,7 @@ earlier.
 
 For remote projects, the editor includes the active profile's capabilities
 in the settings it sends to the host. Explicit settings on the host take
-precedence. Switching profiles doesn't upload extensions.
+precedence. A profile change alone doesn't re-upload extension files.
 
 For example, to restrict downloads to files from GitHub, set `host` for the `download_file` capability:
 

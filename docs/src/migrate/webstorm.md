@@ -208,9 +208,9 @@ Run the project’s test command in a [workspace terminal](../workspace-terminal
 
 ### Extensions
 
-Open {#action zed::Extensions} to view installed extensions. To search for
-a language or theme online, choose **Zed Marketplace**. Installation and
-updates are [manual](../extensions/installing-extensions.md).
+Open {#action zed::Extensions} to search **Zed Marketplace** for a language
+or theme. Installed marketplace extensions [update automatically](../extensions/installing-extensions.md#updates)
+by default.
 Run project commands and tests in a [workspace terminal](../workspace-terminals.md).
 
 ### What's Not in QMR Zed

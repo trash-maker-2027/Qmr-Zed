@@ -12,6 +12,7 @@ use dev_container::{
     start_dev_container_with_config,
 };
 use editor::Editor;
+use extension_host::ExtensionStore;
 use filter::{FilterData, FilteredServer};
 use futures::{FutureExt, StreamExt as _, channel::oneshot, future::Shared};
 use gpui::{
@@ -2296,9 +2297,9 @@ impl RemoteServerProjects {
 
             let environment = context.environment(cx).await;
 
-            let (dev_container_connection, starting_dir) =
+            let (dev_container_connection, starting_dir, extension_ids) =
                 match start_dev_container_with_config(context, config, environment).await {
-                    Ok((c, s)) => (c, s),
+                    Ok(started) => started,
                     Err(e) => {
                         log::error!("Failed to start dev container: {:?}", e);
                         cx.prompt(
@@ -2323,6 +2324,20 @@ impl RemoteServerProjects {
                         return;
                     }
                 };
+            cx.update(|_, cx| {
+                if let Some(store) = ExtensionStore::try_global(cx) {
+                    store
+                        .update(cx, |store, cx| {
+                            store.install_dev_container_extensions(
+                                extension_ids.into_iter().map(Arc::from).collect(),
+                                cx,
+                            )
+                        })
+                        .detach_and_log_err(cx);
+                }
+            })
+            .log_err();
+
             entity
                 .update(cx, |this, cx| {
                     this.allow_dismissal = true;

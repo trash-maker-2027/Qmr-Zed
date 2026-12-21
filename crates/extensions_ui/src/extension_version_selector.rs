@@ -2,6 +2,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use extension::ExtensionMetadata;
+use extension_host::ExtensionStore;
 use fuzzy::{StringMatch, StringMatchCandidate, match_strings};
 use gpui::{App, DismissEvent, Entity, EventEmitter, Focusable, Task, WeakEntity, prelude::*};
 use picker::{Picker, PickerDelegate};
@@ -75,7 +76,7 @@ impl ExtensionVersionSelectorDelegate {
         let matches = candidates
             .iter()
             .map(|candidate| StringMatch {
-                candidate_id: 0,
+                candidate_id: candidate.id,
                 score: 0.0,
                 positions: Default::default(),
                 string: candidate.string.clone(),
@@ -165,17 +166,14 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
             return;
         }
 
-        let version = extension_version.manifest.version.clone();
-        crate::confirm_extension_install(
-            extension_version.id.clone(),
-            Some(&version),
-            window,
-            cx,
-            {
-                let version = version.clone();
-                move |store, id, cx| store.install_extension(id, version, cx)
-            },
-        );
+        ExtensionStore::global(cx).update(cx, |store, cx| {
+            store.install_extension(
+                extension_version.id.clone(),
+                extension_version.manifest.version.clone(),
+                cx,
+            );
+        });
+        self.dismissed(window, cx);
     }
 
     fn dismissed(&mut self, _: &mut Window, cx: &mut Context<Picker<Self>>) {
@@ -226,5 +224,56 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
                         ),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[gpui::test]
+    fn selecting_a_version_downloads_it_without_a_trust_prompt(cx: &mut TestAppContext) {
+        let _state = crate::init_test(cx);
+        let requests = Arc::new(AtomicUsize::new(0));
+        cx.update(|cx| cx.http_client()).as_fake().replace_handler({
+            let requests = requests.clone();
+            move |_, request| {
+                assert_eq!(request.uri().path(), "/extensions/example/1.0.0/download");
+                requests.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Ok(http_client::Response::builder()
+                        .status(503)
+                        .body("offline".into())?)
+                }
+            }
+        });
+        let versions = ["1.0.0", "2.0.0"].map(|version| {
+            serde_json::from_value(serde_json::json!({
+                "id": "example", "name": "Example", "version": version, "schema_version": 1,
+                "authors": [], "repository": "https://example.com", "provides": ["languages"],
+                "published_at": "2026-01-01T00:00:00Z", "download_count": 1
+            }))
+            .expect("extension version")
+        });
+        let (selector, cx) = cx.add_window_view(|window, cx| {
+            let delegate = ExtensionVersionSelectorDelegate::new(cx.weak_entity(), versions.into());
+            ExtensionVersionSelector::new(delegate, window, cx)
+        });
+        let picker = selector.read_with(cx, |selector, _| selector.picker.clone());
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.set_selected_index(1, window, cx);
+            picker.delegate.confirm(false, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        cx.update(|_, cx| {
+            use settings::Settings as _;
+            assert!(
+                extension_host::ExtensionSettings::get_global(cx).should_auto_update("example")
+            );
+        });
     }
 }
