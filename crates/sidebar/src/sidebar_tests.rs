@@ -268,6 +268,87 @@ async fn clicking_another_projects_visible_terminal_switches_instead_of_hiding(
     }
 }
 
+#[test]
+fn active_group_prefers_an_exact_ssh_profile_over_a_shared_remote_identity() {
+    let key = |nickname: &str| {
+        ProjectGroupKey::new(
+            Some(RemoteConnectionOptions::Ssh(remote::SshConnectionOptions {
+                host: "server.example".into(),
+                nickname: Some(nickname.to_owned()),
+                ..Default::default()
+            })),
+            util::path_list::PathList::new(&[path!("/project")]),
+        )
+    };
+    let groups = ["first", "second"].map(|nickname| workspace::ProjectGroup {
+        key: key(nickname),
+        workspaces: Vec::new(),
+        expanded: true,
+    });
+    assert_eq!(active_group_index(&groups, &key("second")), Some(1));
+    assert_eq!(active_group_index(&groups, &key("restored")), Some(0));
+    assert_eq!(
+        active_group_index(&groups, &ProjectGroupKey::default()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn filter_focus_preserves_the_visible_project_target(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let first = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/other"), serde_json::json!({})).await;
+    let project = project::Project::test(fs, [path!("/other").as_ref()], cx).await;
+    multi.update_in(cx, |multi, window, cx| {
+        multi.test_add_workspace(project, window, cx)
+    });
+    cx.run_until_parked();
+
+    let index = sidebar.update_in(cx, |sidebar, window, cx| {
+        let key = first.read(cx).project_group_key(cx);
+        let index = sidebar
+            .entries
+            .iter()
+            .position(|entry| entry.key() == &key)
+            .expect("first project");
+        sidebar.selection = index.checked_sub(1);
+        sidebar.move_selection(true, window, cx);
+        index
+    });
+    cx.run_until_parked();
+    let field = cx
+        .debug_bounds("workspace-sidebar-header")
+        .expect("search header");
+    cx.simulate_click(field.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let name = cx
+        .all_debug_bounds(&format!("sidebar-project-name-{index}"))
+        .pop()
+        .expect("project name");
+    cx.update(|window, cx| {
+        assert!(
+            sidebar
+                .read(cx)
+                .filter_editor
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+        let position = name.center().scale(window.scale_factor());
+        assert!(
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds.contains(&position)
+                    && quad.background.as_solid() == Some(cx.theme().colors().element_active)
+            }),
+            "the project that Enter will open must remain highlighted"
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    multi.read_with(cx, |multi, _| assert_eq!(multi.workspace(), &first));
+}
+
 #[gpui::test]
 async fn renaming_a_terminal_in_the_sidebar_preserves_the_active_session(cx: &mut TestAppContext) {
     let (multi, sidebar, cx) = terminal_sidebar(cx).await;

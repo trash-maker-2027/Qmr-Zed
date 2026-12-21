@@ -94,6 +94,18 @@ fn terminal_group_name(key: &ProjectGroupKey, cx: &App) -> SharedString {
     }
 }
 
+fn active_group_index(
+    groups: &[workspace::ProjectGroup],
+    current: &ProjectGroupKey,
+) -> Option<usize> {
+    // Restored groups can omit SSH nicknames or other connection details.
+    // Prefer the exact group if several have the same remote identity.
+    groups
+        .iter()
+        .position(|group| group.key == *current)
+        .or_else(|| groups.iter().position(|group| group.key.matches(current)))
+}
+
 impl Entry {
     fn terminal_id(&self) -> Option<TerminalId> {
         match self {
@@ -273,12 +285,13 @@ impl Sidebar {
                 });
             }
         }
+        let active_group = active_group_index(&groups, &current.read(cx).project_group_key(cx));
         let mut entries = Vec::new();
         let mut all_terminals = Vec::new();
         let mut seen = HashSet::new();
         let mut observed = HashSet::new();
         let mut ordinal = 0;
-        for group in groups {
+        for (group_index, group) in groups.into_iter().enumerate() {
             let title = terminal_group_name(&group.key, cx);
             let mut terminals = self.group_terminals(&group, &store, &mut observed, cx);
             terminals.retain(|terminal| seen.insert(terminal.metadata.terminal_id));
@@ -363,7 +376,7 @@ impl Sidebar {
                 key: group.key.clone(),
                 title,
                 expanded: group.expanded,
-                active: group.workspaces.contains(&current),
+                active: active_group == Some(group_index),
                 ordinal,
             });
             if group.expanded || !query.is_empty() {
@@ -897,7 +910,9 @@ impl Sidebar {
         let Some(entry) = self.entries.get(index).cloned() else {
             return div().into_any_element();
         };
-        let selected = self.selection == Some(index) && self.focus_handle.is_focused(window);
+        let selected = self.selection == Some(index)
+            && (self.focus_handle.is_focused(window)
+                || self.filter_editor.focus_handle(cx).is_focused(window));
         match entry {
             Entry::Project {
                 key,
