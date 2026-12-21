@@ -4906,7 +4906,7 @@ Processing stops at the first regex that matches the terminal line, even if the 
 
 - Description: The theme setting can be specified in two forms - either as the name of a theme or as an object containing the `mode`, `dark`, and `light` themes for the QMR Zed UI.
 - Setting: `theme`
-- Default: Follow the system appearance with `Claude Light` or `Claude Dark`.
+- Default: Follow the system appearance with `QMR Index Light` or `Claude Dark`.
 
 ### Theme Object
 
@@ -4919,7 +4919,7 @@ Processing stops at the first regex that matches the terminal line, even if the 
   "theme": {
     "mode": "system",
     "dark": "Claude Dark",
-    "light": "Claude Light"
+    "light": "QMR Index Light"
   }
 }
 ```
@@ -4939,7 +4939,7 @@ Processing stops at the first regex that matches the terminal line, even if the 
   "theme": {
     "mode": "dark",
     "dark": "Claude Dark",
-    "light": "Claude Light"
+    "light": "QMR Index Light"
   }
 }
 ```
@@ -4951,7 +4951,7 @@ Processing stops at the first regex that matches the terminal line, even if the 
   "theme": {
     "mode": "light",
     "dark": "Claude Dark",
-    "light": "Claude Light"
+    "light": "QMR Index Light"
   }
 }
 ```
@@ -4963,7 +4963,7 @@ Processing stops at the first regex that matches the terminal line, even if the 
   "theme": {
     "mode": "system",
     "dark": "Claude Dark",
-    "light": "Claude Light"
+    "light": "QMR Index Light"
   }
 }
 ```
@@ -4982,7 +4982,7 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 
 - Description: The name of the light QMR Zed theme to use for the UI.
 - Setting: `light`
-- Default: `Claude Light`
+- Default: `QMR Index Light`
 
 **Options**
 

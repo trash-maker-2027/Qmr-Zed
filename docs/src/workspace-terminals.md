@@ -13,11 +13,21 @@ opens the recent-project picker. The toggle on the left of the search field
 hides the sidebar. When it is hidden, the toggle stays in the window's title bar
 on the same side.
 
-Terminal titles in the sidebar wrap to two lines. You can search for any part of
-the title, including text beyond the ellipsis. The sidebar shortens Windows
-shell paths to `pwsh` or `cmd`. On Windows, a local terminal shows the OpenAI
-icon for Codex or the OpenCode icon for OpenCode when the sidebar detects one
-of those agents running under its shell.
+Projects are numbered in sidebar order. Filtering the list keeps the same
+numbers. If you narrow the sidebar or increase the UI font size, the numbers
+disappear to leave room for project and branch names. Click a branch name to
+open the branch picker.
+
+The sidebar highlights the current project. A colored line marks the visible
+terminal, even when you move the keyboard selection to another row.
+
+![Numbered projects with the active pwsh session under atlas in QMR Index Light](./images/workspace-index.png)
+
+Terminal titles wrap to two lines. Hover over a title to see it in full.
+You can search for any part of the title, including text beyond the ellipsis.
+On Windows, the sidebar shortens shell paths to `pwsh` or `cmd`. A local
+terminal shows the OpenAI icon for Codex or the OpenCode icon for OpenCode
+when the sidebar detects one of those agents running under its shell.
 
 Terminals you create before opening a project appear under **Ungrouped**.
 Opening or adding a folder keeps those shells running. Select a session under
@@ -30,8 +40,9 @@ the editor beside it.
 
 Click the visible terminal's row in the sidebar to hide the panel. Click it
 again to show the same session, or click another row to switch sessions in the
-same panel. Hiding or switching terminals keeps their processes running. The
-**×** on a row ends that session.
+same panel. Hiding or switching terminals keeps their processes running.
+To end a session, hover over its row or select it with the keyboard, then
+click **×**.
 
 Right-click a terminal row and choose **Rename**, or use
 {#action workspace_terminal::RenameTerminal} in the terminal. Edit the name in

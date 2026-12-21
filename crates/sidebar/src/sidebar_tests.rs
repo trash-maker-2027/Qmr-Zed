@@ -89,6 +89,53 @@ fn terminal_row(
     })
 }
 
+fn click_close_on_hover(row: gpui::Bounds<Pixels>, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let close = cx
+        .all_debug_bounds("ICON-Close")
+        .into_iter()
+        .find(|button| row.contains(&button.center()))
+        .expect("the hovered row has a close button");
+    assert!(close.right() <= row.right());
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn only_the_visible_terminal_has_an_accent_bar_during_keyboard_navigation(
+    cx: &mut TestAppContext,
+) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let panel = add_terminal_panel(&workspace, cx);
+    let active = panel.read_with(cx, |panel, _| panel.active_terminal_id().unwrap());
+    let selected = add_saved_terminal(&multi, Some("Build"), cx);
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.selection = sidebar.terminal_index(selected);
+        sidebar.focus_handle.focus(window, cx);
+        cx.notify();
+    });
+    let active_row = terminal_row(&sidebar, active, cx);
+    let selected_row = terminal_row(&sidebar, selected, cx);
+    cx.update(|window, cx| {
+        let scale = window.scale_factor();
+        let colors = cx.theme().colors();
+        let quads = window.painted_quads();
+        let has_bar = |row: gpui::Bounds<Pixels>| {
+            quads.iter().any(|quad| {
+                quad.bounds == row.scale(scale) && quad.border_color == colors.text_accent
+            })
+        };
+        assert!(has_bar(active_row));
+        assert!(!has_bar(selected_row));
+        assert!(quads.iter().any(|quad| {
+            quad.bounds == selected_row.scale(scale)
+                && quad.background.as_solid() == Some(colors.ghost_element_selected)
+        }));
+    });
+}
+
 #[gpui::test]
 async fn clicking_terminal_rows_toggles_one_surface_without_closing_sessions(
     cx: &mut TestAppContext,
@@ -162,16 +209,7 @@ async fn clicking_terminal_rows_toggles_one_surface_without_closing_sessions(
     click(first, cx);
     assert_visible(Some(first), cx);
     let row = terminal_row(&sidebar, second, cx);
-    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
-    cx.run_until_parked();
-    let close = cx
-        .all_debug_bounds("ICON-Close")
-        .into_iter()
-        .find(|button| row.contains(&button.center()))
-        .expect("the hovered row has a close button");
-    assert!(close.right() <= row.right());
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    click_close_on_hover(row, cx);
     panel.read_with(cx, |panel, _| {
         assert!(!panel.has_terminal(second));
         assert_eq!(panel.visible_terminal_view(), Some(&first_view));
@@ -291,6 +329,45 @@ fn active_group_prefers_an_exact_ssh_profile_over_a_shared_remote_identity() {
         active_group_index(&groups, &ProjectGroupKey::default()),
         None
     );
+}
+
+#[gpui::test]
+async fn project_numbers_follow_group_order_not_filtered_rows(cx: &mut TestAppContext) {
+    let (multi, sidebar, cx) = terminal_sidebar(cx).await;
+    add_saved_terminal(&multi, Some("Build"), cx);
+    let server = ProjectGroupKey::new(None, util::path_list::PathList::new(&[path!("/server")]));
+    multi.update(cx, |multi, cx| {
+        multi.retain_active_workspace(cx);
+        multi.test_add_project_group(workspace::ProjectGroup {
+            key: server.clone(),
+            expanded: true,
+            workspaces: Vec::new(),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let server_number = |cx: &mut gpui::VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, _| {
+            sidebar.entries.iter().find_map(|entry| match entry {
+                Entry::Project { key, ordinal, .. } if *key == server => Some(*ordinal),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(server_number(cx), Some(2));
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar
+            .filter_editor
+            .update(cx, |editor, cx| editor.set_text("server", window, cx));
+    });
+    cx.run_until_parked();
+    sidebar.read_with(cx, |sidebar, _| assert_eq!(sidebar.entries.len(), 1));
+    assert_eq!(server_number(cx), Some(2));
+    multi.update(cx, |multi, cx| {
+        assert!(multi.move_project_group_up(&server, cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(server_number(cx), Some(1));
 }
 
 #[gpui::test]
@@ -1064,16 +1141,7 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
     let row = sidebar.read_with(cx, |sidebar, _| {
         sidebar.list_state.bounds_for_item(1).unwrap()
     });
-    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
-    cx.run_until_parked();
-    let close = cx
-        .all_debug_bounds("ICON-Close")
-        .into_iter()
-        .find(|button| row.contains(&button.center()))
-        .expect("the hovered row has a close button");
-    assert!(close.right() <= row.right());
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    click_close_on_hover(row, cx);
     sidebar.read_with(cx, |sidebar, cx| {
         assert!(
             TerminalMetadataStore::global(cx)
@@ -1171,4 +1239,12 @@ async fn project_row_tracks_external_branch_changes(cx: &mut TestAppContext) {
                 && quad.background.as_solid() == Some(cx.theme().colors().element_selected)
         }));
     });
+
+    sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(250.)), cx));
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |_| px(22.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("sidebar-project-ordinal-0").is_none());
+    let branch = cx.debug_bounds("sidebar-project-branch-0").unwrap();
+    assert!(branch.size.width >= px(65.), "{branch:?}");
 }

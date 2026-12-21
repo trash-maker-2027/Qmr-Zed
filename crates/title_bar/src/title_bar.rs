@@ -286,8 +286,10 @@ impl Render for TitleBar {
                                 .ml_2()
                                 .h_full()
                                 .h_flex()
-                                .border_b_2()
-                                .border_color(cx.theme().colors().text_accent)
+                                .when(project_name.is_some(), |item| {
+                                    item.border_b_2()
+                                        .border_color(cx.theme().colors().text_accent)
+                                })
                                 .child(self.render_project_name(project_name, window, cx)),
                         )
                 })
@@ -697,7 +699,7 @@ impl TitleBar {
         let display_name = if let Some(ref name) = name {
             util::truncate_and_trailoff(name, MAX_PROJECT_NAME_LENGTH)
         } else {
-            "Open Recent Project".to_string()
+            i18n::static_text("Open Recent Project", cx).to_string()
         };
 
         let is_sidebar_open = self
