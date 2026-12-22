@@ -1937,6 +1937,37 @@ mod tests {
     use ui::utils::apca_contrast;
 
     #[gpui::test]
+    async fn canceling_ime_preedit_does_not_write_to_the_pty(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = crate::tests::init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            crate::tests::add_display_only_terminal(&project, window_handle, true, false, cx);
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                let mut handler = TerminalInputHandler {
+                    terminal_view,
+                    cursor_bounds: None,
+                };
+                handler.replace_and_mark_text_in_range(None, "dsa", None, window, cx);
+                let marked = handler.marked_text_range(window, cx);
+                assert_eq!(marked, Some(0..3));
+
+                handler.replace_text_in_range(marked, "", window, cx);
+                assert_eq!(handler.marked_text_range(window, cx), None);
+                assert!(!terminal.read(cx).keyboard_input_sent());
+
+                handler.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                handler.replace_text_in_range(None, "你", window, cx);
+                assert_eq!(handler.marked_text_range(window, cx), None);
+                assert_eq!(
+                    terminal.update(cx, |term, _| term.take_pty_write_log()),
+                    vec!["你".as_bytes().to_vec()]
+                );
+            })
+            .expect("test window should remain open");
+    }
+
+    #[gpui::test]
     async fn terminal_input_handler_respects_read_only_mode(cx: &mut TestAppContext) {
         let (project, _workspace, window_handle) = crate::tests::init_test_with_window(cx).await;
         for read_only in [false, true] {
