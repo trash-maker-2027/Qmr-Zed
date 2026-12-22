@@ -251,6 +251,12 @@ impl TerminalView {
         let subscriptions = vec![
             focus_in,
             focus_out,
+            // Hidden tabs don't render. A tab switch while the window is
+            // inactive also skips blur, so check focus again on activation.
+            #[cfg(windows)]
+            cx.on_blur(&focus_handle, window, Self::clear_unfocused_preedit),
+            #[cfg(windows)]
+            cx.observe_window_activation(window, Self::clear_unfocused_preedit),
             cx.observe(&blink_manager, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(Self::settings_changed),
         ];
@@ -1348,13 +1354,16 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn focus_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        // A different pane can take the input handler before GPUI's deferred IME
-        // cleanup runs. Window deactivation alone keeps the same input focus.
-        #[cfg(windows)]
-        if !self.focus_handle.is_focused(_window) {
-            self.ime_state = None;
+    #[cfg(windows)]
+    fn clear_unfocused_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // GPUI's deferred IME cleanup can only reach the current input handler.
+        // Deactivating the window alone doesn't change that handler.
+        if !self.focus_handle.is_focused(window) {
+            self.clear_marked_text(cx);
         }
+    }
+
+    fn focus_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.blink_manager.update(cx, BlinkManager::disable);
         self.terminal.update(cx, |terminal, _| {
             if !self.read_only {
@@ -1386,6 +1395,12 @@ impl Render for TerminalView {
         let terminal_view_handle = cx.entity();
 
         let focused = self.focus_handle.is_focused(window);
+        // A visible pane can lose input to a child menu or another pane even
+        // while the window is inactive and no blur event will be delivered.
+        #[cfg(windows)]
+        if !focused {
+            self.ime_state = None;
+        }
 
         div()
             .id("terminal-view")
@@ -2194,29 +2209,78 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (pane, first_terminal, first) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        cx.run_until_parked();
+        first.update(&mut cx, |view, cx| view.set_marked_text("dsa".into(), cx));
+        cx.run_until_parked();
+
+        let (_pane, second_terminal, second) =
+            add_display_only_terminal(&project, window_handle, true, false, &mut cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(second.read(cx).focus_handle.is_focused(window));
+            assert_eq!(first.read(cx).marked_text_range(), None);
+            assert!(!first_terminal.read(cx).keyboard_input_sent());
+        });
+
+        second.update(&mut cx, |view, cx| view.set_marked_text("ni".into(), cx));
+        cx.run_until_parked();
+        cx.deactivate_window();
+        assert_eq!(
+            second.read_with(&cx, |view, _| view.marked_text_range()),
+            Some(0..2)
+        );
+        pane.update_in(&mut cx, |pane, window, cx| {
+            let index = pane.index_for_item(&first).expect("first terminal tab");
+            pane.activate_item(index, true, true, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(first.read(cx).focus_handle.is_focused(window));
+            assert_eq!(second.read(cx).marked_text_range(), None);
+            assert!(!second_terminal.read(cx).keyboard_input_sent());
+        });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn windows_context_menu_does_not_keep_the_terminal_preedit(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
         let (_pane, terminal, view) =
             add_display_only_terminal(&project, window_handle, true, false, cx);
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.run_until_parked();
-        view.update(&mut cx, |view, cx| view.set_marked_text("dsa".into(), cx));
-        cx.run_until_parked();
-
-        cx.deactivate_window();
-        assert_eq!(
-            view.read_with(&cx, |view, _| view.marked_text_range()),
-            Some(0..3)
-        );
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-
-        let (_pane, _terminal, other) =
-            add_display_only_terminal(&project, window_handle, true, false, &mut cx);
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            assert!(other.read(cx).focus_handle.is_focused(window));
-            assert_eq!(view.read(cx).marked_text_range(), None);
-            assert!(!terminal.read(cx).keyboard_input_sent());
-        });
+        for deactivate in [false, true] {
+            view.update(&mut cx, |view, cx| view.set_marked_text("dsa".into(), cx));
+            cx.run_until_parked();
+            if deactivate {
+                cx.deactivate_window();
+            }
+            view.update_in(&mut cx, |view, window, cx| {
+                assert_eq!(view.marked_text_range(), Some(0..3));
+                view.deploy_context_menu(gpui::point(px(25.), px(25.)), false, window, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let view = view.read(cx);
+                assert!(view.focus_handle.contains_focused(window, cx));
+                assert!(!view.focus_handle.is_focused(window));
+                assert_eq!(view.marked_text_range(), None);
+                let menu = view.context_menu.as_ref().expect("terminal menu").0.clone();
+                menu.update(cx, |_, cx| cx.emit(DismissEvent));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert!(view.read(cx).focus_handle.is_focused(window));
+                assert_eq!(view.read(cx).marked_text_range(), None);
+                assert!(!terminal.read(cx).keyboard_input_sent());
+            });
+        }
     }
 
     #[gpui::test]

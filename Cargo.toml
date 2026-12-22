@@ -346,14 +346,14 @@ ztracing = { path = "crates/ztracing" }
 ztracing_macro = { path = "crates/ztracing_macro" }
 
 # QMR GPUI. Keep all of its crates on the same revision so shared types have one source.
-gpui = { git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c638b8c891b74cb8cea89700fed20262bc18831a", default-features = false, features = ["image"] }
-gpui_macros = { package = "gpui-macros", git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c638b8c891b74cb8cea89700fed20262bc18831a" }
-gpui_platform = { git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c638b8c891b74cb8cea89700fed20262bc18831a", default-features = false }
-gpui_shared_string = { git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c638b8c891b74cb8cea89700fed20262bc18831a" }
-gpui_util = { git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c638b8c891b74cb8cea89700fed20262bc18831a" }
-http_client = { package = "gpui_http_client", git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c638b8c891b74cb8cea89700fed20262bc18831a" }
-refineable = { package = "gpui_refineable", git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c638b8c891b74cb8cea89700fed20262bc18831a" }
-sum_tree = { package = "gpui_sum_tree", git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c638b8c891b74cb8cea89700fed20262bc18831a" }
+gpui = { git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c8890e2d20343475a68062e5b53ab5a0115f95ac", default-features = false, features = ["image"] }
+gpui_macros = { package = "gpui-macros", git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c8890e2d20343475a68062e5b53ab5a0115f95ac" }
+gpui_platform = { git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c8890e2d20343475a68062e5b53ab5a0115f95ac", default-features = false }
+gpui_shared_string = { git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c8890e2d20343475a68062e5b53ab5a0115f95ac" }
+gpui_util = { git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c8890e2d20343475a68062e5b53ab5a0115f95ac" }
+http_client = { package = "gpui_http_client", git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c8890e2d20343475a68062e5b53ab5a0115f95ac" }
+refineable = { package = "gpui_refineable", git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c8890e2d20343475a68062e5b53ab5a0115f95ac" }
+sum_tree = { package = "gpui_sum_tree", git = "https://github.com/trash-maker-2027/Qmr-GPUI", rev = "c8890e2d20343475a68062e5b53ab5a0115f95ac" }
 
 #
 # External crates
