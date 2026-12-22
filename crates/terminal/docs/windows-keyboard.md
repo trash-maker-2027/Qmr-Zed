@@ -96,6 +96,8 @@ ConPTY [在启动时向终端输出 `CSI ? 9001 h`][startup]。方向是 **ConPT
 
 **输入法确认。** `WM_IME_ENDCOMPOSITION` 和松键都可能早于确认键产生的 `WM_CHAR`。GPUI 记下输入法接管的按键位置，同一次长按的重复事件仍交给输入法。相同位置的下一次按下若预期得到控制字符，还要比对码元。例如 Ctrl+Enter 等待 LF（10），迟到的确认键 CR（13）仍由普通文本处理器过滤，不会替代 LF。普通按键的松开事件处理完后清除该位置的标记，窗口失活时全部清除。
 
+**切换输入法。** 用微软拼音输入 `dsa`，不选词，直接按 Win + Space 切到美式键盘。Windows 可能只通知[组合输入结束][ime-end]和[输入语言变更][input-language]，既没有提交结果，也没有发来空的预编辑字符串。GPUI 只清除原输入控件里仍有标记的文字。如果焦点已经移到另一窗格，原终端自行清除预编辑。两种情况下，带下划线的拼音都应立即消失，`dsa` 不会写入 PTY。若在拼音输入法内部切换中英文时收到提交结果，仍按正常流程写入一次。
+
 ### 4.3 Win32 报文
 
 按[微软的编码实现][win32-encode]将 `KEY_EVENT_RECORD` 序列化为 `CSI Vk;Sc;Uc;Kd;Cs;Rc _`。六个无符号十进制字段分别是虚拟键、扫描码、UTF-16 码元、按下标记、控制键状态和重复次数，字段间没有空格。默认 CSI 为 `1B 5B`，开启 S8C1T 后为 U+009B，在 UTF-8 管道中是 `C2 9B`。
@@ -246,10 +248,10 @@ ConPTY [在启动时向终端输出 `CSI ? 9001 h`][startup]。方向是 **ConPT
 
 ```powershell
 # Qmr-Zed
-cargo test --locked -p terminal -p terminal_view --lib -- windows_
+cargo test --locked -p terminal -p terminal_view --lib -- windows_ canceling_ime_preedit
 
 # Qmr-GPUI，使用编辑器 Cargo.toml 锁定的提交
-cargo test --locked -p gpui -p gpui_platform_windows --lib -- windows_keyboard translated_text_precedes
+cargo test --locked -p gpui -p gpui_platform_windows --lib -- windows_keyboard translated_text_precedes window::tests::input::ime_
 ```
 
 底层协议代码见 [WindowsInput](../src/windows_input.rs)、[VT 和 Kitty 编码](../src/windows_input/vt.rs)及[合成按键](../src/windows_input/synthetic.rs)。其中 `conpty_round_trip` 在独立的 ConPTY 内启动同一个测试程序，使用 `ReadConsoleInputW` 逐条核对 7 组样例中的 62 条按键记录。测试不需要额外安装微软控件、PowerShell 7 或 Codex。
@@ -280,6 +282,8 @@ cargo test --locked -p gpui -p gpui_platform_windows --lib -- windows_keyboard t
 [key-char]: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/cascadia/TerminalCore/Terminal.cpp#L607-L782
 [key-recovery]: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/cascadia/TerminalCore/Terminal.cpp#L854-L959
 [ime]: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/cascadia/TerminalControl/TermControl.cpp#L240-L251
+[ime-end]: https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-endcomposition
+[input-language]: https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-inputlangchange
 [translate]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-translatemessage
 [to-unicode]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-tounicodeex
 [selection]: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/cascadia/TerminalControl/ControlCore.cpp#L674-L711

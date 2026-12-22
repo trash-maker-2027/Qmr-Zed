@@ -1349,6 +1349,12 @@ impl TerminalView {
     }
 
     fn focus_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // A different pane can take the input handler before GPUI's deferred IME
+        // cleanup runs. Window deactivation alone keeps the same input focus.
+        #[cfg(windows)]
+        if !self.focus_handle.is_focused(_window) {
+            self.ime_state = None;
+        }
         self.blink_manager.update(cx, BlinkManager::disable);
         self.terminal.update(cx, |terminal, _| {
             if !self.read_only {
@@ -2180,6 +2186,37 @@ mod tests {
                 .update(&mut cx, |terminal, _| terminal.take_input_log())
                 .is_empty()
         );
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn windows_preedit_is_discarded_when_input_moves_to_another_terminal(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        cx.run_until_parked();
+        view.update(&mut cx, |view, cx| view.set_marked_text("dsa".into(), cx));
+        cx.run_until_parked();
+
+        cx.deactivate_window();
+        assert_eq!(
+            view.read_with(&cx, |view, _| view.marked_text_range()),
+            Some(0..3)
+        );
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        let (_pane, _terminal, other) =
+            add_display_only_terminal(&project, window_handle, true, false, &mut cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(other.read(cx).focus_handle.is_focused(window));
+            assert_eq!(view.read(cx).marked_text_range(), None);
+            assert!(!terminal.read(cx).keyboard_input_sent());
+        });
     }
 
     #[gpui::test]
