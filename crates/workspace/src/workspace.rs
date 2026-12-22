@@ -6458,13 +6458,13 @@ impl Workspace {
         self.database_id
     }
 
-    pub fn remote_extension_cache_id(
+    pub fn remote_extension_cache_id_provider(
         &self,
         cx: &App,
-    ) -> impl Future<Output = Result<[u8; 16]>> + use<> {
+    ) -> impl AsyncFn() -> Result<[u8; 16]> + use<> {
         let db = WorkspaceDb::global(cx);
         let workspace_id = self.database_id;
-        async move {
+        async move || {
             let id = workspace_id.context("remote workspace is not saved")?;
             let cache_id = db
                 .remote_extension_cache_id(id)
@@ -11043,7 +11043,7 @@ mod tests {
             type Key = ();
             type Context = ();
             type CommandKind = managed_resources::NpmCommandKind;
-            fn context(_: &ExecutionBillRoot, _: &mut App) -> Task<Result<Rc<()>>> {
+            fn context(_: &mut App) -> Task<Result<Rc<()>>> {
                 Task::ready(Ok(Rc::new(())))
             }
             fn id(_: &()) -> ResourceId {
@@ -11084,6 +11084,9 @@ mod tests {
 
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
+        fs.create_dir(paths::settings_file().parent().expect("settings directory"))
+            .await
+            .expect("create settings directory");
         let project = Project::test(fs.clone(), [], cx).await;
         let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
             let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
@@ -11154,6 +11157,10 @@ mod tests {
                 Err(false),
             ),
         ] {
+            // Remembering a choice edits the file and reloads it. The previous
+            // case's saved rules must not replace this case's in-memory settings.
+            fs.insert_file(paths::settings_file(), settings.as_bytes().to_vec())
+                .await;
             cx.update_global(|store: &mut SettingsStore, cx| {
                 store
                     .set_user_settings(settings, cx)
@@ -11183,7 +11190,7 @@ mod tests {
                 cx.run_until_parked();
                 assert!(
                     (&mut task).now_or_never().is_none(),
-                    "must await the answer"
+                    "expected to wait for {answer} under {settings}"
                 );
                 assert!(!cx.has_pending_prompt());
                 let notification = workspace.read_with(cx, |workspace, _| {
@@ -11260,9 +11267,7 @@ mod tests {
                         (),
                         Rc::new(()),
                         ResourceExecutionBill {
-                            root: ExecutionBillRoot::LanguageServer {
-                                name: "another-server".into(),
-                            },
+                            root: ExecutionBillRoot::Extension { id: "html".into() },
                             reasoning: vec![],
                             source: None,
                         },
@@ -11351,8 +11356,8 @@ mod tests {
 
         let mut first = request("eslint", cx);
         cx.run_until_parked();
-        assert!(cx.debug_bounds("Allow Always").is_none());
-        assert!(cx.debug_bounds("Deny Always").is_none());
+        assert!(cx.debug_bounds("Allow Always").is_some());
+        assert!(cx.debug_bounds("Deny Always").is_some());
         assert!(cx.debug_bounds("Resource approval host").is_none());
         let notification_ids = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
         assert_eq!(notification_ids.len(), 1);
@@ -18751,11 +18756,12 @@ mod tests {
 
         init_test(cx);
         cx.update(|cx| {
-            theme_settings::load_user_theme(
-                &ThemeRegistry::global(cx),
-                include_bytes!("../../../assets/themes/claude/claude.json"),
-            )
-            .unwrap();
+            for theme in [
+                include_bytes!("../../../assets/themes/index/index.json").as_slice(),
+                include_bytes!("../../../assets/themes/claude/claude.json").as_slice(),
+            ] {
+                theme_settings::load_user_theme(&ThemeRegistry::global(cx), theme).unwrap();
+            }
             theme_settings::reload_theme(cx);
         });
 

@@ -21,8 +21,8 @@ use terminal_view::{
     workspace_terminal_panel::{RenameTerminal, TerminalId, WorkspaceTerminalPanel},
 };
 use ui::{
-    ContextMenu, Divider, KeyBinding, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip,
-    prelude::*, right_click_menu, utils::platform_title_bar_height,
+    ContextMenu, Divider, IconWithIndicator, Indicator, KeyBinding, PopoverMenu, PopoverMenuHandle,
+    TintColor, Tooltip, prelude::*, right_click_menu, utils::platform_title_bar_height,
 };
 use util::ResultExt;
 use workspace::{
@@ -34,6 +34,11 @@ use zed_actions::OpenRecent;
 use zed_actions::workspace_sidebar::FocusSidebarFilter;
 
 const ROW_BUTTON_SIZE: Pixels = px(24.);
+
+fn sidebar_detail_width(window: &Window) -> Pixels {
+    // Leave room for the project name, branch picker and actions at larger UI sizes.
+    px(250.).max(window.rem_size() * 14.)
+}
 
 gpui::actions!(
     workspace_sidebar,
@@ -49,6 +54,8 @@ enum Entry {
         key: ProjectGroupKey,
         title: SharedString,
         expanded: bool,
+        active: bool,
+        ordinal: usize,
         branch: Option<(Entity<Workspace>, Entity<Repository>, SharedString)>,
     },
     Terminal(SidebarTerminal),
@@ -90,6 +97,18 @@ fn terminal_group_name(key: &ProjectGroupKey, cx: &App) -> SharedString {
     } else {
         key.display_name(&HashMap::new())
     }
+}
+
+fn active_group_index(
+    groups: &[workspace::ProjectGroup],
+    current: &ProjectGroupKey,
+) -> Option<usize> {
+    // Restored groups can omit SSH nicknames or other connection details.
+    // Prefer the exact group if several have the same remote identity.
+    groups
+        .iter()
+        .position(|group| group.key == *current)
+        .or_else(|| groups.iter().position(|group| group.key.matches(current)))
 }
 
 impl Entry {
@@ -160,7 +179,11 @@ impl Sidebar {
                 font_size: Some(TextSize::Small.rems(cx).into()),
                 ..Default::default()
             });
-            editor.set_placeholder_text("Search projects and terminals…", window, cx);
+            editor.set_placeholder_text(
+                i18n::static_text("Search projects and terminals…", cx),
+                window,
+                cx,
+            );
             editor
         });
         cx.subscribe(&filter_editor, |this: &mut Self, _, event, cx| {
@@ -267,15 +290,22 @@ impl Sidebar {
                 });
             }
         }
+        let active_group = active_group_index(&groups, &current.read(cx).project_group_key(cx));
         let mut entries = Vec::new();
         let mut all_terminals = Vec::new();
         let mut seen = HashSet::new();
         let mut observed = HashSet::new();
-        for group in groups {
+        let mut ordinal = 0;
+        for (group_index, group) in groups.into_iter().enumerate() {
             let title = terminal_group_name(&group.key, cx);
             let mut terminals = self.group_terminals(&group, &store, &mut observed, cx);
             terminals.retain(|terminal| seen.insert(terminal.metadata.terminal_id));
             terminals.sort_by_key(|terminal| std::cmp::Reverse(terminal.metadata.created_at));
+            if group.key.path_list().is_empty() && terminals.is_empty() {
+                continue;
+            }
+            // Keep project numbers stable when the search hides earlier groups.
+            ordinal += 1;
             all_terminals.extend(terminals.iter().cloned());
             let project_matches = query.is_empty() || title.to_lowercase().contains(&query);
             terminals.retain(|terminal| {
@@ -351,6 +381,8 @@ impl Sidebar {
                 key: group.key.clone(),
                 title,
                 expanded: group.expanded,
+                active: active_group == Some(group_index),
+                ordinal,
             });
             if group.expanded || !query.is_empty() {
                 entries.extend(terminals.into_iter().map(Entry::Terminal));
@@ -883,28 +915,32 @@ impl Sidebar {
         let Some(entry) = self.entries.get(index).cloned() else {
             return div().into_any_element();
         };
-        let selected = self.selection == Some(index);
+        let selected = self.selection == Some(index)
+            && (self.focus_handle.is_focused(window)
+                || self.filter_editor.focus_handle(cx).is_focused(window));
+        let show_numbers = self.width >= sidebar_detail_width(window);
+        let colors = cx.theme().colors();
         match entry {
             Entry::Project {
                 key,
                 title,
                 branch,
                 expanded,
+                active,
+                ordinal,
             } => {
                 let toggle_key = key.clone();
                 let new_key = key.clone();
                 let menu_key = key.clone();
-                let colors = cx.theme().colors();
-                let project_background = colors
-                    .panel_background
-                    .blend(colors.text_accent.opacity(0.12));
-                let project_text = colors.text.blend(colors.text_accent.opacity(0.55));
+                // The chevron toggles the saved preference, even in search. Report
+                // the children search temporarily reveals to assistive technology.
+                let shown_expanded =
+                    expanded || matches!(self.entries.get(index + 1), Some(Entry::Terminal(_)));
                 let branch = branch.map(|(workspace, repository, name)| {
                     let workspace = workspace.downgrade();
                     div()
                         .debug_selector(|| format!("sidebar-project-branch-{index}"))
                         .min_w_0()
-                        .max_w(relative(0.5))
                         .child(
                             PopoverMenu::new(("project-branch", index))
                                 .full_width(true)
@@ -920,11 +956,7 @@ impl Sidebar {
                                     Button::new(("project-branch-trigger", index), name.clone())
                                         .full_width()
                                         .truncate(true)
-                                        .start_icon(
-                                            Icon::new(IconName::GitBranch)
-                                                .size(IconSize::XSmall)
-                                                .color(Color::Muted),
-                                        )
+                                        .size(ButtonSize::Compact)
                                         .label_size(LabelSize::Small)
                                         .color(Color::Muted),
                                     Tooltip::text(name),
@@ -933,18 +965,40 @@ impl Sidebar {
                 });
                 h_flex()
                     .id(("project", index))
-                    .px_1()
-                    .py_1()
-                    .gap_1()
+                    .cursor_pointer()
+                    .pl(px(5.))
+                    .pr(px(4.))
+                    .py(px(3.))
+                    .gap(px(2.))
                     .w_full()
-                    .border_b_1()
+                    .border_t_1()
                     .border_color(colors.border)
-                    .bg(project_background)
+                    .bg(if active {
+                        colors.element_selected
+                    } else {
+                        colors.panel_background
+                    })
                     .when_else(
                         selected,
-                        |row| row.bg(colors.element_selected),
+                        |row| row.bg(colors.element_active),
                         |row| row.hover(|row| row.bg(colors.ghost_element_hover)),
                     )
+                    .when(show_numbers, |row| {
+                        row.child(
+                            h_flex()
+                                .debug_selector(|| format!("sidebar-project-ordinal-{index}"))
+                                .flex_none()
+                                .min_w(rems(1.6))
+                                .justify_center()
+                                .child(
+                                    Label::new(format!("{ordinal:02}"))
+                                        .buffer_font(cx)
+                                        .size(LabelSize::Small)
+                                        .single_line()
+                                        .color(if active { Color::Accent } else { Color::Muted }),
+                                ),
+                        )
+                    })
                     .child(
                         IconButton::new(
                             ("expand-project", index),
@@ -955,6 +1009,9 @@ impl Sidebar {
                             },
                         )
                         .icon_size(IconSize::Small)
+                        .aria_label(title.clone())
+                        .aria_expanded(shown_expanded)
+                        .icon_color(if active { Color::Accent } else { Color::Muted })
                         .width(ROW_BUTTON_SIZE)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_group_expanded(&toggle_key, !expanded, cx);
@@ -971,21 +1028,34 @@ impl Sidebar {
                             .gap_1()
                             .child(
                                 div()
+                                    .id(("project-name", index))
+                                    .tooltip(Tooltip::text(title.clone()))
                                     .debug_selector(|| format!("sidebar-project-name-{index}"))
-                                    .flex_1()
+                                    .flex_initial()
                                     .min_w_0()
                                     .overflow_hidden()
                                     .child(
                                         Label::new(title)
-                                            .color(Color::Custom(project_text))
+                                            .weight(gpui::FontWeight::SEMIBOLD)
+                                            .color(if active {
+                                                Color::Accent
+                                            } else {
+                                                Color::Default
+                                            })
                                             .truncate(),
                                     ),
                             )
-                            .children(branch),
+                            .when_some(branch, |row, branch| {
+                                // Give the branch the remaining space, but cap its automatic
+                                // minimum at 40% so a long branch can't crowd out the project.
+                                row.child(h_flex().flex_1().w(relative(0.4)).child(branch))
+                            }),
                     )
                     .child(
                         IconButton::new(("new-terminal", index), IconName::Plus)
                             .icon_size(IconSize::Small)
+                            .aria_label(i18n::text("New Terminal", cx))
+                            .icon_color(if active { Color::Accent } else { Color::Muted })
                             .width(ROW_BUTTON_SIZE)
                             .tooltip(Tooltip::localized_text("New Terminal"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1055,6 +1125,9 @@ impl Sidebar {
                             .trigger(
                                 IconButton::new(("project-options", index), IconName::Ellipsis)
                                     .icon_size(IconSize::Small)
+                                    .aria_label(i18n::text("More Options", cx))
+                                    .icon_color(Color::Muted)
+                                    .tooltip(Tooltip::localized_text("More Options"))
                                     .width(ROW_BUTTON_SIZE)
                                     .render(window, cx)
                                     .height(ROW_BUTTON_SIZE.into()),
@@ -1071,32 +1144,55 @@ impl Sidebar {
             }) => {
                 let id = metadata.terminal_id;
                 let active = self.visible_terminal_id == Some(id);
-                let selected = selected && self.focus_handle.is_focused(window);
+                let title = metadata.display_title();
                 let icon = IconName::Terminal;
                 #[cfg(windows)]
                 let icon = terminal_agents::AgentMonitor::icon_for(id, cx).unwrap_or(icon);
-                let icon = Icon::new(icon).size(IconSize::Medium).color(if notified {
-                    Color::Accent
+                let icon = Icon::new(icon)
+                    .size(IconSize::Small)
+                    .color(if notified || active {
+                        Color::Accent
+                    } else {
+                        Color::Muted
+                    });
+                let icon = IconWithIndicator::new(
+                    icon,
+                    notified.then(|| Indicator::dot().color(Color::Accent)),
+                );
+                let background = if selected {
+                    colors.ghost_element_selected
+                } else if active {
+                    colors
+                        .surface_background
+                        .blend(colors.text_accent.opacity(0.08))
                 } else {
-                    Color::Muted
-                });
+                    colors.surface_background
+                };
                 let row = h_flex()
                     .id(("terminal", index))
+                    .group("sidebar-terminal")
                     .role(gpui::Role::ListItem)
                     .aria_selected(active)
+                    .aria_label(title.clone())
                     .cursor_pointer()
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                         window.prevent_default()
                     })
-                    .px_1()
-                    .py_1()
-                    .gap_1()
+                    .pl(if show_numbers { rems(2.) } else { rems(0.5) })
+                    .pr(px(4.))
+                    .py(px(1.))
+                    .gap(px(3.))
                     .w_full()
-                    .when_else(
-                        selected || active,
-                        |row| row.bg(cx.theme().colors().ghost_element_selected),
-                        |row| row.hover(|row| row.bg(cx.theme().colors().ghost_element_hover)),
-                    )
+                    .bg(background)
+                    .border_l(px(3.))
+                    .border_color(if active {
+                        colors.text_accent
+                    } else {
+                        colors.border_transparent
+                    })
+                    .when(!selected && !active, |row| {
+                        row.hover(|row| row.bg(colors.ghost_element_hover))
+                    })
                     .child(
                         h_flex()
                             .flex_none()
@@ -1115,14 +1211,31 @@ impl Sidebar {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .when(active && self.rename.is_none(), |title| {
-                                title.tooltip(Tooltip::localized_text("Hide Terminal Panel"))
+                            .when(self.rename.is_none(), |label| {
+                                let title = title.clone();
+                                label.tooltip(move |_, cx| {
+                                    if active {
+                                        Tooltip::with_meta(
+                                            title.clone(),
+                                            None,
+                                            i18n::text("Hide Terminal Panel", cx),
+                                            cx,
+                                        )
+                                    } else {
+                                        Tooltip::simple(title.clone(), cx)
+                                    }
+                                })
                             })
-                            .child(self.render_terminal_title(&metadata, active || selected, cx)),
+                            .child(self.render_terminal_title(id, title, active || selected, cx)),
                     )
                     .child(
                         IconButton::new(("close-terminal", index), IconName::Close)
                             .icon_size(IconSize::Small)
+                            .aria_label(i18n::text("Close Terminal", cx))
+                            .icon_color(Color::Muted)
+                            .when(!selected, |button| {
+                                button.visible_on_hover("sidebar-terminal")
+                            })
                             .width(ROW_BUTTON_SIZE)
                             .tooltip(Tooltip::localized_text("Close Terminal"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1165,12 +1278,13 @@ impl Sidebar {
 
     fn render_terminal_title(
         &self,
-        metadata: &TerminalMetadata,
+        id: TerminalId,
+        title: SharedString,
         highlighted: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         if let Some(rename) = &self.rename
-            && rename.id == metadata.terminal_id
+            && rename.id == id
         {
             return div()
                 .debug_selector(|| "sidebar-terminal-rename".to_string())
@@ -1195,9 +1309,10 @@ impl Sidebar {
                 .child(rename.editor.clone())
                 .into_any_element();
         }
-        Label::new(metadata.display_title())
+        Label::new(title)
+            .size(LabelSize::Small)
             .color(if highlighted {
-                Color::Default
+                Color::Accent
             } else {
                 Color::Muted
             })
@@ -1269,29 +1384,66 @@ impl Sidebar {
         } else {
             px(0.)
         };
-        let separate_controls = controls_width > px(0.) && self.width - controls_width < px(160.);
+        // Reserve room for the query even after the clear button appears.
+        let min_search_width = px(160.).max(window.rem_size() * 10.);
+        let separate_controls =
+            controls_width > px(0.) && self.width - controls_width < min_search_width;
+        let search_width = if separate_controls {
+            self.width
+        } else {
+            self.width - controls_width
+        };
+        let compact_search = search_width < min_search_width;
+        let filter_focused = self.filter_editor.focus_handle(cx).is_focused(window);
         let mut search_controls = Some(
             h_flex()
                 .debug_selector(|| "workspace-sidebar-header".to_string())
                 .flex_1()
                 .min_w_0()
-                .gap_1()
+                .when_else(compact_search, |row| row.gap_px(), |row| row.gap_1())
                 .child(self.render_sidebar_toggle_button(cx))
-                .child(self.render_filter_input(cx))
                 .child(
                     h_flex()
-                        .gap_1()
+                        .flex_1()
+                        .min_w_0()
+                        .id("sidebar-search")
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.filter_editor.focus_handle(cx).focus(window, cx);
+                        }))
+                        .h(header_height - px(8.))
+                        .when_else(
+                            compact_search,
+                            |field| field.px(px(2.)).gap(px(2.)),
+                            |field| field.px_1p5().gap_1p5(),
+                        )
+                        .border_b_1()
+                        .border_color(if filter_focused {
+                            cx.theme().colors().text_accent
+                        } else {
+                            cx.theme().colors().border
+                        })
+                        .when(search_width >= sidebar_detail_width(window), |field| {
+                            field.child(
+                                Icon::new(IconName::MagnifyingGlass)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        })
+                        .child(self.render_filter_input(cx))
                         .when(
-                            self.width - controls_width >= px(300.)
+                            search_width >= px(300.).max(window.rem_size() * 18.)
                                 && self.selection.is_some()
-                                && !self.filter_editor.focus_handle(cx).is_focused(window),
+                                && !filter_focused
+                                && !has_query,
                             |this| this.child(KeyBinding::for_action(&FocusSidebarFilter, cx)),
                         )
                         .when(has_query, |this| {
                             this.child(
                                 IconButton::new("clear_filter", IconName::Close)
                                     .icon_size(IconSize::XSmall)
-                                    .width(ButtonSize::Default.rems())
+                                    .aria_label(i18n::text("Clear Search", cx))
+                                    .width(ROW_BUTTON_SIZE)
                                     .tooltip(Tooltip::localized_text("Clear Search"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.reset_filter_editor_text(window, cx);
@@ -1311,7 +1463,7 @@ impl Sidebar {
                     header,
                     left_window_controls,
                     right_window_controls,
-                    separate_controls,
+                    true,
                 ),
                 Decorations::Server => header.mt_px().pb_px(),
             })
@@ -1328,17 +1480,20 @@ impl Sidebar {
             .when(!right_window_controls, |this| this.pr_1p5())
             .gap_1()
             .when(!separate_controls, |this| {
-                this.border_b_1()
-                    .border_color(cx.theme().colors().border)
-                    .when(traffic_lights, |this| {
-                        this.child(Divider::vertical().color(ui::DividerColor::Border))
-                    })
-                    .children(search_controls.take())
+                this.when(traffic_lights, |this| {
+                    this.child(Divider::vertical().color(ui::DividerColor::Border))
+                })
+                .children(search_controls.take())
             })
             .when(separate_controls, |this| this.child(div().flex_1()))
             .children(right_controls);
         v_flex()
             .flex_none()
+            .bg(if window.is_window_active() {
+                cx.theme().colors().title_bar_background
+            } else {
+                cx.theme().colors().title_bar_inactive_background
+            })
             .child(header)
             .when_some(search_controls, |this, row| {
                 this.child(
@@ -1379,16 +1534,16 @@ impl Sidebar {
             } else {
                 gpui::Anchor::BottomLeft
             })
-            .trigger(move |_is_active, _window, _cx| {
+            .trigger(move |_is_active, _window, cx| {
                 let icon = if on_right {
                     IconName::ThreadsSidebarRightOpen
                 } else {
                     IconName::ThreadsSidebarLeftOpen
                 };
                 IconButton::new("sidebar-close-toggle", icon)
-                    .icon_size(IconSize::XSmall)
+                    .icon_size(IconSize::Small)
                     .width(ButtonSize::Default.rems())
-                    .aria_label("Toggle Sidebar")
+                    .aria_label(i18n::text("Toggle Sidebar", cx))
                     .tab_index(0isize)
                     .tooltip(Tooltip::element(move |_window, cx| {
                         v_flex()
@@ -1423,6 +1578,7 @@ impl Sidebar {
     }
     fn render_filter_input(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .debug_selector(|| "sidebar-filter-input".to_string())
             .min_w_0()
             .flex_1()
             .capture_action(
@@ -1467,12 +1623,12 @@ impl Sidebar {
             })
             .trigger_with_tooltip(
                 IconButton::new("open-project", IconName::FolderAdd)
-                    .icon_size(IconSize::XSmall)
+                    .icon_size(IconSize::Small)
                     .width(ButtonSize::Default.rems())
-                    .aria_label("Add Project")
+                    .aria_label(i18n::text("Add Project", cx))
                     .tab_index(0isize)
                     .selected_style(ButtonStyle::Tinted(TintColor::Accent)),
-                |_window, cx| Tooltip::for_action("Add Project", &OpenRecent::default(), cx),
+                Tooltip::localized_for_action_title("Add Project", &OpenRecent::default()),
             )
             .offset(gpui::Point {
                 x: px(-2.0),

@@ -22,7 +22,7 @@
   // - "dark": Use the theme indicated by the "dark" field
   "theme": {
     "mode": "system",
-    "light": "Claude Light",
+    "light": "QMR Index Light",
     "dark": "Claude Dark",
   },
   "icon_theme": "Claude Icons",
@@ -1871,6 +1871,12 @@
     "path": null,
     "npm_path": null,
   },
+  // Install missing extensions at startup. Set an entry to false to opt out.
+  "auto_install_extensions": {
+    "html": true,
+  },
+  // Installed marketplace extensions update at startup unless set to false here.
+  "auto_update_extensions": {},
   // Whether to suggest installing extensions based on the files you open.
   "suggest_extensions": true,
   // The capabilities granted to extensions.

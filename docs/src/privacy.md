@@ -34,26 +34,27 @@ to stop these background requests. You can still
 
 ## Extensions
 
-Opening [Extensions](./extensions/installing-extensions.md) searches the local
-index. Choosing **Zed Marketplace** or **Not Installed (Online)** queries
-the upstream registry. While that view is selected, searches and category
-changes send filters to the registry. Choose **Installed** to return to local
-search. Installing, checking versions, or upgrading an extension contacts the
-registry and may download files from another host.
+At startup QMR Zed contacts the upstream registry to install missing
+[configured extensions](./extensions/installing-extensions.md) and check for
+updates. HTML is enabled for installation by default. The update check
+includes eligible installed extension IDs and supported API versions.
+Development extensions and extensions with automatic updates disabled are
+excluded. Opening **Zed Marketplace** sends searches and filters to the
+registry. Downloads can redirect to another host.
 
-When you choose **Trust and Install**, you allow that version of the extension
-to use HTTP, follow redirects, download files, perform managed npm operations
-and launch external programs without further prompts across local projects.
-External programs can make their own network requests. The approval survives
-restarts. Updates require confirmation and uninstalling removes the approval.
-Development extensions, remote hosts and previously installed extensions without
-a saved approval still ask per operation.
+Extensions can use the network, download files, install npm packages and run
+external programs without a separate approval by default. This includes
+previously installed and development extensions. See [extension
+capabilities](./extensions/capabilities.md) to limit specific operations.
+External programs can make their own network requests.
 
-In a remote workspace, **Sync to Remote** sends a workspace-specific cache
-key, the list of language extensions and their dependencies, and any missing
-packages to that remote host. This includes development extensions. The
-key isn't shared with the marketplace. Connecting or reconnecting doesn't
-start a sync.
+Opening or reconnecting to a remote workspace automatically sends the host a
+workspace-specific cache key and the list of language extensions and their
+dependencies, including development extensions. Relevant local changes trigger
+another sync. The editor uploads missing files such as the manifest, compiled
+WebAssembly module and language configuration. The key isn't shared with the
+marketplace. [Dev containers](./dev-containers.md#extensions) can also request
+installation of extensions on your computer.
 
 ## Other connections
 

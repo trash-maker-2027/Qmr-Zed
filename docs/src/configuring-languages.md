@@ -97,7 +97,7 @@ Some key features provided by language servers include:
 
 For built-in languages, QMR Zed can download language tools when a file is opened. They are stored under `languages` in the [application data directory](./installation.md#data-directories).
 
-If the language requires an extension, [install it manually](./extensions/installing-extensions.md). Approving a marketplace version lets it download and run tools and use npm. This approval is separate from [worktree trust](./worktree-trust.md).
+If the language requires an extension, [install it from the marketplace](./extensions/installing-extensions.md). Extensions can download and run tools and use npm by default. [Worktree trust](./worktree-trust.md) still applies to project settings.
 
 ### Choosing Language Servers
 

@@ -683,7 +683,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn appearance_mode_uses_claude_defaults_without_explicit_selections() {
+    fn appearance_mode_uses_bundled_defaults_without_explicit_selections() {
+        let defaults: SettingsContent =
+            settings::parse_json_with_comments(&settings::default_settings())
+                .expect("parse bundled settings");
+        assert_eq!(
+            defaults.theme.theme,
+            Some(settings::ThemeSelection::default())
+        );
         let mut content = SettingsContent::default();
         set_mode(&mut content, ThemeAppearanceMode::Dark);
 
@@ -691,7 +698,7 @@ mod tests {
             content.theme.theme,
             Some(settings::ThemeSelection::Dynamic {
                 mode: ThemeAppearanceMode::Dark,
-                light: ThemeName("Claude Light".into()),
+                light: ThemeName("QMR Index Light".into()),
                 dark: ThemeName("Claude Dark".into()),
             })
         );

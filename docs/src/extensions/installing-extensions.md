@@ -1,67 +1,67 @@
 ---
 title: Installing Extensions
-description: Search installed extensions locally, browse the upstream Zed marketplace on demand, and copy language extensions to remote projects.
+description: Install extensions from Zed Marketplace, control automatic updates, and use extensions in remote projects.
 ---
 
 # Installing Extensions {#installing-extensions}
 
 Open {#action zed::Extensions} from the command palette or press
-{#kb zed::Extensions}. The initial **Installed** view searches only local
-extensions. You don't need a Zed account.
+{#kb zed::Extensions}. QMR Zed opens **Zed Marketplace**. You don't need a Zed account.
 
 ## Browse and install
 
-1. Choose **Zed Marketplace** to query the upstream registry, or
-   **Not Installed (Online)** to exclude local extensions from the results.
-2. Search by name or filter by category. Searches and filter changes in these
-   views send queries to the registry.
-3. Choose **Install**, review the permissions, then choose **Trust and Install**.
-   Canceling stops installation before the package is downloaded. The download
-   can redirect to a separate file host.
-4. Choose **Installed** to return to local search. Use **Uninstall** on an
-   extension you no longer want.
+1. Search by extension name or filter by category. **Not Installed (Online)**
+   excludes extensions you already have. **Installed** searches your local index.
+2. Choose **Install**. QMR Zed downloads the latest compatible version and
+   loads it without a separate trust prompt.
+3. Choose **Uninstall** to remove an extension. For extensions set to install at
+   startup, also disable automatic installation to prevent reinstallation.
 
 To try a local extension, choose **Install Dev Extension** and select its
-[source directory](./developing-extensions.md). Building an extension may
-require additional tools and dependencies.
+[source folder](./developing-extensions.md). Building it may require additional
+tools and dependencies.
 
 ## Updates
 
-Use **Zed Marketplace** to check for updates and **Upgrade** on an individual
-extension. To see the published versions of an extension, open its menu and
-choose **Install Another Version...**.
+At startup QMR Zed installs missing extensions listed in `auto_install_extensions`
+and checks for compatible updates to installed marketplace extensions. It doesn't
+replace development extensions. [Editor updates](../update.md) are separate.
 
-When you open a file, QMR Zed may recommend an extension based on the
-file name or language. The suggestion is local. **Download and Install**
-contacts Zed Marketplace. Choose **Don't Suggest Again** to dismiss that
-recommendation or turn off `suggest_extensions` to disable suggestions.
+In **Settings → General → Extensions**, open **Auto-Install Extensions** or
+**Auto-Update Extensions**. Both use extension IDs. For example, to skip HTML,
+install Ruby and keep the current version of Emmet, add this to your settings:
 
-QMR Zed doesn't periodically check for extension updates or install recommended
-extensions when a project opens. [Editor updates](../update.md) are separate.
-Old `auto_install_extensions` and
-`auto_update_extensions` settings and extension lists in development
-container configurations don't trigger installation.
+```json [settings]
+{
+  "auto_install_extensions": { "html": false, "ruby": true },
+  "auto_update_extensions": { "emmet": false }
+}
+```
+
+You can also choose **Upgrade** on an extension card. To install a specific
+version, open the card menu and choose **Install Another Version...**. A
+successful installation disables automatic updates for that extension. Set
+its entry in `auto_update_extensions` to `true` to resume them.
+
+Opening a file can suggest an extension for its language. **Download and
+Install** installs it. **Don't Suggest Again** dismisses that recommendation.
+Turn off `suggest_extensions` to stop suggestions. This doesn't disable
+automatic installation.
 
 ## Running extensions
 
-Approval covers HTTP requests, downloads, managed npm operations and external
-programs (including language servers) for that version across local projects.
-It survives restarts. Updating or switching versions asks again. Uninstalling
-removes the approval. To grant this approval to an older installation, reinstall
-it from the marketplace. See
-[Capabilities](./capabilities.md) and [Privacy and network access](../privacy.md).
+Existing and new extensions run under the same [capability and tool
+settings](./capabilities.md). You don't need to reinstall older extensions.
+Install only extensions you trust: they can access the network, install npm
+packages and run external programs by default.
 
 ## Remote projects
 
-In a remote workspace, choose **Sync to Remote** to send installed language
-extensions and their dependencies to that host. This includes development
-extensions. Review local sources before sharing them with the remote host.
-Connecting, reconnecting, or editing an extension doesn't start a sync.
-
-Sync again after changing local extensions, including when you replace a
-development extension with a marketplace version. If an extension changes
-during a sync and the upload fails, wait for the change to finish and choose
-**Sync to Remote** again.
+When you open a remote workspace, reconnect, or change a relevant extension,
+QMR Zed automatically syncs language extensions and their dependencies. This
+includes development extensions. The remote host receives extension IDs,
+versions and any missing runtime files. Review development extensions before
+connecting to a host. QMR Zed retries failed syncs with increasing delays.
 
 The first sync creates a random cache key for this workspace in your local
 workspace database. The remote server uses the same cache when you reopen

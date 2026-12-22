@@ -256,14 +256,10 @@ impl ExtensionCard {
         )
         .on_click({
             let extension_id = extension_id.clone();
-            move |_, window, cx| {
-                crate::confirm_extension_install(
-                    extension_id.clone(),
-                    None,
-                    window,
-                    cx,
-                    ExtensionStore::install_latest_extension,
-                );
+            move |_, _, cx| {
+                ExtensionStore::global(cx).update(cx, |store, cx| {
+                    store.install_latest_extension(extension_id.clone(), cx);
+                });
             }
         })
     }
@@ -332,10 +328,10 @@ impl ExtensionCard {
                     .on_click({
                         let extension_id = extension.id.clone();
                         let version = extension.manifest.version.clone();
-                        move |_, window, cx| {
-                            crate::confirm_extension_install(extension_id.clone(), Some(&version), window, cx, {
-                                let version = version.clone();
-                                move |store, id, cx| store.upgrade_extension(id, version, cx).detach_and_log_err(cx)
+                        move |_, _, cx| {
+                            ExtensionStore::global(cx).update(cx, |store, cx| {
+                                store.upgrade_extension(extension_id.clone(), version.clone(), cx)
+                                    .detach_and_log_err(cx);
                             });
                         }
                     })

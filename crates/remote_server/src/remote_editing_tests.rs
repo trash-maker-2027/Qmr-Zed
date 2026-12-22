@@ -6467,10 +6467,7 @@ async fn managed_resource_approvals_reach_the_client(
         type Key = String;
         type Context = ();
         type CommandKind = managed_resources::NpmCommandKind;
-        fn context(
-            _: &ExecutionBillRoot,
-            _: &mut gpui::App,
-        ) -> gpui::Task<anyhow::Result<std::rc::Rc<()>>> {
+        fn context(_: &mut gpui::App) -> gpui::Task<anyhow::Result<std::rc::Rc<()>>> {
             gpui::Task::ready(Ok(std::rc::Rc::new(())))
         }
         fn id(key: &String) -> ResourceId {
@@ -6508,25 +6505,25 @@ async fn managed_resource_approvals_reach_the_client(
     let (workspace, cx) = cx
         .add_window_view(|window, cx| workspace::Workspace::test_new(project.clone(), window, cx));
     for (settings, answer, denied) in [
-        (r#"{}"#, Some("Allow"), false),
+        (r#"{}"#, None, false),
         (
             r#"{"experimental":{"permissions":{"management":"automatic","default":"allowed"}}}"#,
-            Some("Deny"),
+            None,
+            false,
+        ),
+        (
+            r#"{"experimental":{"permissions":{"management":"ask"}}}"#,
+            Some(("Deny", true)),
             true,
         ),
         (
             r#"{"experimental":{"permissions":{"management":"ask"}}}"#,
-            Some("Deny"),
-            true,
-        ),
-        (
-            r#"{"experimental":{"permissions":{"management":"ask"}}}"#,
-            Some("Allow"),
+            Some(("Allow", true)),
             false,
         ),
         (
             r#"{"experimental":{"permissions":{"default":"allowed","resources":[{"resource":"npm","management":"ask"}]}}}"#,
-            Some("Deny"),
+            Some(("Deny", false)),
             true,
         ),
         (
@@ -6556,15 +6553,15 @@ async fn managed_resource_approvals_reach_the_client(
                 cx,
             )
         });
-        if let Some(answer) = answer {
-            cx.run_until_parked();
+        cx.run_until_parked();
+        if let Some((answer, can_remember)) = answer {
             assert!(
                 (&mut task).now_or_never().is_none(),
                 "must wait for the client"
             );
             assert!(!cx.has_pending_prompt());
-            assert!(cx.debug_bounds("Allow Always").is_none());
-            assert!(cx.debug_bounds("Deny Always").is_none());
+            assert_eq!(cx.debug_bounds("Allow Always").is_some(), can_remember);
+            assert_eq!(cx.debug_bounds("Deny Always").is_some(), can_remember);
             workspace.read_with(cx, |workspace, _| {
                 assert_eq!(workspace.notification_views().len(), 1)
             });
@@ -6572,6 +6569,10 @@ async fn managed_resource_approvals_reach_the_client(
             cx.simulate_click(
                 gpui::point(bounds.left() + gpui::px(12.), bounds.center().y),
                 gpui::Modifiers::none(),
+            );
+        } else {
+            assert!(
+                workspace.read_with(cx, |workspace, _| workspace.notification_views().is_empty())
             );
         }
         let result = task.await;
@@ -6603,7 +6604,7 @@ async fn ssh_always_approvals_use_desktop_user_settings(
         type Key = String;
         type Context = ();
         type CommandKind = managed_resources::NpmCommandKind;
-        fn context(_: &ExecutionBillRoot, _: &mut gpui::App) -> gpui::Task<anyhow::Result<Rc<()>>> {
+        fn context(_: &mut gpui::App) -> gpui::Task<anyhow::Result<Rc<()>>> {
             gpui::Task::ready(Ok(Rc::new(())))
         }
         fn id(key: &String) -> ResourceId {

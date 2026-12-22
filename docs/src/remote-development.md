@@ -176,7 +176,7 @@ These ports also default to the `localhost` interface on the remote host. If you
 - Put paths to language servers and remote proxy settings in the settings file on the server.
 - Put shared project settings such as indentation and formatting in `.zed/settings.json` or `.editorconfig`. Both sides can read project settings; their user settings files remain separate.
 
-To transfer language extensions and their dependencies, open {#action zed::Extensions} in the remote project and choose **Sync to Remote**. This includes development extensions. Opening a project or reconnecting doesn't send an extension list or start a sync. See [remote project extensions](./extensions/installing-extensions.md#remote-projects).
+QMR Zed automatically syncs language extensions and their dependencies on connection, reconnection and relevant local changes. This includes development extensions. See [remote project extensions](./extensions/installing-extensions.md#remote-projects).
 
 ## Proxy Configuration
 

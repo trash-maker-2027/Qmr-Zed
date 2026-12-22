@@ -61,8 +61,8 @@ Common first changes:
 ### 4. Set Up Your Language
 
 For languages that require an extension, open {#action zed::Extensions}.
-Choose **Zed Marketplace** to search online, then **Install**. Opening
-the extension page alone only shows [local extensions](./extensions/installing-extensions.md).
+Search **Zed Marketplace**, then choose **Install**. HTML is installed
+[automatically](./extensions/installing-extensions.md#updates) by default.
 
 See [Languages](./languages.md) for language-specific setup instructions.
 
