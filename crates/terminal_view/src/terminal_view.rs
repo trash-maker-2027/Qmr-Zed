@@ -126,6 +126,8 @@ pub struct TerminalView {
     show_breadcrumbs: bool,
     scroll_handle: TerminalScrollHandle,
     ime_state: Option<ImeState>,
+    #[cfg(windows)]
+    ime_input_subscription: Option<Subscription>,
     self_handle: WeakEntity<Self>,
     rename_editor: Option<Entity<Editor>>,
     rename_editor_subscription: Option<Subscription>,
@@ -278,6 +280,8 @@ impl TerminalView {
             scroll_handle,
             custom_title: None,
             ime_state: None,
+            #[cfg(windows)]
+            ime_input_subscription: None,
             self_handle: cx.entity().downgrade(),
             rename_editor: None,
             rename_editor_subscription: None,
@@ -1380,6 +1384,24 @@ impl Render for TerminalView {
         let terminal_view_handle = cx.entity();
 
         let focused = self.focus_handle.is_focused(window);
+        // The input handler can disappear before GPUI's deferred IME cleanup.
+        // A hidden tab's title can keep its focus handle, and an inactive window
+        // skips blur. Track the focused terminal element, not just its handle.
+        #[cfg(windows)]
+        if focused {
+            window.use_keyed_state(("terminal-input", cx.entity_id()), cx, |_, cx| {
+                let view = self.self_handle.clone();
+                // Replacing the subscription keeps a same-frame move between
+                // containers from canceling the current composition.
+                self.ime_input_subscription = Some(cx.on_release(move |_, cx| {
+                    if let Some(view) = view.upgrade() {
+                        view.update(cx, Self::clear_marked_text);
+                    }
+                }));
+            });
+        } else {
+            self.ime_state = None;
+        }
 
         div()
             .id("terminal-view")
@@ -2180,6 +2202,136 @@ mod tests {
                 .update(&mut cx, |terminal, _| terminal.take_input_log())
                 .is_empty()
         );
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn windows_preedit_is_discarded_when_input_moves_to_another_terminal(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (pane, first_terminal, first) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        cx.run_until_parked();
+        first.update(&mut cx, |view, cx| view.set_marked_text("dsa".into(), cx));
+        cx.run_until_parked();
+
+        let (_pane, second_terminal, second) =
+            add_display_only_terminal(&project, window_handle, true, false, &mut cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(second.read(cx).focus_handle.is_focused(window));
+            assert_eq!(first.read(cx).marked_text_range(), None);
+            assert!(!first_terminal.read(cx).keyboard_input_sent());
+        });
+
+        second.update(&mut cx, |view, cx| view.set_marked_text("ni".into(), cx));
+        cx.run_until_parked();
+        cx.deactivate_window();
+        assert_eq!(
+            second.read_with(&cx, |view, _| view.marked_text_range()),
+            Some(0..2)
+        );
+        // Switching back before activation must not bring the preedit back.
+        for target in [&first, &second] {
+            pane.update_in(&mut cx, |pane, window, cx| {
+                let index = pane.index_for_item(target).expect("terminal tab");
+                pane.activate_item(index, true, true, window, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert!(!window.is_window_active());
+                assert!(target.read(cx).focus_handle.is_focused(window));
+                assert_eq!(second.read(cx).marked_text_range(), None);
+            });
+        }
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(second.read(cx).focus_handle.is_focused(window));
+            assert_eq!(second.read(cx).marked_text_range(), None);
+            assert!(!second_terminal.read(cx).keyboard_input_sent());
+        });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn windows_hidden_terminal_title_does_not_own_the_preedit(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (pane, _, other) = add_display_only_terminal(&project, window_handle, true, false, cx);
+        let (_, terminal, pinned) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(workspace::pane::TogglePinTab), cx);
+        });
+        cx.run_until_parked();
+        assert!(pane.read_with(&cx, |pane, _| pane.is_active_item_pinned()));
+        pinned.update(&mut cx, |view, cx| view.set_marked_text("dsa".into(), cx));
+        cx.run_until_parked();
+
+        // Ctrl+F4 switches away from a pinned terminal without moving focus
+        // away from its tab title.
+        cx.update(|window, cx| {
+            window.dispatch_action(
+                Box::new(CloseActiveItem {
+                    save_intent: None,
+                    close_pinned: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        pane.update_in(&mut cx, |pane, window, cx| {
+            assert_eq!(pane.index_for_item(&other), Some(pane.active_item_index()));
+            assert!(pinned.read(cx).focus_handle.is_focused(window));
+            let index = pane.index_for_item(&pinned).expect("pinned terminal tab");
+            pane.activate_item(index, true, true, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(pinned.read(cx).marked_text_range(), None);
+            assert!(!terminal.read(cx).keyboard_input_sent());
+        });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn windows_context_menu_does_not_keep_the_terminal_preedit(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        cx.run_until_parked();
+        for deactivate in [false, true] {
+            view.update(&mut cx, |view, cx| view.set_marked_text("dsa".into(), cx));
+            cx.run_until_parked();
+            if deactivate {
+                cx.deactivate_window();
+            }
+            view.update_in(&mut cx, |view, window, cx| {
+                assert_eq!(view.marked_text_range(), Some(0..3));
+                view.deploy_context_menu(gpui::point(px(25.), px(25.)), false, window, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let view = view.read(cx);
+                assert!(view.focus_handle.contains_focused(window, cx));
+                assert!(!view.focus_handle.is_focused(window));
+                assert_eq!(view.marked_text_range(), None);
+                let menu = view.context_menu.as_ref().expect("terminal menu").0.clone();
+                menu.update(cx, |_, cx| cx.emit(DismissEvent));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert!(view.read(cx).focus_handle.is_focused(window));
+                assert_eq!(view.read(cx).marked_text_range(), None);
+                assert!(!terminal.read(cx).keyboard_input_sent());
+            });
+        }
     }
 
     #[gpui::test]
