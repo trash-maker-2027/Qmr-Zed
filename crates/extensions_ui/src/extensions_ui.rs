@@ -182,19 +182,16 @@ pub fn init(cx: &mut App) {
                         .find_map(|item| item.downcast::<ExtensionsPage>());
 
                     if let Some(existing) = existing {
-                        existing.update(cx, |extensions_page, cx| {
-                            if (action.id.is_some() || provides_filter.is_some())
-                                && extensions_page.filter == ExtensionFilter::Installed
-                            {
-                                extensions_page.set_filter(ExtensionFilter::All, cx);
-                            }
-                            if provides_filter.is_some() {
-                                extensions_page.change_provides_filter(provides_filter, cx);
-                            }
-                            if let Some(id) = action.id.as_ref() {
-                                extensions_page.focus_extension(id, window, cx);
-                            }
-                        });
+                        if action.id.is_some() || provides_filter.is_some() {
+                            existing.update(cx, |page, cx| {
+                                page.open_marketplace_search(
+                                    action.id.as_deref(),
+                                    provides_filter,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
 
                         workspace.activate_item(&existing, true, true, window, cx);
                     } else {
@@ -943,11 +940,19 @@ impl ExtensionsPage {
         self.fetch_extensions(FetchDebounce::WhenSearching, cx);
     }
 
-    fn focus_extension(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.query_editor.update(cx, |editor, cx| {
-            editor.set_text(format!("id:{id}"), window, cx)
-        });
-        self.refresh_search(cx);
+    fn open_marketplace_search(
+        &mut self,
+        id: Option<&str>,
+        provides_filter: Option<ExtensionProvides>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Switching to the marketplace starts a request. Replace any local search first.
+        self.provides_filter = provides_filter;
+        let query = id.map(|id| format!("id:{id}")).unwrap_or_default();
+        self.query_editor
+            .update(cx, |editor, cx| editor.set_text(query, window, cx));
+        self.set_filter(ExtensionFilter::All, cx);
     }
 
     fn change_provides_filter(

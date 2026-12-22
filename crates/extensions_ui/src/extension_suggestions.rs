@@ -274,18 +274,15 @@ mod tests {
     #[gpui::test]
     async fn marketplace_opens_online_and_installed_search_stays_local(cx: &mut TestAppContext) {
         use crate::{ExtensionFilter, ExtensionsPage};
-        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let app_state = init_test(cx);
-        let requests = Arc::new(AtomicUsize::new(0));
-        cx.update(|cx| cx.http_client()).as_fake().replace_handler({
-            let requests = requests.clone();
-            move |_, request| {
-                assert!(request.uri().path().contains("/extensions"));
-                requests.fetch_add(1, Ordering::SeqCst);
+        let (sender, requests) = std::sync::mpsc::channel();
+        cx.update(|cx| cx.http_client())
+            .as_fake()
+            .replace_handler(move |_, request| {
+                sender.send(request.uri().clone()).expect("record request");
                 async { Ok(http_client::Response::new(r#"{"data":[]}"#.into())) }
-            }
-        });
+            });
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
         open_file(&workspace, "index.html", cx).await;
         cx.dispatch_action(zed_actions::Extensions::default());
@@ -295,7 +292,10 @@ mod tests {
                 .active_item_as::<ExtensionsPage>(cx)
                 .expect("extension page")
         });
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            requests.try_recv().expect("marketplace").path(),
+            "/extensions"
+        );
         page.update(cx, |page, cx| {
             page.set_filter(ExtensionFilter::Installed, cx)
         });
@@ -306,8 +306,31 @@ mod tests {
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        cx.dispatch_action(zed_actions::Extensions::default());
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.filter, ExtensionFilter::Installed);
+            assert_eq!(page.query_editor.read(cx).text(cx), "html");
+        });
+        assert!(requests.try_recv().is_err());
 
+        cx.dispatch_action(zed_actions::Extensions {
+            id: None,
+            category_filter: Some(zed_actions::ExtensionCategoryFilter::Themes),
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let themes = requests.try_recv().expect("theme marketplace");
+        assert_eq!(themes.path(), "/extensions");
+        let query = themes.query().expect("category filter");
+        assert!(query.split('&').any(|field| field == "provides=themes"));
+        assert!(!query.contains("filter="), "{query}");
+        assert!(requests.try_recv().is_err());
+
+        page.update(cx, |page, cx| {
+            page.set_filter(ExtensionFilter::Installed, cx)
+        });
         cx.dispatch_action(zed_actions::Extensions {
             id: Some("gleam".into()),
             category_filter: None,
@@ -315,11 +338,51 @@ mod tests {
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        assert!(requests.load(Ordering::SeqCst) > 1);
         assert_eq!(
-            page.read_with(cx, |page, _| page.filter),
-            ExtensionFilter::All
+            requests.try_recv().expect("extension link").path(),
+            "/extensions/gleam"
         );
+        assert!(requests.try_recv().is_err());
+        page.read_with(cx, |page, _| {
+            assert_eq!(page.filter, ExtensionFilter::All);
+            assert_eq!(page.provides_filter, None);
+        });
+    }
+
+    #[gpui::test]
+    async fn extension_link_can_show_an_installed_extension_from_not_installed(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{DisplayedExtension, ExtensionFilter, ExtensionsPage};
+
+        let app_state = init_test(cx);
+        install_emmet_on_disk(&app_state, cx).await;
+        let (workspace, cx) = open_test_workspace(&app_state, cx).await;
+        cx.dispatch_action(zed_actions::Extensions::default());
+        cx.run_until_parked();
+        let page = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<ExtensionsPage>(cx)
+                .expect("extension page")
+        });
+        page.update(cx, |page, cx| {
+            page.set_filter(ExtensionFilter::NotInstalled, cx)
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(zed_actions::Extensions {
+            id: Some(EMMET_EXTENSION_ID.into()),
+            category_filter: None,
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.query_editor.read(cx).text(cx), "id:emmet");
+            assert!(matches!(
+                page.displayed_extensions.as_slice(),
+                [DisplayedExtension::Installed { .. }]
+            ));
+        });
     }
 
     #[gpui::test]
