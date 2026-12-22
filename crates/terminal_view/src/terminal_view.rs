@@ -251,12 +251,6 @@ impl TerminalView {
         let subscriptions = vec![
             focus_in,
             focus_out,
-            // Hidden tabs don't render. A tab switch while the window is
-            // inactive also skips blur, so check focus again on activation.
-            #[cfg(windows)]
-            cx.on_blur(&focus_handle, window, Self::clear_unfocused_preedit),
-            #[cfg(windows)]
-            cx.observe_window_activation(window, Self::clear_unfocused_preedit),
             cx.observe(&blink_manager, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(Self::settings_changed),
         ];
@@ -1354,15 +1348,6 @@ impl TerminalView {
         cx.notify();
     }
 
-    #[cfg(windows)]
-    fn clear_unfocused_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // GPUI's deferred IME cleanup can only reach the current input handler.
-        // Deactivating the window alone doesn't change that handler.
-        if !self.focus_handle.is_focused(window) {
-            self.clear_marked_text(cx);
-        }
-    }
-
     fn focus_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.blink_manager.update(cx, BlinkManager::disable);
         self.terminal.update(cx, |terminal, _| {
@@ -1395,10 +1380,23 @@ impl Render for TerminalView {
         let terminal_view_handle = cx.entity();
 
         let focused = self.focus_handle.is_focused(window);
-        // A visible pane can lose input to a child menu or another pane even
-        // while the window is inactive and no blur event will be delivered.
+        // The input handler can disappear before GPUI runs its deferred IME
+        // cleanup. A hidden tab doesn't render or receive blur while the
+        // window is inactive, so track consecutive frames with input focus.
         #[cfg(windows)]
-        if !focused {
+        if focused {
+            window.use_keyed_state(("terminal-input", cx.entity_id()), cx, |window, cx| {
+                let view = self.self_handle.clone();
+                cx.on_release_in(window, move |_, window, cx| {
+                    if let Some(view) = view.upgrade()
+                        && !view.read(cx).focus_handle.is_focused(window)
+                    {
+                        view.update(cx, |view, cx| view.clear_marked_text(cx));
+                    }
+                })
+                .detach();
+            });
+        } else {
             self.ime_state = None;
         }
 
@@ -2232,15 +2230,23 @@ mod tests {
             second.read_with(&cx, |view, _| view.marked_text_range()),
             Some(0..2)
         );
-        pane.update_in(&mut cx, |pane, window, cx| {
-            let index = pane.index_for_item(&first).expect("first terminal tab");
-            pane.activate_item(index, true, true, window, cx);
-        });
-        cx.run_until_parked();
+        // Switching back before activation must not bring the preedit back.
+        for target in [&first, &second] {
+            pane.update_in(&mut cx, |pane, window, cx| {
+                let index = pane.index_for_item(target).expect("terminal tab");
+                pane.activate_item(index, true, true, window, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert!(!window.is_window_active());
+                assert!(target.read(cx).focus_handle.is_focused(window));
+                assert_eq!(second.read(cx).marked_text_range(), None);
+            });
+        }
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         cx.update(|window, cx| {
-            assert!(first.read(cx).focus_handle.is_focused(window));
+            assert!(second.read(cx).focus_handle.is_focused(window));
             assert_eq!(second.read(cx).marked_text_range(), None);
             assert!(!second_terminal.read(cx).keyboard_input_sent());
         });
